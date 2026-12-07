@@ -1,0 +1,1810 @@
+// game-ui.js —— HexArena 3v3 游玩优先 UI 控制器（屏幕状态机 / 技能栏 / 在线大厅 / BP / 排行榜 / 本地评测）
+
+import {
+  deriveServerUrls,
+  exportRecoveryCode,
+  importRecoveryCode,
+  loadPlayerState,
+  loadSiteConfig,
+  saveLocalBotJs,
+  savePlayerState,
+} from './player-store.js';
+import { BUILTIN_CHARACTER_MAP } from './voxel-characters.js';
+
+const $ = (id) => document.getElementById(id);
+
+const KEYBINDS_KEY = 'hexarena_keybinds_v1';
+const CHAR_KEY = 'hexarena_live_char';
+
+let builtinRoomBots = [
+  { id: 'baseline', name: 'baseline (平衡基准)' },
+  { id: 'rookie', name: 'rookie (入门陪练)' },
+  { id: 'mid_balanced', name: 'mid_balanced (中档平衡)' },
+  { id: 'mid_extreme_top', name: 'mid_extreme_top (中档冲锋)' },
+  { id: 'strong_balanced', name: 'strong_balanced (强档均衡)' },
+  { id: 'strong_melee', name: 'strong_melee (强档双刀)' },
+  { id: 'strong_ranged', name: 'strong_ranged (强档远程)' },
+  { id: 'strong_sniper', name: 'strong_sniper (强档狙击)' },
+  { id: '6_1-Terra', name: '6.1-Terra' },
+  { id: '6_2-Astra', name: '6.2-Astra' },
+  { id: '6_2-Sol', name: '6.2-Sol' },
+  { id: 'Carbon', name: 'Carbon' },
+  { id: 'Deepseek', name: 'Deepseek' },
+  { id: 'GLM-5_3', name: 'GLM-5.3' },
+  { id: 'Hydrogen', name: 'Hydrogen' },
+  { id: 'Neon', name: 'Neon' },
+  { id: 'Opus-5_5', name: 'Opus-5.5' },
+  { id: 'Qwen-4-Max', name: 'Qwen-4-Max' },
+  { id: 'Step-5', name: 'Step-5' },
+  { id: 'bot_0e00b819', name: '豆包' },
+];
+let _builtinBotsPromise = null;
+async function loadBuiltinRoomBots() {
+  if (_builtinBotsPromise) return _builtinBotsPromise;
+  _builtinBotsPromise = fetch('./wasm/bots_manifest.json', { cache: 'no-cache' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (data && Array.isArray(data.bots) && data.bots.length > 0) {
+        builtinRoomBots = data.bots.map((b) => ({ id: b.id, name: b.name || b.id }));
+      }
+      return builtinRoomBots;
+    })
+    .catch(() => builtinRoomBots);
+  return _builtinBotsPromise;
+}
+
+export const DEFAULT_KEYBINDS = Object.freeze({
+  moveUp: 'KeyW',
+  moveDown: 'KeyS',
+  moveLeft: 'KeyA',
+  moveRight: 'KeyD',
+  skill: 'KeyQ',
+  moveSkill: 'ShiftLeft',
+  defSkill: 'KeyE',
+  ult: 'KeyR',
+  roster: 'Tab',
+});
+
+const KEYBIND_LABELS = [
+  ['moveUp', '向前移动'],
+  ['moveDown', '向后移动'],
+  ['moveLeft', '向左移动'],
+  ['moveRight', '向右移动'],
+  ['skill', '武器小技能'],
+  ['moveSkill', '位移技能'],
+  ['defSkill', '防御技能'],
+  ['ult', '大招'],
+  ['roster', '开关双方战绩面板'],
+];
+
+const BODY_NAMES = ['重装(150血)', '均衡(100血)', '轻盈(60血)'];
+const WEP_NAMES = ['能量弹', '狙击枪', '利刃', '法杖'];
+const MOVE_NAMES = ['冲刺', '隐匿', '疾行'];
+const DEF_NAMES = ['偏转力场', '应急护盾', '野蛮生长'];
+const ULT_NAMES = ['致命激光', '死亡宣告', '鬼魅一击', '神秘祝福'];
+
+// ------------------------------------------------------------ 技能图标与元数据
+const MAIN_WEP_META = [
+  { name: '能量弹', cd: 18, icon: '<circle cx="12" cy="12" r="5" fill="currentColor" opacity="0.25"/><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
+  { name: '狙击枪', cd: 50, icon: '<circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/>' },
+  { name: '利刃', cd: 14, icon: '<path d="M5 19L19 5M14 5h5v5M7 13l4 4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' },
+  { name: '法杖', cd: 20, icon: '<path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' },
+];
+
+const WEP_SKILL_META = [
+  { name: '过载连射', cd: 140, icon: '<path d="M13 2L4 14h7l-1 8 9-12h-7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' },
+  { name: '双重射击', cd: 160, icon: '<path d="M4 15l8-8 3 3-8 8H4v-3zM12 15l8-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
+  { name: '强力斩击', cd: 140, icon: '<path d="M4 20L20 4M15 4h5v5M4 12c3-5 7-7 12-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
+  { name: '魔能陷阱', cd: 160, icon: '<polygon points="12,3 21,12 12,21 3,12" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/>' },
+];
+
+const MOVE_META = [
+  { name: '冲刺', cd: 120, icon: '<path d="M5 12h13M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' },
+  { name: '隐匿', cd: 160, icon: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 4l16 16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
+  { name: '疾行', cd: 140, icon: '<path d="M4 16l6-6 3 3 7-7M15 6h5v5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' },
+];
+
+const DEF_META = [
+  { name: '偏转力场', cd: 140, icon: '<path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z" fill="none" stroke="currentColor" stroke-width="2"/>' },
+  { name: '应急护盾', cd: 160, icon: '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 2"/><path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
+  { name: '野蛮生长', cd: 160, icon: '<path d="M12 20V8M12 14c-4 0-6-2.5-6-6 3.5 0 6 2 6 6zm0-2c4 0 6-2.5 6-6-3.5 0-6 2-6 6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' },
+];
+
+const ULT_META = [
+  { name: '致命激光', icon: '<path d="M3 12h18M6 8l4 4-4 4M14 8l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>' },
+  { name: '死亡宣告', icon: '<circle cx="12" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 17v3h6v-3M10 10h.01M14 10h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>' },
+  { name: '鬼魅一击', icon: '<path d="M12 3l3 6 6 1-4.5 4.5 1 6.5L12 18l-5.5 3 1-6.5L3 10l6-1z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>' },
+  { name: '神秘祝福', icon: '<path d="M12 2l2.4 7.2H22l-6.2 4.5 2.4 7.3L12 16.5 5.8 21l2.4-7.3L2 9.2h7.6z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>' },
+];
+
+export function formatKeyCode(code) {
+  if (!code) return '?';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code === 'ShiftLeft' || code === 'ShiftRight') return 'Shift';
+  if (code === 'ControlLeft' || code === 'ControlRight') return 'Ctrl';
+  if (code === 'AltLeft' || code === 'AltRight') return 'Alt';
+  if (code === 'Space') return 'Space';
+  return code;
+}
+
+// ------------------------------------------------------------ 体素形象选项
+export const LIVE_CHAR_OPTIONS = (() => {
+  const seen = new Set();
+  const out = [];
+  for (const item of BUILTIN_CHARACTER_MAP) {
+    if (item.kind !== 'glb' || seen.has(item.target)) continue;
+    seen.add(item.target);
+    out.push({ id: item.id, label: item.label, kind: 'glb', url: item.target });
+  }
+  return out;
+})();
+
+export function getCharSpecById(id) {
+  if (!id || id === 'auto') return null;
+  return LIVE_CHAR_OPTIONS.find((x) => x.id === id) || null;
+}
+
+// ------------------------------------------------------------ 键位状态管理
+let keybinds = { ...DEFAULT_KEYBINDS };
+let listeningAction = null;
+
+function loadKeybinds() {
+  try {
+    const raw = localStorage.getItem(KEYBINDS_KEY);
+    if (raw) {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === 'object') {
+        for (const k of Object.keys(DEFAULT_KEYBINDS)) {
+          if (typeof obj[k] === 'string' && obj[k]) keybinds[k] = obj[k];
+        }
+      }
+    }
+  } catch (_) {}
+}
+
+function saveKeybinds() {
+  try { localStorage.setItem(KEYBINDS_KEY, JSON.stringify(keybinds)); } catch (_) {}
+}
+
+export function getKeybinds() {
+  return keybinds;
+}
+
+export function isKeyFor(action, code) {
+  const bind = keybinds[action];
+  if (!bind) return false;
+  if (bind === 'ShiftLeft' || bind === 'ShiftRight') {
+    return code === 'ShiftLeft' || code === 'ShiftRight';
+  }
+  return code === bind;
+}
+
+export function isMoveKey(code) {
+  return isKeyFor('moveUp', code) || isKeyFor('moveDown', code) ||
+    isKeyFor('moveLeft', code) || isKeyFor('moveRight', code);
+}
+
+export function isRemappingKey() {
+  return listeningAction !== null;
+}
+
+// ------------------------------------------------------------ 屏幕状态机 (home | live | replay)
+export function setScreen(mode) {
+  document.body.dataset.screen = mode;
+  document.body.classList.toggle('live-mode', mode === 'live');
+  if (mode !== 'live') {
+    document.body.classList.remove('show-roster');
+  }
+  const emptyEl = $('empty');
+  if (emptyEl) emptyEl.style.display = mode === 'home' ? 'flex' : '';
+}
+
+export function toggleInGameRoster(force) {
+  if (document.body.dataset.screen !== 'live') return;
+  if (typeof force === 'boolean') document.body.classList.toggle('show-roster', force);
+  else document.body.classList.toggle('show-roster');
+}
+
+// ------------------------------------------------------------ 底部英雄技能动作条渲染
+let lastActionBarLayoutKey = '';
+let actionBarSlots = [];
+
+function buildActionBarForLoadout(pl) {
+  const host = $('abSkills');
+  if (!host || !pl) return;
+  const mainM = MAIN_WEP_META[pl.main] || MAIN_WEP_META[0];
+  const subM = MAIN_WEP_META[pl.sub] || MAIN_WEP_META[0];
+  const skM = WEP_SKILL_META[pl.main] || WEP_SKILL_META[0];
+  const mvM = MOVE_META[pl.move] || MOVE_META[0];
+  const dfM = DEF_META[pl.def] || DEF_META[0];
+  const ulM = ULT_META[pl.ult] || ULT_META[0];
+
+  const defs = [
+    { id: 'main', key: '左键', meta: mainM, maxCd: mainM.cd, isUlt: false },
+    { id: 'sub', key: '右键', meta: subM, maxCd: subM.cd * 2, isUlt: false },
+    { id: 'skill', key: formatKeyCode(keybinds.skill), meta: skM, maxCd: skM.cd, isUlt: false },
+    { id: 'move', key: formatKeyCode(keybinds.moveSkill), meta: mvM, maxCd: mvM.cd, isUlt: false },
+    { id: 'def', key: formatKeyCode(keybinds.defSkill), meta: dfM, maxCd: dfM.cd, isUlt: false },
+    { id: 'ult', key: formatKeyCode(keybinds.ult), meta: ulM, maxCd: 100, isUlt: true },
+  ];
+
+  host.innerHTML = '';
+  actionBarSlots = defs.map((d) => {
+    const el = document.createElement('div');
+    el.className = `ab-slot${d.isUlt ? ' ult' : ''}`;
+    el.innerHTML =
+      `<span class="ab-key">${d.key}</span>` +
+      `<svg viewBox="0 0 24 24">${d.meta.icon}</svg>` +
+      `<span class="ab-sname">${d.meta.name}</span>` +
+      `<div class="ab-cd-mask"></div>` +
+      `<div class="ab-cd-num"></div>`;
+    host.appendChild(el);
+    return {
+      ...d,
+      el,
+      maskEl: el.querySelector('.ab-cd-mask'),
+      numEl: el.querySelector('.ab-cd-num'),
+    };
+  });
+
+  if ($('abTabKeyHint')) $('abTabKeyHint').textContent = formatKeyCode(keybinds.roster);
+  if ($('btnInGameRoster')) $('btnInGameRoster').textContent = `战绩 (${formatKeyCode(keybinds.roster)})`;
+}
+
+export function updateHeroActionBar(pl, u, isSpectateAi) {
+  const vitals = $('abVitals');
+  const skills = $('abSkills');
+  const statusRow = $('abStatusRow');
+  if (!vitals || !skills) return;
+
+  if (isSpectateAi || !pl || !u) {
+    vitals.style.display = 'none';
+    skills.style.display = 'none';
+    if (statusRow) statusRow.innerHTML = '<span class="ab-buff">全 AI 观战模式 · 按 Tab 查看双方详细阵容</span>';
+    return;
+  }
+
+  vitals.style.display = '';
+  skills.style.display = '';
+
+  const layoutKey = `${pl.main}|${pl.sub}|${pl.move}|${pl.def}|${pl.ult}|${keybinds.skill}|${keybinds.moveSkill}|${keybinds.defSkill}|${keybinds.ult}|${keybinds.roster}`;
+  if (layoutKey !== lastActionBarLayoutKey) {
+    lastActionBarLayoutKey = layoutKey;
+    buildActionBarForLoadout(pl);
+  }
+
+  $('abHeroName').textContent = pl.name || 'Player';
+  $('abHeroKda').textContent = `${u.kills || 0} / ${u.deaths || 0} / ${u.assists || 0}`;
+
+  const maxHp = Math.max(1, u.max_hp || 10000);
+  const hp = Math.max(0, u.hp || 0);
+  const sh = Math.max(0, u.shield || 0);
+  const sp = Math.max(0, Math.min(10000, u.sp || 0));
+
+  $('abHpFill').style.width = `${Math.min(100, (hp / maxHp) * 100)}%`;
+  $('abShFill').style.width = `${Math.min(100, (sh / maxHp) * 100)}%`;
+  $('abHpTxt').textContent = u.alive
+    ? `${Math.ceil(hp / 100)} / ${Math.round(maxHp / 100)}${sh > 0 ? ` (+${Math.ceil(sh / 100)})` : ''}`
+    : `阵亡 · ${(Math.max(0, u.respawn_t || 0) / 20).toFixed(1)}s 复活`;
+  $('abSpFill').style.width = `${(sp / 10000) * 100}%`;
+
+  const cdMap = {
+    main: u.cd_main || 0,
+    sub: u.cd_sub || 0,
+    skill: u.cd_skill || 0,
+    move: u.cd_move || 0,
+    def: u.cd_def || 0,
+  };
+  const fl = u.flags || 0;
+
+  for (const s of actionBarSlots) {
+    if (s.isUlt) {
+      const pct = Math.floor(sp / 100);
+      const ready = pct >= 100 && u.alive;
+      const active = (u.laser_t || 0) > 0 || (u.windup_kind >= 6 && (u.windup_t || 0) > 0);
+      s.el.className = `ab-slot ult ${active ? 'active' : (ready ? 'ready' : 'cooling')}`;
+      s.maskEl.style.height = ready ? '0%' : `${100 - pct}%`;
+      s.numEl.textContent = ready ? '' : `${pct}%`;
+    } else {
+      const cd = cdMap[s.id] || 0;
+      const ready = cd <= 0 && u.alive;
+      const active =
+        (s.id === 'skill' && ((fl & (1 << 12)) || (fl & (1 << 13)) || (fl & (1 << 14)))) ||
+        (s.id === 'move' && ((fl & (1 << 3)) || (fl & (1 << 5)) || (fl & (1 << 11)))) ||
+        (s.id === 'def' && ((fl & (1 << 4)) || (fl & (1 << 9))));
+      s.el.className = `ab-slot ${active ? 'active' : (ready ? 'ready' : 'cooling')}`;
+      const ratio = Math.min(1, cd / Math.max(1, s.maxCd));
+      s.maskEl.style.height = cd > 0 ? `${Math.round(ratio * 100)}%` : '0%';
+      s.numEl.textContent = cd > 0 ? (cd / 20).toFixed(1) : '';
+    }
+  }
+
+  if (statusRow) {
+    const pills = [];
+    if (!u.alive) pills.push(`<span class="ab-buff warn">阵亡复活中 ${(u.respawn_t / 20).toFixed(1)}s</span>`);
+    if (fl & (1 << 0)) pills.push('<span class="ab-buff warn">眩晕</span>');
+    if (fl & (1 << 15)) pills.push('<span class="ab-buff warn">减速</span>');
+    if (fl & (1 << 16)) pills.push('<span class="ab-buff warn">重伤 -40%治疗</span>');
+    if (fl & (1 << 4)) pills.push('<span class="ab-buff gold">偏转力场</span>');
+    if (fl & (1 << 5)) pills.push('<span class="ab-buff">隐匿</span>');
+    if (fl & (1 << 6)) pills.push('<span class="ab-buff gold">无敌祝福</span>');
+    if (fl & (1 << 7)) pills.push('<span class="ab-buff gold">不可阻挡</span>');
+    if (fl & (1 << 12)) pills.push('<span class="ab-buff gold">过载连射</span>');
+    if (fl & (1 << 13)) pills.push('<span class="ab-buff gold">双重射击就绪</span>');
+    if (fl & (1 << 14)) pills.push('<span class="ab-buff gold">强力刀气</span>');
+    statusRow.innerHTML = pills.join('');
+  }
+}
+
+// ------------------------------------------------------------ 设置、键位与身份同步
+function renderKeybindList() {
+  const host = $('keybindList');
+  if (!host) return;
+  host.innerHTML = '';
+  for (const [act, label] of KEYBIND_LABELS) {
+    const row = document.createElement('div');
+    row.className = 'kb-row';
+    const sp = document.createElement('span');
+    sp.textContent = label;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `kb-btn${listeningAction === act ? ' listening' : ''}`;
+    btn.textContent = listeningAction === act ? '请按键...' : formatKeyCode(keybinds[act]);
+    btn.addEventListener('click', () => {
+      listeningAction = (listeningAction === act) ? null : act;
+      renderKeybindList();
+    });
+    row.append(sp, btn);
+    host.appendChild(row);
+  }
+}
+
+function savePlayerDataFromServer(pl, extra = {}) {
+  if (!pl) return;
+  const pvp = pl.pvp || {};
+  const pve = pl.pve || {};
+  savePlayerState({
+    ...extra,
+    playerId: pl.id,
+    charId: pl.charId,
+    elo: pvp.elo ?? pl.elo ?? 1500,
+    rd: pvp.rd ?? pl.rd ?? 350,
+    games: pvp.games ?? pl.games ?? 0,
+    wins: pvp.wins ?? pl.wins ?? 0,
+    losses: pvp.losses ?? pl.losses ?? 0,
+    pvpElo: pvp.elo ?? pl.elo ?? 1500,
+    pvpRd: pvp.rd ?? pl.rd ?? 350,
+    pvpWins: pvp.wins ?? pl.wins ?? 0,
+    pvpLosses: pvp.losses ?? pl.losses ?? 0,
+    pveElo: pve.elo ?? 1500,
+    pveRd: pve.rd ?? 350,
+    pveWins: pve.wins ?? 0,
+    pveLosses: pve.losses ?? 0,
+  });
+}
+
+function syncPlayerBadge() {
+  const p = loadPlayerState();
+  const pvpElo = Math.round(p.pvpElo ?? p.elo ?? 1500);
+  const pveElo = Math.round(p.pveElo ?? 1500);
+  const badge = $('homePlayerBadge');
+  if (badge) {
+    badge.textContent = `玩家：${p.name || 'Player'} · 真人 ELO ${pvpElo} · 人机 ELO ${pveElo}`;
+  }
+  const olBadge = $('olMyEloBadge');
+  if (olBadge) olBadge.textContent = `${p.name} · 真人 ELO ${pvpElo} · 人机 ${pveElo}`;
+}
+
+function populateCharSelects() {
+  const saved = loadPlayerState().charId || (() => { try { return localStorage.getItem(CHAR_KEY) || 'auto'; } catch (_) { return 'auto'; } })();
+  for (const selId of ['cmChar', 'olChar']) {
+    const sel = $(selId);
+    if (!sel) continue;
+    sel.innerHTML = '<option value="auto">按昵称自动匹配</option>';
+    for (const item of LIVE_CHAR_OPTIONS) {
+      const op = document.createElement('option');
+      op.value = item.id;
+      op.textContent = item.label;
+      sel.appendChild(op);
+    }
+    sel.value = LIVE_CHAR_OPTIONS.some((x) => x.id === saved) ? saved : 'auto';
+    sel.addEventListener('change', () => {
+      try { localStorage.setItem(CHAR_KEY, sel.value); } catch (_) {}
+      savePlayerState({ charId: sel.value });
+    });
+  }
+}
+
+// ------------------------------------------------------------ 结算界面控制
+let bo3GapState = null;
+
+function renderBo3ButtonState() {
+  const btn = $('btnEndRematch');
+  if (!btn || !bo3GapState) return;
+  const sec = Math.max(0, Math.ceil((bo3GapState.deadline - Date.now()) / 1000));
+  const rc = bo3GapState.readyCount ?? 0;
+  const tot = bo3GapState.totalHumans ?? 1;
+  btn.style.display = '';
+  btn.disabled = Boolean(bo3GapState.sent);
+  btn.textContent = bo3GapState.sent
+    ? `✔ 已确认 (${sec}s · ${rc}/${tot})`
+    : `⏭ 开始下一局 (${sec}s · ${rc}/${tot})`;
+}
+
+export function updateBo3IntermissionStatus(status) {
+  if (!bo3GapState || !status) return;
+  if (typeof status.readyCount === 'number') bo3GapState.readyCount = status.readyCount;
+  if (typeof status.totalHumans === 'number') bo3GapState.totalHumans = status.totalHumans;
+  if (typeof status.remainingMs === 'number') bo3GapState.deadline = Date.now() + status.remainingMs;
+  renderBo3ButtonState();
+}
+
+export function showMatchEndOverlay(info) {
+  const hero = $('matchEndHero');
+  if (!hero) return;
+  hero.style.display = 'flex';
+  if (bo3GapState?.timer) clearInterval(bo3GapState.timer);
+  bo3GapState = null;
+
+  $('matchEndTitle').textContent = info.title || '对局结束';
+  $('matchEndSub').textContent = info.subtitle || '可查看下方详细战绩数据';
+  if ($('btnEndWatchReplay')) {
+    $('btnEndWatchReplay').style.display = info.hasReplayText ? '' : 'none';
+  }
+  if ($('btnEndDownloadReplay')) {
+    $('btnEndDownloadReplay').style.display = info.hasReplayText ? '' : 'none';
+  }
+  const remBtn = $('btnEndRematch');
+  if (remBtn) {
+    if (info.bo3Intermission) {
+      bo3GapState = {
+        deadline: Date.now() + (info.bo3Intermission.nextGameInMs || 10000),
+        readyCount: info.bo3Intermission.readyCount || 0,
+        totalHumans: info.bo3Intermission.totalHumans || 1,
+        sent: false,
+        onReadyNext: info.bo3Intermission.onReadyNext,
+        timer: null,
+      };
+      renderBo3ButtonState();
+      bo3GapState.timer = setInterval(renderBo3ButtonState, 250);
+    } else if (info.hideRematch) {
+      remBtn.style.display = 'none';
+      remBtn.disabled = false;
+    } else {
+      remBtn.style.display = '';
+      remBtn.disabled = false;
+      remBtn.textContent = info.rematchLabel || '🔁 再来一局';
+    }
+  }
+}
+
+export function hideMatchEndOverlay() {
+  if (bo3GapState?.timer) clearInterval(bo3GapState.timer);
+  bo3GapState = null;
+  const hero = $('matchEndHero');
+  if (hero) hero.style.display = 'none';
+}
+
+// ------------------------------------------------------------ 共用 BP 投票与换装弹窗控制
+let sharedBpTimer = null;
+let sharedBpHandlers = { onVote: null, onSwap: null };
+
+export function closeBpModal() {
+  if (sharedBpTimer) {
+    clearInterval(sharedBpTimer);
+    sharedBpTimer = null;
+  }
+  sharedBpHandlers = { onVote: null, onSwap: null };
+  $('bpModal')?.classList.remove('on');
+}
+
+function startBpCountdown(timeoutMs) {
+  if (sharedBpTimer) clearInterval(sharedBpTimer);
+  const dur = Math.max(1000, Number(timeoutMs) || 10000);
+  const startAt = performance.now();
+  const tick = () => {
+    const leftMs = Math.max(0, dur - (performance.now() - startAt));
+    if ($('bpCountdown')) $('bpCountdown').textContent = `${Math.ceil(leftMs / 1000)}s`;
+    if ($('bpBarFill')) $('bpBarFill').style.width = `${Math.max(0, Math.min(100, (leftMs / dur) * 100))}%`;
+    if (leftMs <= 0 && sharedBpTimer) {
+      clearInterval(sharedBpTimer);
+      sharedBpTimer = null;
+    }
+  };
+  tick();
+  sharedBpTimer = setInterval(tick, 100);
+}
+
+function formatLoadoutShort(lo) {
+  if (!lo) return '';
+  return `${BODY_NAMES[lo.body] || ''} · ${WEP_NAMES[lo.main] || ''}/${WEP_NAMES[lo.sub] || ''} · ${MOVE_NAMES[lo.move] || ''}/${DEF_NAMES[lo.def] || ''}/${ULT_NAMES[lo.ult] || ''}`;
+}
+
+export function updateBpVoteCounts(votes) {
+  const counts = new Map();
+  for (const tg of Object.values(votes || {})) {
+    counts.set(Number(tg), (counts.get(Number(tg)) || 0) + 1);
+  }
+  for (let s = 0; s < 6; s++) {
+    const el = $(`bpVoteCnt_${s}`);
+    if (el) el.textContent = `${counts.get(s) || 0} 票`;
+  }
+}
+
+export function openBpVote(msg, { mySlot = -1, onVote = null, isLocal = false } = {}) {
+  const bpModal = $('bpModal');
+  if (!bpModal) return;
+  sharedBpHandlers = { onVote, onSwap: null };
+  bpModal.classList.add('on');
+  $('bpVoteView').style.display = '';
+  $('bpSwapView').style.display = 'none';
+
+  const isSpectator = isLocal && mySlot < 0;
+  const seriesPrefix = msg.series
+    ? ` (BO${msg.series.bestOf || 3} 第 ${msg.series.gameIndex}/${msg.series.bestOf || 3} 局)`
+    : '';
+  if (isSpectator) {
+    $('bpTitle').textContent = `⚔ 开局 BP${seriesPrefix} · AI 自动换装`;
+    $('bpHintText').textContent = '查看双方初始配装。倒计时结束或点击「开始对战」后，双方 AI 将自动换装并开战。';
+  } else {
+    $('bpTitle').textContent = isLocal
+      ? `⚔ 开局 BP${seriesPrefix} · 第1阶段：选择换装席位`
+      : `⚔ 开局 BP${seriesPrefix} · 第1阶段：投票选出换装席位`;
+    $('bpHintText').textContent = isLocal
+      ? '查看双方初始配装，点击己方席位选择换装位（选自己进入 10 秒换装；选 AI 队友由 AI 换装；或点下方“不换装”）。'
+      : '查看双方初始配装，点击己方席位投票让该队友换装（或点下方“不换装”）。';
+  }
+  $('btnBpKeep').textContent = isSpectator ? '▶ 开始对战' : '✋ 本局不换装';
+  startBpCountdown(msg.timeoutMs || 10000);
+
+  const myTeam = mySlot >= 0 ? (mySlot < 3 ? 0 : 1) : -1;
+  const renderSide = (hostEl, start) => {
+    hostEl.innerHTML = '';
+    for (let s = start; s < start + 3; s++) {
+      const seat = msg.seats?.[s];
+      const lo = msg.initLoadouts?.[s];
+      const isAlly = myTeam === (s < 3 ? 0 : 1);
+      const card = document.createElement('div');
+      card.className = `bp-card${isAlly ? '' : ' readonly'}`;
+      card.dataset.slot = String(s);
+
+      const top = document.createElement('div');
+      top.style.display = 'flex';
+      top.style.justifyContent = 'space-between';
+      const nm = document.createElement('strong');
+      const meTag = s === mySlot ? ' (你)' : '';
+      nm.textContent = `${s < 3 ? '蓝A' : '红B'}${(s % 3) + 1} · ${seat?.name || 'AI'}${meTag}`;
+      const vSpan = document.createElement('span');
+      vSpan.className = `bdg ${isAlly ? 'bdg-gold' : 'bdg-info'}`;
+      vSpan.id = `bpVoteCnt_${s}`;
+      vSpan.textContent = isSpectator ? 'AI' : isLocal ? (isAlly ? '点选换装' : '敌方') : '0 票';
+      top.append(nm, vSpan);
+
+      const sub = document.createElement('div');
+      sub.style.fontSize = '11.5px';
+      sub.style.color = '#94a3b8';
+      sub.style.marginTop = '4px';
+      sub.textContent = formatLoadoutShort(lo);
+
+      card.append(top, sub);
+      if (isAlly) {
+        card.addEventListener('click', () => {
+          hostEl.querySelectorAll('.bp-card').forEach((c) => c.classList.remove('selected'));
+          card.classList.add('selected');
+          sharedBpHandlers.onVote?.(s);
+        });
+      }
+      hostEl.appendChild(card);
+    }
+  };
+  renderSide($('bpTeamA'), 0);
+  renderSide($('bpTeamB'), 3);
+}
+
+export function openBpSwap(msg, { mySlot = -1, onSwap = null } = {}) {
+  const bpModal = $('bpModal');
+  if (!bpModal) return;
+  sharedBpHandlers = { onVote: null, onSwap };
+  bpModal.classList.add('on');
+  startBpCountdown(msg.timeoutMs || 10000);
+  const isMe = (msg.swapSlots || []).includes(mySlot);
+
+  if (isMe) {
+    $('bpTitle').textContent = '🛠 开局 BP · 第2阶段：调整你的最终配装';
+    $('bpHintText').textContent = '你已被选为本局己方换装位，请在倒计时结束前确认最终配装：';
+    $('bpVoteView').style.display = 'none';
+    $('bpSwapView').style.display = '';
+    const lo = msg.initLoadouts?.[mySlot] || {};
+    $('bpBody').value = String(lo.body ?? 1);
+    $('bpMain').value = String(lo.main ?? 2);
+    $('bpSub').value = String(lo.sub ?? 0);
+    $('bpMove').value = String(lo.move ?? 0);
+    $('bpDef').value = String(lo.def ?? 0);
+    $('bpUlt').value = String(lo.ult ?? 0);
+  } else {
+    $('bpTitle').textContent = '🛠 开局 BP · 第2阶段：等待选中玩家换装';
+    $('bpVoteView').style.display = 'none';
+    $('bpSwapView').style.display = 'none';
+    $('bpHintText').textContent = '对方或己方换装位正在调整配装（最多 10 秒），马上开战...';
+  }
+}
+
+// ------------------------------------------------------------ 通用服务器地址与认证助手
+async function getResolvedUrls() {
+  const cfg = await loadSiteConfig();
+  const st = loadPlayerState();
+  return deriveServerUrls(cfg, st.customServerUrl || '');
+}
+
+async function apiRequest(apiUrl, route, opts = {}) {
+  const st = loadPlayerState();
+  const headers = { ...(opts.headers || {}) };
+  if (st.token) headers['Authorization'] = `Bearer ${st.token}`;
+  if (opts.json !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const resp = await fetch(`${apiUrl}${route}`, {
+    method: opts.method || 'GET',
+    headers,
+    body: opts.json !== undefined ? JSON.stringify(opts.json) : opts.body,
+    credentials: 'include',
+  });
+  return { resp, data: await resp.json().catch(() => ({})) };
+}
+
+async function ensureServerSession(apiUrl) {
+  const st = loadPlayerState();
+  const { resp, data } = await apiRequest(apiUrl, '/api/auth/session', {
+    method: 'POST',
+    json: { token: st.token, name: st.name, charId: st.charId },
+  });
+  if (resp.ok && data.ok) {
+    savePlayerDataFromServer(data.player, { token: data.token || st.token });
+    syncPlayerBadge();
+  }
+  return loadPlayerState();
+}
+
+// ------------------------------------------------------------ 在线大厅、左右阵营房间与 BP UI
+function initOnlineLobbyUI(hooks) {
+  const modal = $('onlineModal');
+  if (!modal) return;
+
+  let client = null;
+  let currentRoom = null;
+  let myConnId = null;
+  let idleTimer = null;
+  let kickCountdownTimer = null;
+
+  function showPopupAlert(text, title = '⚠ 提示') {
+    const am = $('alertModal');
+    if (!am) return;
+    if ($('alertModalTitle')) $('alertModalTitle').textContent = title;
+    if ($('alertModalMsg')) $('alertModalMsg').textContent = text || '操作失败';
+    am.classList.add('on');
+  }
+  $('btnAlertOk')?.addEventListener('click', () => $('alertModal')?.classList.remove('on'));
+
+  function getRoomBotChoices() {
+    const st = loadPlayerState();
+    const map = new Map();
+    for (const b of builtinRoomBots) map.set(b.id, { id: b.id, name: b.name });
+    for (const m of st.mountedBots || []) {
+      if (m && m.id && !map.has(m.id)) {
+        map.set(m.id, { id: m.id, name: `⭐ ${m.name} (${m.elo || 1500})` });
+      }
+    }
+    return Array.from(map.values());
+  }
+
+  function appendChatLine(listEl, entry) {
+    if (!listEl || !entry) return;
+    const item = document.createElement('div');
+    item.className = 'chat-item';
+    const tm = new Date(entry.ts || Date.now()).toTimeString().slice(0, 5);
+    const small = document.createElement('small');
+    small.textContent = tm;
+    const who = document.createElement('b');
+    who.textContent = entry.sender || 'Player';
+    const body = document.createElement('span');
+    body.textContent = entry.text || '';
+    item.append(small, who, body);
+    listEl.appendChild(item);
+    while (listEl.children.length > 50) listEl.firstChild.remove();
+    listEl.scrollTop = listEl.scrollHeight;
+  }
+
+  function renderChatHistory(listEl, messages) {
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    for (const m of messages || []) appendChatLine(listEl, m);
+  }
+
+  function populateRoomBotSelectors() {
+    const list = getRoomBotChoices();
+    const sel = $('olRoomBotId');
+    if (sel) {
+      const prev = sel.value || 'baseline';
+      sel.innerHTML = '';
+      for (const b of list) {
+        const op = document.createElement('option');
+        op.value = b.id;
+        op.textContent = b.name;
+        sel.appendChild(op);
+      }
+      if (list.some((b) => b.id === prev)) sel.value = prev;
+    }
+  }
+
+  function setMsg(text, isErr = false) {
+    const el = $('olStatusMsg');
+    if (!el) return;
+    el.textContent = text;
+    el.style.color = isErr ? '#fca5a5' : '#94a3b8';
+  }
+
+  function renderQuota(q) {
+    if (!q) return;
+    const pEl = $('olQuotaPlayers');
+    const bEl = $('olQuotaBots');
+    const oEl = $('olQuotaOnline');
+    const rEl = $('olQuotaRooms');
+    if (pEl) {
+      pEl.querySelector('b').textContent = `${q.activePlayers} / ${q.maxActivePlayers}`;
+      pEl.classList.toggle('warn', q.activePlayers >= q.maxActivePlayers);
+    }
+    if (bEl) {
+      bEl.querySelector('b').textContent = `${q.activeBots} / ${q.maxActiveBots}`;
+      bEl.classList.toggle('warn', q.activeBots >= q.maxActiveBots);
+    }
+    if (oEl) oEl.querySelector('b').textContent = `${q.onlineUsers} 人`;
+    if (rEl) {
+      const qTxt = q.matchQueueLength > 0 ? ` · 排队 ${q.matchQueueLength} 房` : '';
+      rEl.querySelector('b').textContent = `${q.roomsCount} / ${q.maxRooms}${qTxt}`;
+    }
+  }
+
+  function renderRooms(rooms) {
+    const list = $('olRoomList');
+    if (!list) return;
+    if (!rooms || !rooms.length) {
+      list.innerHTML = '<div style="font-size:12.5px;color:#64748b;padding:14px;text-align:center;">暂无可加入房间，点击上方“创建房间”开一局吧！</div>';
+      return;
+    }
+    list.innerHTML = '';
+    for (const r of rooms) {
+      const card = document.createElement('div');
+      card.className = 'room-card';
+
+      const left = document.createElement('div');
+      const title = document.createElement('strong');
+      title.textContent = r.name;
+      const badge = document.createElement('span');
+      const isQueued = r.phase === 'queued';
+      badge.className = `bdg ${r.inGame ? 'bdg-warn' : (isQueued ? 'bdg-gold' : 'bdg-ok')}`;
+      badge.style.marginLeft = '6px';
+      badge.textContent = r.inGame ? '对战中' : (isQueued ? `排队 #${r.queuePos || '?'}` : '等待中');
+      const meta = document.createElement('div');
+      meta.className = 'rm-meta';
+      const sTxt = r.seriesMode === 'bo3' ? 'BO3系列赛' : 'BO1单局';
+      const bpTxt = r.enableBp ? 'BP开启' : '无BP';
+      meta.textContent = `${sTxt} · ${bpTxt} · 真人 ${r.humanCount} · AI ${r.botCount}/4`;
+      left.append(title, badge, meta);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn primary';
+      btn.textContent = r.inGame ? '已开战' : (isQueued ? '排队中' : '加入');
+      btn.disabled = r.inGame || isQueued || (r.humanCount + r.botCount >= 6);
+      btn.addEventListener('click', () => client?.joinRoom(r.id, getMyOnlineProfile()));
+      card.append(left, btn);
+      list.appendChild(card);
+    }
+  }
+
+  function getMyOnlineProfile() {
+    const charId = $('olChar')?.value || 'auto';
+    const { name } = savePlayerState({ charId });
+    return {
+      name,
+      charId,
+      loadout: {
+        body: parseInt($('olBody')?.value || '1', 10),
+        main: parseInt($('olMain')?.value || '2', 10),
+        sub: parseInt($('olSub')?.value || '0', 10),
+        move: parseInt($('olMove')?.value || '0', 10),
+        def: parseInt($('olDef')?.value || '0', 10),
+        ult: parseInt($('olUlt')?.value || '0', 10),
+      },
+    };
+  }
+
+  function renderTeamColumn(container, room, startSlot, isHost) {
+    container.innerHTML = '';
+    const botChoices = getRoomBotChoices();
+    const inLobby = !room.inGame && (room.phase || 'lobby') === 'lobby';
+    for (let s = startSlot; s < startSlot + 3; s++) {
+      const seat = room.seats[s];
+      const box = document.createElement('div');
+      const isMine = seat && seat.connId === myConnId;
+      box.className = `seat-box ${s < 3 ? 'teamA' : 'teamB'}${isMine ? ' mine' : ''}`;
+      const label = `${s < 3 ? '蓝 A' : '红 B'}${(s % 3) + 1}`;
+
+      const infoSpan = document.createElement('span');
+      const bLbl = document.createElement('b');
+      bLbl.textContent = label;
+      infoSpan.appendChild(bLbl);
+
+      const actDiv = document.createElement('div');
+      actDiv.className = 'seat-actions';
+
+      if (seat?.type === 'bot') {
+        infoSpan.append(` · [AI] ${seat.name} (${seat.elo || 1500})`);
+        const bdg = document.createElement('span');
+        bdg.className = 'bdg bdg-info';
+        bdg.textContent = 'AI';
+        actDiv.appendChild(bdg);
+        if (isHost && inLobby && !room.series?.active) {
+          const rmBtn = document.createElement('button');
+          rmBtn.type = 'button';
+          rmBtn.className = 'btn';
+          rmBtn.style.padding = '2px 7px';
+          rmBtn.style.fontSize = '11px';
+          rmBtn.textContent = '移除';
+          rmBtn.addEventListener('click', () => client?.setSeatBot(s, null));
+          actDiv.appendChild(rmBtn);
+        }
+      } else if (seat?.type === 'human') {
+        const hostTag = seat.connId === room.hostConnId ? ' (房主)' : '';
+        infoSpan.append(` · ${seat.name} [${seat.elo || 1500}]${hostTag}`);
+        if (seat.loadout) {
+          const loDiv = document.createElement('div');
+          loDiv.className = 'seat-loadout';
+          loDiv.textContent = `配装: ${formatLoadoutShort(seat.loadout)}`;
+          infoSpan.appendChild(loDiv);
+        }
+        const rd = document.createElement('span');
+        rd.className = `bdg ${seat.ready ? 'bdg-ok' : 'bdg-mute'}`;
+        rd.textContent = seat.ready ? '已准备' : '未准备';
+        actDiv.appendChild(rd);
+        if (seat.unreadyKickAt > 0 && inLobby && seat.connId !== room.hostConnId && !seat.ready) {
+          const kb = document.createElement('span');
+          kb.className = 'bdg bdg-kick';
+          kb.dataset.kickAt = String(seat.unreadyKickAt);
+          const left = Math.max(0, Math.ceil((seat.unreadyKickAt - Date.now()) / 1000));
+          kb.textContent = `${left}s踢`;
+          actDiv.appendChild(kb);
+        }
+        if (isHost && inLobby && seat.connId !== room.hostConnId) {
+          const kickBtn = document.createElement('button');
+          kickBtn.type = 'button';
+          kickBtn.className = 'btn danger';
+          kickBtn.style.padding = '2px 7px';
+          kickBtn.style.fontSize = '11px';
+          kickBtn.textContent = '踢出';
+          kickBtn.addEventListener('click', () => client?.kickPlayer(s));
+          actDiv.appendChild(kickBtn);
+        }
+      } else {
+        infoSpan.append(' · 空位');
+        if (inLobby && !room.series?.active) {
+          const takeBtn = document.createElement('button');
+          takeBtn.type = 'button';
+          takeBtn.className = 'btn';
+          takeBtn.style.padding = '2px 8px';
+          takeBtn.style.fontSize = '11px';
+          takeBtn.textContent = '坐下';
+          takeBtn.addEventListener('click', () => client?.selectSeat(s));
+          actDiv.appendChild(takeBtn);
+
+          if (isHost && room.botCount < room.maxBotsPerRoom) {
+            const botSel = document.createElement('select');
+            for (const bc of botChoices) {
+              const op = document.createElement('option');
+              op.value = bc.id;
+              op.textContent = bc.name;
+              botSel.appendChild(op);
+            }
+            const addBtn = document.createElement('button');
+            addBtn.type = 'button';
+            addBtn.className = 'btn gold';
+            addBtn.style.padding = '2px 7px';
+            addBtn.style.fontSize = '11px';
+            addBtn.textContent = '+AI';
+            addBtn.addEventListener('click', () => client?.setSeatBot(s, botSel.value));
+            actDiv.append(botSel, addBtn);
+          }
+        }
+      }
+
+      box.append(infoSpan, actDiv);
+      container.appendChild(box);
+    }
+  }
+
+  function renderRoom(room) {
+    currentRoom = room;
+    $('olLobbyView').style.display = room ? 'none' : '';
+    $('olRoomView').style.display = room ? '' : 'none';
+    if (kickCountdownTimer) { clearInterval(kickCountdownTimer); kickCountdownTimer = null; }
+    if (!room) {
+      if ($('olIdleWarnBar')) $('olIdleWarnBar').style.display = 'none';
+      if ($('olQueueBanner')) $('olQueueBanner').style.display = 'none';
+      if ($('olSeriesBanner')) $('olSeriesBanner').style.display = 'none';
+      return;
+    }
+
+    $('olIdleWarnBar').style.display = 'none';
+    if (idleTimer) { clearInterval(idleTimer); idleTimer = null; }
+
+    const isHost = room.hostConnId === myConnId;
+    const isQueued = room.phase === 'queued';
+    const inLobby = !room.inGame && (room.phase || 'lobby') === 'lobby';
+    $('olCurRoomName').textContent = room.name;
+    $('olCurRoomMeta').textContent = `${room.seriesMode === 'bo3' ? 'BO3 系列赛' : 'BO1 单局'} · ${room.steps || 3000}刻 · ${room.enableBp ? 'BP开启' : '无BP'}`;
+    $('olBotCountBadge').textContent = `Bot: ${room.botCount} / ${room.maxBotsPerRoom}`;
+
+    if ($('olQueueBanner')) {
+      if (isQueued) {
+        $('olQueueBanner').style.display = 'flex';
+        $('olQueueText').textContent = `⏳ 服务器负载暂满，排队第 ${room.queuePos || 1} / ${room.queueLen || 1} 位（严格按顺序开局，不跳过前队）`;
+        if ($('btnOlCancelQueue')) $('btnOlCancelQueue').style.display = isHost ? '' : 'none';
+      } else {
+        $('olQueueBanner').style.display = 'none';
+      }
+    }
+
+    if ($('olHostControls')) {
+      $('olHostControls').style.display = isHost && inLobby && !room.series?.active ? 'flex' : 'none';
+      if ($('olInRoomSeries')) $('olInRoomSeries').value = room.seriesMode;
+      if ($('olInRoomSteps')) $('olInRoomSteps').value = String(room.steps || 3000);
+      if ($('olInRoomBp')) $('olInRoomBp').checked = Boolean(room.enableBp);
+    }
+
+    if (room.series?.active) {
+      $('olSeriesBanner').style.display = 'flex';
+      $('olSeriesText').textContent = isQueued
+        ? `BO3 系列赛第 ${room.series.gameIndex}/3 局排队中 (${room.series.winsX}:${room.series.winsY})`
+        : `BO3 系列赛第 ${room.series.gameIndex}/3 局 · 阵营比分 ${room.series.winsX} : ${room.series.winsY}（已自动换边，请全员重新准备）`;
+      $('btnOlNextGame').style.display = isHost && inLobby ? '' : 'none';
+      $('btnOlNextGame').textContent = `🚀 开始第 ${room.series.gameIndex}/3 局`;
+      $('btnOlAbortSeries').style.display = isHost && !room.inGame ? '' : 'none';
+    } else {
+      $('olSeriesBanner').style.display = 'none';
+    }
+
+    renderTeamColumn($('olTeamACol'), room, 0, isHost);
+    renderTeamColumn($('olTeamBCol'), room, 3, isHost);
+
+    const startBtn = $('btnOlStart');
+    if (startBtn) {
+      startBtn.style.display = isHost && !room.series?.active ? '' : 'none';
+      startBtn.disabled = !inLobby;
+      startBtn.textContent = isQueued ? '⏳ 排队开局中...' : '🚀 房主开始对战';
+    }
+    const readyBtn = $('btnOlReady');
+    if (readyBtn) {
+      readyBtn.style.display = isHost ? 'none' : '';
+      readyBtn.disabled = !inLobby;
+      const mySeat = room.seats.find((s) => s && s.connId === myConnId);
+      const isReady = Boolean(mySeat?.ready);
+      readyBtn.className = `btn ${isReady ? 'ready-cancel' : 'ready-go'}`;
+      readyBtn.textContent = isReady ? '取消准备' : '✔ 准备';
+    }
+
+    if (inLobby && room.seats.some((s) => s && s.unreadyKickAt > 0 && s.connId !== room.hostConnId && !s.ready)) {
+      kickCountdownTimer = setInterval(() => {
+        const now = Date.now();
+        document.querySelectorAll('#olRoomView [data-kick-at]').forEach((el) => {
+          const ts = Number(el.dataset.kickAt || 0);
+          const left = Math.max(0, Math.ceil((ts - now) / 1000));
+          el.textContent = `${left}s踢`;
+        });
+      }, 500);
+    }
+  }
+
+  // ------------------------------------------------------------ 连接服务器逻辑
+  let sessionReplaced = false;
+
+  async function connectToServer(overrideUrl = '') {
+    if (client) {
+      client.close();
+      client = null;
+    }
+    sessionReplaced = false;
+    populateRoomBotSelectors();
+    const urls = await getResolvedUrls();
+    const targetWs = overrideUrl || urls.wsUrl;
+    if ($('olServerUrl')) $('olServerUrl').value = targetWs;
+    setMsg(`正在连接服务器 ${targetWs} ...`);
+
+    try {
+      client = await hooks.connectOnlineLobby(targetWs, {
+        onWelcome: (d) => {
+          myConnId = d.connId;
+          $('btnOlRefresh').disabled = false;
+          $('btnOlCreate').disabled = false;
+          client.setRecordReplay(Boolean($('olRecordReplay')?.checked));
+          const st = loadPlayerState();
+          client.sendHello(st.token, { name: st.name, charId: $('olChar')?.value || st.charId });
+          setMsg('已连接到联机大厅。');
+          renderQuota(d.quota);
+          renderRooms(d.rooms);
+          renderChatHistory($('olLobbyChatList'), d.lobbyChat || []);
+        },
+        onProfileSync: (d) => {
+          if (d.player) {
+            savePlayerDataFromServer(d.player, { token: d.token || loadPlayerState().token });
+            syncPlayerBadge();
+          }
+        },
+        onLobby: (d) => {
+          renderQuota(d.quota);
+          renderRooms(d.rooms);
+        },
+        onChat: (d) => {
+          if (d.scope === 'room') appendChatLine($('olRoomChatList'), d.message);
+          else appendChatLine($('olLobbyChatList'), d.message);
+        },
+        onChatHistory: (d) => {
+          if (d.scope === 'room') renderChatHistory($('olRoomChatList'), d.messages || []);
+          else renderChatHistory($('olLobbyChatList'), d.messages || []);
+        },
+        onRoom: (d) => {
+          renderQuota(d.quota);
+          renderRoom(d.room);
+        },
+        onIdleWarning: (d) => {
+          let sec = d.secondsLeft || 60;
+          $('olIdleWarnBar').style.display = 'flex';
+          $('olIdleWarnText').textContent = `房间长时间未操作，将在 ${sec} 秒后自动解散！`;
+          if (idleTimer) clearInterval(idleTimer);
+          idleTimer = setInterval(() => {
+            sec = Math.max(0, sec - 1);
+            $('olIdleWarnText').textContent = `房间长时间未操作，将在 ${sec} 秒后自动解散！`;
+          }, 1000);
+        },
+        onRoomDissolved: (d) => {
+          renderRoom(null);
+          const msg = d.reason || '房间已解散';
+          setMsg(msg, true);
+          showPopupAlert(msg, '⚠ 房间已解散');
+        },
+        onRoomKicked: (d) => {
+          renderRoom(null);
+          const msg = d.reason || '你已被移出房间';
+          setMsg(msg, true);
+          showPopupAlert(msg, '⚠ 移出房间提醒');
+        },
+        onSessionReplaced: (d) => {
+          sessionReplaced = true;
+          closeBpModal();
+          modal.classList.remove('on');
+          renderRoom(null);
+          client = null;
+          hooks.onSessionReplaced?.(d);
+          showPopupAlert(d?.reason || '你的账号已在另一个网页窗口进入在线大厅，当前窗口已退回主界面。', '⚠ 重复登录提醒');
+        },
+        onBpVoteStart: (msg) => {
+          const mySlot = (msg.seats || []).findIndex((s) => s?.connId === myConnId);
+          openBpVote(msg, { mySlot, onVote: (s) => client?.sendBpVote(s), isLocal: false });
+        },
+        onBpVoteUpdate: (msg) => updateBpVoteCounts(msg.votes),
+        onBpSwapStart: (msg) => {
+          const mySlot = currentRoom?.seats?.findIndex((s) => s?.connId === myConnId) ?? -1;
+          openBpSwap(msg, { mySlot, onSwap: (lo) => client?.sendBpSwap(lo) });
+        },
+        onBpDone: () => closeBpModal(),
+        onSeriesCountdown: (msg) => {
+          if ($('olSeriesBanner')) {
+            $('olSeriesBanner').style.display = 'flex';
+            $('olSeriesText').textContent = `BO3 换边准备 · 第 ${msg.series?.gameIndex}/3 局将在 ${msg.countdownSec} 秒后开始 (${msg.series?.winsX}:${msg.series?.winsY})`;
+          }
+        },
+        onSeriesNextStatus: (msg) => {
+          updateBo3IntermissionStatus(msg);
+        },
+        onMatchStart: (startInfo) => {
+          closeBpModal();
+          hideMatchEndOverlay();
+          modal.classList.remove('on');
+          hooks.onOnlineMatchStarted(client, startInfo);
+        },
+        onMatchOver: (res) => {
+          if (res.player) {
+            savePlayerDataFromServer(res.player);
+            syncPlayerBadge();
+          }
+          hooks.onOnlineMatchOver?.(res);
+        },
+        onError: (msg) => {
+          setMsg(msg, true);
+          showPopupAlert(msg, '⚠ 操作失败');
+        },
+        onClose: () => {
+          closeBpModal();
+          $('btnOlRefresh').disabled = true;
+          $('btnOlCreate').disabled = true;
+          renderRoom(null);
+          if (!sessionReplaced) setMsg('与服务器断开连接。', true);
+        },
+      });
+    } catch (err) {
+      setMsg('连接失败：' + (err?.message || err) + '（如暂未启动联机服，可先玩离线模式）', true);
+    }
+  }
+
+  $('olRecordReplay')?.addEventListener('change', () => {
+    client?.setRecordReplay(Boolean($('olRecordReplay')?.checked));
+  });
+
+  $('btnEmptyOnline')?.addEventListener('click', async () => {
+    modal.classList.add('on');
+    syncPlayerBadge();
+    await loadBuiltinRoomBots();
+    populateRoomBotSelectors();
+    if (!client || !client.ws || client.ws.readyState > 1) {
+      connectToServer();
+    } else if (currentRoom) {
+      renderRoom(currentRoom);
+    } else {
+      client.requestLobby();
+    }
+  });
+
+  function closeOnlineModal() {
+    modal.classList.remove('on');
+    if (!hooks.isLivePlaying?.() && document.body.dataset.screen !== 'replay') {
+      hooks.returnToHome();
+    }
+  }
+  $('btnOnlineClose')?.addEventListener('click', closeOnlineModal);
+
+  function bindChatSender(inputId, btnId, scope) {
+    const send = () => {
+      const inp = $(inputId);
+      if (!inp) return;
+      const txt = inp.value.trim();
+      if (!txt) return;
+      client?.sendChat(scope, txt);
+      inp.value = '';
+    };
+    $(btnId)?.addEventListener('click', send);
+    $(inputId)?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        send();
+      }
+    });
+  }
+  bindChatSender('olLobbyChatInput', 'btnOlLobbyChatSend', 'lobby');
+  bindChatSender('olRoomChatInput', 'btnOlRoomChatSend', 'room');
+  $('btnToggleCustomUrl')?.addEventListener('click', () => {
+    const row = $('olCustomUrlRow');
+    row.style.display = row.style.display === 'none' ? 'flex' : 'none';
+  });
+  $('btnOlConnect')?.addEventListener('click', () => {
+    const url = ($('olServerUrl')?.value || '').trim();
+    savePlayerState({ customServerUrl: url });
+    connectToServer(url);
+  });
+
+  $('btnOlRefresh')?.addEventListener('click', () => client?.requestLobby());
+  $('btnOlCreate')?.addEventListener('click', () => {
+    client?.createRoom({
+      name: ($('olRoomTitle')?.value || '欢乐竞技房').trim().slice(0, 20),
+      preset: $('olRoomPreset')?.value || 'coop3v3',
+      botId: $('olRoomBotId')?.value || 'baseline',
+      seriesMode: $('olRoomSeries')?.value || 'bo1',
+      steps: parseInt($('olRoomSteps')?.value, 10) || 3000,
+      enableBp: Boolean($('olRoomBp')?.checked),
+      profile: getMyOnlineProfile(),
+    });
+  });
+  $('btnOlLeave')?.addEventListener('click', () => {
+    client?.leaveRoom();
+    renderRoom(null);
+  });
+  $('btnOlKeepalive')?.addEventListener('click', () => client?.sendKeepalive());
+  $('btnOlCancelQueue')?.addEventListener('click', () => client?.cancelQueue());
+  $('btnOlNextGame')?.addEventListener('click', () => client?.startNextSeriesGame());
+  $('btnOlAbortSeries')?.addEventListener('click', () => client?.abortSeries());
+  $('btnOlReady')?.addEventListener('click', () => client?.toggleReady(getMyOnlineProfile()));
+  $('btnOlStart')?.addEventListener('click', () => client?.startRoomMatch());
+
+  const setTutorialTab = (tab = 'all') => {
+    const tabs = $('tutTabs');
+    if (tabs) {
+      for (const btn of tabs.querySelectorAll('[data-tut-tab]')) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.tutTab === tab));
+      }
+    }
+    const modal = $('tutorialModal');
+    if (modal) {
+      for (const sec of modal.querySelectorAll('[data-tut-sec]')) {
+        sec.hidden = tab !== 'all' && sec.dataset.tutSec !== tab;
+      }
+      const panel = modal.querySelector('.panel');
+      if (panel) panel.scrollTop = 0;
+    }
+  };
+  $('btnEmptyTutorial')?.addEventListener('click', () => {
+    setTutorialTab('all');
+    $('tutorialModal')?.classList.add('on');
+  });
+  $('btnTutorialClose')?.addEventListener('click', () => $('tutorialModal')?.classList.remove('on'));
+  $('btnTutorialDone')?.addEventListener('click', () => $('tutorialModal')?.classList.remove('on'));
+  $('tutorialModal')?.addEventListener('click', (e) => {
+    if (e.target === $('tutorialModal')) $('tutorialModal')?.classList.remove('on');
+  });
+  $('tutTabs')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-tut-tab]');
+    if (btn) setTutorialTab(btn.dataset.tutTab);
+  });
+
+  $('olInRoomSeries')?.addEventListener('change', () => {
+    client?.setRoomOptions({ seriesMode: $('olInRoomSeries').value });
+  });
+  $('olInRoomSteps')?.addEventListener('change', () => {
+    client?.setRoomOptions({ steps: parseInt($('olInRoomSteps').value, 10) || 3000 });
+  });
+  $('olInRoomBp')?.addEventListener('change', () => {
+    client?.setRoomOptions({ enableBp: Boolean($('olInRoomBp').checked) });
+  });
+  $('btnOlPreset2v3')?.addEventListener('click', () => client?.applyPreset('coop_2v3_1bot', $('olRoomBotId')?.value || 'baseline'));
+  $('btnOlPreset3v3')?.addEventListener('click', () => client?.applyPreset('coop3v3', $('olRoomBotId')?.value || 'baseline'));
+  $('btnOlPresetPvp6')?.addEventListener('click', () => client?.applyPreset('pvp6'));
+
+  for (const id of ['olChar', 'olBody', 'olMain', 'olSub', 'olMove', 'olDef', 'olUlt']) {
+    $(id)?.addEventListener('change', () => {
+      if (currentRoom) client?.updateProfile(getMyOnlineProfile());
+    });
+  }
+  return (name) => client?.updateProfile({ name });
+}
+
+// ------------------------------------------------------------ 排行榜 & 上传 .cpp 打榜弹窗
+function initLeaderboardUI(hooks) {
+  const modal = $('leaderboardModal');
+  if (!modal) return;
+
+  let playerLbMode = 'pvp';
+
+  function switchTab(tab) {
+    const map = { bots: 'lbBotsView', players: 'lbPlayersView', submit: 'lbSubmitView' };
+    const btns = { bots: 'tabLbBots', players: 'tabLbPlayers', submit: 'tabLbSubmit' };
+    for (const k of Object.keys(map)) {
+      $(map[k]).style.display = k === tab ? '' : 'none';
+      $(btns[k]).setAttribute('aria-pressed', k === tab ? 'true' : 'false');
+    }
+  }
+
+  $('tabLbBots')?.addEventListener('click', () => switchTab('bots'));
+  $('tabLbPlayers')?.addEventListener('click', () => switchTab('players'));
+  $('tabLbSubmit')?.addEventListener('click', () => switchTab('submit'));
+
+  let cachedPlayerLb = { pvpPlayers: [], pvePlayers: [] };
+  function renderPlayerLbTable() {
+    const isPve = playerLbMode === 'pve';
+    $('btnLbPvpPlayers')?.setAttribute('aria-pressed', isPve ? 'false' : 'true');
+    $('btnLbPvePlayers')?.setAttribute('aria-pressed', isPve ? 'true' : 'false');
+    if ($('lbPlayerEloCol')) $('lbPlayerEloCol').textContent = isPve ? '人机 ELO (±RD)' : '真人 ELO (±RD)';
+    const list = isPve ? (cachedPlayerLb.pvePlayers || []) : (cachedPlayerLb.pvpPlayers || []);
+    const pBody = $('lbPlayerTableBody');
+    pBody.innerHTML = '';
+    if (!list.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 4;
+      td.style.textAlign = 'center';
+      td.style.color = '#64748b';
+      td.textContent = isPve ? '暂无人机挑战榜记录（玩家组队打3名AI后上榜）' : '暂无真人对战榜记录（6名真人同场对战后上榜）';
+      tr.appendChild(td);
+      pBody.appendChild(tr);
+      return;
+    }
+    for (const p of list) {
+      const stat = isPve ? (p.pve || {}) : (p.pvp || p);
+      const tr = document.createElement('tr');
+      const td1 = document.createElement('td'); td1.textContent = String(p.rank);
+      const td2 = document.createElement('td'); td2.textContent = p.name;
+      const td3 = document.createElement('td'); td3.className = 'num'; td3.textContent = `${stat.elo ?? 1500} (±${stat.rd ?? 350})`;
+      const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = `${stat.wins ?? 0}/${stat.losses ?? 0}/${stat.draws ?? 0}`;
+      tr.append(td1, td2, td3, td4);
+      pBody.appendChild(tr);
+    }
+  }
+  $('btnLbPvpPlayers')?.addEventListener('click', () => { playerLbMode = 'pvp'; renderPlayerLbTable(); });
+  $('btnLbPvePlayers')?.addEventListener('click', () => { playerLbMode = 'pve'; renderPlayerLbTable(); });
+
+  function submissionStatus(bot) {
+    const { kind, status, progress } = bot.submission || bot;
+    const updating = kind === 'update';
+    const checkIncomplete = updating && progress?.done < progress?.total;
+    const stages = {
+      queued: '排队等待编译',
+      compiling: '正在编译',
+      testing: '正在运行 200 刻冒烟测试',
+      placing: `${updating ? '正在快速校验 ELO' : '正在快速定级'} (${progress?.done ?? 0}/${progress?.total ?? 6} 局)`,
+      ready: checkIncomplete ? '更新成功，校验未完成，保留原 ELO' : (updating ? '更新成功' : '已上榜'),
+      failed: bot.status === 'ready' ? '更新失败，原版本仍可用' : '评测失败',
+    };
+    return stages[status] || status;
+  }
+
+  async function deleteRankedBot(apiUrl, botId) {
+    try {
+      const { resp, data } = await apiRequest(apiUrl, `/api/bots/${botId}`, { method: 'DELETE' });
+      if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      const mountedBots = loadPlayerState().mountedBots.filter((bot) => bot.id !== botId);
+      savePlayerState({ mountedBots });
+      await refreshLeaderboard();
+    } catch (err) {
+      $('lbGlobalMsg').textContent = '删除失败：' + (err?.message || err);
+    }
+  }
+
+  function renderOwnedBots(apiUrl, bots, limit) {
+    $('lbMyBotSlots').textContent = `我的打榜程序 · ${bots.length}/${limit}`;
+    const list = $('lbMyBotList');
+    list.replaceChildren();
+    for (const bot of bots) {
+      const row = document.createElement('div');
+      row.className = 'room-card';
+      const details = document.createElement('div');
+      const name = document.createElement('strong');
+      name.textContent = bot.name;
+      const status = document.createElement('div');
+      status.className = 'replay-muted';
+      status.textContent = bot.status === 'ready' ? `ELO ${bot.elo} (±${bot.rd}) · ${submissionStatus(bot)}` : submissionStatus(bot);
+      status.title = bot.submission?.error || bot.error || '';
+      details.append(name, status);
+
+      const actions = document.createElement('div');
+      actions.className = 'replay-actions';
+      const update = document.createElement('button');
+      update.className = 'btn';
+      update.type = 'button';
+      update.textContent = '使用此名称';
+      update.addEventListener('click', () => {
+        $('lbBotName').value = bot.name.trim();
+        $('lbCppFile').focus();
+      });
+      const remove = document.createElement('button');
+      remove.className = 'btn danger';
+      remove.type = 'button';
+      remove.textContent = '删除';
+      remove.addEventListener('click', async () => {
+        remove.disabled = true;
+        await deleteRankedBot(apiUrl, bot.id);
+        remove.disabled = false;
+      });
+      actions.append(update, remove);
+      row.append(details, actions);
+      list.appendChild(row);
+    }
+  }
+
+  async function refreshLeaderboard() {
+    const { apiUrl } = await getResolvedUrls();
+    const msgEl = $('lbGlobalMsg');
+    try {
+      await ensureServerSession(apiUrl);
+      const [{ data: bData }, { data: pData }] = await Promise.all([
+        apiRequest(apiUrl, '/api/leaderboard'),
+        apiRequest(apiUrl, '/api/player-leaderboard'),
+      ]);
+      const st = loadPlayerState();
+      const mountedSet = new Set((st.mountedBots || []).map((x) => x.id));
+      msgEl.textContent = `共 ${bData.bots?.length || 0} 个上榜程序 · 当前评测队列：${bData.queueDepth || 0}`;
+      const myBots = bData.myBots ?? [...(bData.bots || []).filter((b) => b.ownerId === st.playerId), ...(bData.myPending || [])];
+      renderOwnedBots(apiUrl, myBots, bData.botLimit ?? 2);
+
+      const bBody = $('lbBotTableBody');
+      bBody.innerHTML = '';
+      for (const b of bData.bots || []) {
+        const tr = document.createElement('tr');
+        const tdRank = document.createElement('td');
+        tdRank.textContent = String(b.rank);
+        const tdName = document.createElement('td');
+        tdName.textContent = b.name + (b.isProvisional ? ' [定级中]' : '');
+        const tdAuth = document.createElement('td');
+        tdAuth.textContent = b.authorName || '—';
+        const tdElo = document.createElement('td');
+        tdElo.className = 'num';
+        tdElo.textContent = `${b.elo} (±${b.rd})`;
+        const tdRec = document.createElement('td');
+        tdRec.className = 'num';
+        tdRec.textContent = `${b.wins}/${b.losses}/${b.draws}`;
+        const tdAct = document.createElement('td');
+        tdAct.style.display = 'flex';
+        tdAct.style.gap = '6px';
+
+        // 默认内置 Bot 已直接全部搭载，隐藏排行榜上的搭载/载入按钮；仅对玩家上传程序显示
+        const isBuiltin = b.tier !== 'user' || b.ownerId === 'system';
+        if (isBuiltin) {
+          const bdg = document.createElement('span');
+          bdg.className = 'bdg bdg-mute';
+          bdg.textContent = '默认内置';
+          tdAct.appendChild(bdg);
+        } else {
+          // 搭载到联机
+          const mountBtn = document.createElement('button');
+          mountBtn.type = 'button';
+          mountBtn.className = `btn ${mountedSet.has(b.id) ? 'gold' : ''}`;
+          mountBtn.style.padding = '3px 8px';
+          mountBtn.style.fontSize = '11.5px';
+          mountBtn.textContent = mountedSet.has(b.id) ? '★ 已搭载' : '☆ 搭载联机';
+          mountBtn.addEventListener('click', async () => {
+            const cur = loadPlayerState().mountedBots || [];
+            const exists = cur.some((x) => x.id === b.id);
+            const next = exists
+              ? cur.filter((x) => x.id !== b.id)
+              : [...cur.slice(0, 7), { id: b.id, name: b.name, elo: b.elo }];
+            savePlayerState({ mountedBots: next });
+            await apiRequest(apiUrl, '/api/auth/mounted-bots', {
+              method: 'PUT',
+              json: { mountedBots: next.map((x) => x.id) },
+            }).catch(() => {});
+            refreshLeaderboard();
+          });
+          tdAct.appendChild(mountBtn);
+
+          if (b.hasWasm) {
+            const dlBtn = document.createElement('button');
+            dlBtn.type = 'button';
+            dlBtn.className = 'btn';
+            dlBtn.style.padding = '3px 8px';
+            dlBtn.style.fontSize = '11.5px';
+            dlBtn.textContent = '📥 载入本地';
+            dlBtn.addEventListener('click', async () => {
+              try {
+                const resp = await fetch(`${apiUrl}/api/bots/${b.id}/wasm`);
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const codeText = await resp.text();
+                const customId = `lb:${b.id}`;
+                await saveLocalBotJs(customId, b.name, codeText);
+                hooks.onRegisterLocalBot?.({ id: customId, name: b.name, customCode: codeText });
+                msgEl.textContent = `已将「${b.name}」缓存到本地离线游玩列表！`;
+              } catch (err) {
+                msgEl.textContent = `载入失败：${err?.message || err}`;
+              }
+            });
+            tdAct.appendChild(dlBtn);
+          }
+        }
+
+        if (b.ownerId && b.ownerId === st.playerId) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn danger';
+          delBtn.style.padding = '3px 8px';
+          delBtn.style.fontSize = '11.5px';
+          delBtn.textContent = '删除';
+          delBtn.addEventListener('click', async () => {
+            delBtn.disabled = true;
+            await deleteRankedBot(apiUrl, b.id);
+            delBtn.disabled = false;
+          });
+          tdAct.appendChild(delBtn);
+        }
+
+        tr.append(tdRank, tdName, tdAuth, tdElo, tdRec, tdAct);
+        bBody.appendChild(tr);
+      }
+
+      cachedPlayerLb = {
+        pvpPlayers: pData.pvpPlayers || pData.players || [],
+        pvePlayers: pData.pvePlayers || [],
+      };
+      renderPlayerLbTable();
+    } catch (err) {
+      msgEl.textContent = `无法获取排行榜：${err?.message || err}`;
+    }
+  }
+
+  $('btnEmptyLeaderboard')?.addEventListener('click', () => {
+    modal.classList.add('on');
+    refreshLeaderboard();
+  });
+  $('btnLbClose')?.addEventListener('click', () => {
+    modal.classList.remove('on');
+  });
+  $('btnLbRefresh')?.addEventListener('click', refreshLeaderboard);
+
+  function showSubmission(bot) {
+    const status = submissionStatus(bot);
+    const state = bot.submission?.status ?? bot.status;
+    const delta = bot.submission?.eloDelta;
+    const change = delta ? ` (${delta > 0 ? '+' : ''}${delta})` : '';
+    $('lbSubmitStatus').textContent = state === 'ready' ? `✅ ${status} · ELO ${bot.elo}${change} (±${bot.rd})` : status;
+    $('lbSubmitLog').textContent = bot.submission?.error || bot.error || '';
+    return state;
+  }
+
+  async function pollSubmission(apiUrl, botId) {
+    try {
+      const { resp, data } = await apiRequest(apiUrl, `/api/bots/${botId}/status`);
+      if (resp.status === 404) {
+        $('lbSubmitStatus').textContent = '程序已删除。';
+        $('btnLbSubmitCpp').disabled = false;
+        return;
+      }
+      if (data.bot) {
+        const state = showSubmission(data.bot);
+        if (state === 'ready' || state === 'failed') {
+          $('btnLbSubmitCpp').disabled = false;
+          refreshLeaderboard();
+          return;
+        }
+      }
+    } catch (_) {}
+    setTimeout(() => pollSubmission(apiUrl, botId), 1500);
+  }
+
+  $('btnLbSubmitCpp')?.addEventListener('click', async () => {
+    const file = $('lbCppFile')?.files?.[0];
+    if (!file) { $('lbSubmitStatus').textContent = '请先选择一个 .cpp 文件'; return; }
+    const name = ($('lbBotName')?.value || file.name.replace(/\.[^.]+$/, '')).trim().slice(0, 24);
+    $('btnLbSubmitCpp').disabled = true;
+    $('lbSubmitStatus').textContent = '正在上传并排队编译...';
+    $('lbSubmitLog').textContent = '';
+
+    try {
+      const code = await file.text();
+      const { apiUrl } = await getResolvedUrls();
+      await ensureServerSession(apiUrl);
+      const { resp, data } = await apiRequest(apiUrl, '/api/bots/submit', {
+        method: 'POST',
+        json: { name, code },
+      });
+      if (!resp.ok || !data.ok) {
+        $('lbSubmitStatus').textContent = '提交失败：' + (data.error || `HTTP ${resp.status}`);
+        $('btnLbSubmitCpp').disabled = false;
+        return;
+      }
+      if (data.token) savePlayerState({ token: data.token });
+      showSubmission(data.bot);
+      refreshLeaderboard();
+      setTimeout(() => pollSubmission(apiUrl, data.bot.id), 1500);
+    } catch (err) {
+      $('lbSubmitStatus').textContent = '请求失败：' + (err?.message || err);
+      $('btnLbSubmitCpp').disabled = false;
+    }
+  });
+}
+
+// ------------------------------------------------------------ 零服务器负载本地评测弹窗
+function initLocalBenchUI() {
+  const modal = $('localBenchModal');
+  if (!modal) return;
+  let worker = null;
+  let customCode = '';
+
+  $('btnEmptyBench')?.addEventListener('click', () => modal.classList.add('on'));
+  $('btnBenchClose')?.addEventListener('click', () => {
+    if (worker) { worker.terminate(); worker = null; }
+    modal.classList.remove('on');
+  });
+
+  $('btnBenchSelectFile')?.addEventListener('click', () => $('benchFileInput').click());
+  $('benchFileInput')?.addEventListener('change', async (ev) => {
+    const f = ev.target.files?.[0];
+    if (!f) return;
+    customCode = await f.text();
+    $('benchFileLabel').textContent = f.name;
+    $('btnBenchStart').disabled = false;
+    $('benchStatus').textContent = '就绪，点击“开始本地评测”';
+  });
+
+  $('btnBenchAbort')?.addEventListener('click', () => {
+    if (worker) { worker.terminate(); worker = null; }
+    $('btnBenchStart').disabled = false;
+    $('btnBenchAbort').disabled = true;
+    $('benchStatus').textContent = '已中止评测';
+  });
+
+  $('btnBenchStart')?.addEventListener('click', () => {
+    if (!customCode) return;
+    if (worker) worker.terminate();
+    worker = new Worker('./stage/bench-worker.js', { type: 'module' });
+    $('benchResultList').innerHTML = '';
+    $('btnBenchStart').disabled = true;
+    $('btnBenchAbort').disabled = false;
+    $('benchStatus').textContent = '正在本地浏览器全速跑分中...';
+
+    worker.onmessage = (ev) => {
+      const msg = ev.data || {};
+      if (msg.type === 'progress') {
+        const p = msg.payload;
+        const row = document.createElement('div');
+        row.className = 'room-card';
+        row.style.padding = '7px 11px';
+        row.textContent = `第 ${p.game}/${p.total} 局 [${p.side}方] vs ${p.oppName}(${p.oppElo}) → ${p.userScore}:${p.oppScore} (${p.outcome}) | 估值 ELO ${p.elo} (±${p.rd})`;
+        $('benchResultList').appendChild(row);
+        $('benchStatus').textContent = `进度 ${p.game}/${p.total} · 当前估值 ELO ${p.elo}`;
+      } else if (msg.type === 'done') {
+        $('btnBenchStart').disabled = false;
+        $('btnBenchAbort').disabled = true;
+        $('benchStatus').textContent = `✅ 本地评测完成！预估定位 ELO ${msg.payload.elo} (±${msg.payload.rd})`;
+        worker.terminate();
+        worker = null;
+      } else if (msg.type === 'error') {
+        $('btnBenchStart').disabled = false;
+        $('btnBenchAbort').disabled = true;
+        $('benchStatus').textContent = `评测出错：${msg.message}`;
+        worker.terminate();
+        worker = null;
+      }
+    };
+
+    worker.postMessage({
+      type: 'start',
+      customCode,
+      steps: parseInt($('benchSteps').value, 10) || 3000,
+      games: parseInt($('benchGames').value, 10) || 6,
+    });
+  });
+}
+
+// ------------------------------------------------------------ 总初始化入口
+export function initGameUI(hooks) {
+  loadKeybinds();
+  populateCharSelects();
+  renderKeybindList();
+  syncPlayerBadge();
+
+  window.addEventListener('keydown', (e) => {
+    if (!listeningAction) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.code !== 'Escape') {
+      keybinds[listeningAction] = e.code;
+      saveKeybinds();
+      lastActionBarLayoutKey = '';
+    }
+    listeningAction = null;
+    renderKeybindList();
+  }, true);
+
+  function syncSettingsControls() {
+    if ($('setFpsSel') && $('fpsSel')) $('setFpsSel').value = $('fpsSel').value;
+    if ($('setVolume') && $('volume')) $('setVolume').value = $('volume').value;
+    if ($('setMuteBtn') && $('btnMute')) $('setMuteBtn').textContent = $('btnMute').textContent;
+    if ($('setComfortChk')) $('setComfortChk').checked = Boolean(hooks.getComfortMode?.());
+    if ($('setTargetHudChk')) $('setTargetHudChk').checked = Boolean(hooks.getTargetHudEnabled?.() ?? true);
+  }
+
+  function openSettings() {
+    syncSettingsControls();
+    $('setPlayerName').value = loadPlayerState().name;
+    renderKeybindList();
+    $('settingsModal')?.classList.add('on');
+  }
+  function closeSettings() {
+    listeningAction = null;
+    $('settingsModal')?.classList.remove('on');
+  }
+
+  $('btnEmptySettings')?.addEventListener('click', openSettings);
+  $('cmOpenSettings')?.addEventListener('click', openSettings);
+  $('btnInGameSettings')?.addEventListener('click', openSettings);
+  $('btnOnlineSettings')?.addEventListener('click', openSettings);
+  $('btnSettingsClose')?.addEventListener('click', closeSettings);
+  $('btnSettingsDone')?.addEventListener('click', closeSettings);
+  $('cmCloseTop')?.addEventListener('click', () => $('customModal')?.classList.remove('on'));
+
+  const updateOnlineName = initOnlineLobbyUI(hooks);
+  $('setPlayerName')?.addEventListener('change', (e) => {
+    const { name } = savePlayerState({ name: e.target.value });
+    e.target.value = name;
+    syncPlayerBadge();
+    updateOnlineName?.(name);
+  });
+
+  $('btnResetKeybinds')?.addEventListener('click', () => {
+    keybinds = { ...DEFAULT_KEYBINDS };
+    saveKeybinds();
+    listeningAction = null;
+    lastActionBarLayoutKey = '';
+    renderKeybindList();
+  });
+
+  $('btnCopyRecovery')?.addEventListener('click', async () => {
+    try {
+      const code = exportRecoveryCode();
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(code);
+      $('recoveryCodeInput').value = code;
+      $('recoveryMsg').textContent = '✅ 已生成并复制账号口令！妥善保存可用于跨设备恢复 ELO 与 Bot 归属。';
+    } catch (_) {
+      $('recoveryMsg').textContent = '已填入下方输入框，请手动全选复制。';
+    }
+  });
+
+  $('btnImportRecovery')?.addEventListener('click', () => {
+    try {
+      const profile = importRecoveryCode($('recoveryCodeInput').value);
+      $('setPlayerName').value = profile.name;
+      loadKeybinds();
+      populateCharSelects();
+      renderKeybindList();
+      syncPlayerBadge();
+      $('recoveryMsg').textContent = '✅ 账号口令已恢复！下次进入联机大厅或排行榜自动同步数据。';
+    } catch (err) {
+      $('recoveryMsg').textContent = '❌ 恢复失败：' + (err?.message || err);
+    }
+  });
+
+  $('setFpsSel')?.addEventListener('change', () => {
+    if ($('fpsSel')) {
+      $('fpsSel').value = $('setFpsSel').value;
+      $('fpsSel').dispatchEvent(new Event('change'));
+    }
+  });
+  $('setMuteBtn')?.addEventListener('click', () => {
+    $('btnMute')?.click();
+    syncSettingsControls();
+  });
+  $('setVolume')?.addEventListener('input', () => {
+    if ($('volume')) {
+      $('volume').value = $('setVolume').value;
+      $('volume').dispatchEvent(new Event('input'));
+    }
+  });
+  $('setComfortChk')?.addEventListener('change', () => {
+    hooks.setComfortMode($('setComfortChk').checked);
+  });
+  $('setTargetHudChk')?.addEventListener('change', () => {
+    hooks.setTargetHudEnabled?.($('setTargetHudChk').checked);
+  });
+
+  $('btnInGameRoster')?.addEventListener('click', () => toggleInGameRoster());
+  $('btnInGameStop')?.addEventListener('click', () => {
+    if (hooks.isLivePlaying?.()) hooks.stopLiveMatch(true);
+    else hooks.returnToHome();
+  });
+  $('btnReplayBackHome')?.addEventListener('click', () => hooks.returnToHome());
+
+  $('btnEndHome')?.addEventListener('click', () => {
+    hideMatchEndOverlay();
+    hooks.returnToHome();
+  });
+  $('btnEndRematch')?.addEventListener('click', () => {
+    if (bo3GapState) {
+      if (bo3GapState.sent) return;
+      bo3GapState.sent = true;
+      renderBo3ButtonState();
+      bo3GapState.onReadyNext?.();
+      return;
+    }
+    hideMatchEndOverlay();
+    hooks.rematch();
+  });
+  $('btnEndWatchReplay')?.addEventListener('click', () => {
+    hideMatchEndOverlay();
+    hooks.enterReplayMode();
+  });
+  $('btnEndDownloadReplay')?.addEventListener('click', () => hooks.downloadLastReplay());
+
+  $('btnBpKeep')?.addEventListener('click', () => {
+    document.querySelectorAll('#bpVoteView .bp-card').forEach((c) => c.classList.remove('selected'));
+    sharedBpHandlers.onVote?.(-1);
+    if ($('bpHintText')) $('bpHintText').textContent = '正在确认最终阵容…';
+  });
+  $('btnBpConfirmSwap')?.addEventListener('click', () => {
+    sharedBpHandlers.onSwap?.({
+      body: parseInt($('bpBody').value, 10),
+      main: parseInt($('bpMain').value, 10),
+      sub: parseInt($('bpSub').value, 10),
+      move: parseInt($('bpMove').value, 10),
+      def: parseInt($('bpDef').value, 10),
+      ult: parseInt($('bpUlt').value, 10),
+    });
+    if ($('bpHintText')) $('bpHintText').textContent = '已提交换装配装，等待开战...';
+  });
+
+  initLeaderboardUI(hooks);
+  initLocalBenchUI();
+}

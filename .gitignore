@@ -1,0 +1,25 @@
+# Node dependencies
+node_modules/
+
+# Compiled native engine & bot binaries (must be built on target OS)
+/bin/
+
+# Runtime leaderboard database & uploaded player bot sources/artifacts
+/data/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Logs & local environment files
+*.log
+.env
+.env.*
+
+# Local deployment notes (kept private, not pushed to GitHub)
+/DEPLOY.md
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db

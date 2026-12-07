@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""HexArena 3v3 · 服务端/本地原生二进制一键编译脚本（server_engine + 内置陪练/选手 Bots）。
+
+用法：
+    python build_native.py --root <原项目路径>
+    python build_native.py --root <原项目路径> --engine-only
+    python build_native.py --root <原项目路径> --sparring-only
+"""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+IS_WIN = platform.system().lower().startswith("win")
+EXE_SUFFIX = ".exe" if IS_WIN else ""
+
+SPARRING_ORDER = [
+    ("rookie", "rookie (入门陪练)"),
+    ("baseline", "baseline (平衡基准)"),
+    ("mid_balanced", "mid_balanced (中档平衡)"),
+    ("mid_extreme_top", "mid_extreme_top (中档冲锋)"),
+    ("strong_balanced", "strong_balanced (强档均衡)"),
+    ("strong_melee", "strong_melee (强档双刀冲阵)"),
+    ("strong_ranged", "strong_ranged (强档远程炮台)"),
+    ("strong_sniper", "strong_sniper (强档狙击压制)"),
+]
+
+SOLO_DEFAULT_NAMES = {
+    "6.1-Terra": "6.1-Terra",
+    "6.2-Astra": "6.2-Astra",
+    "6.2-Sol": "6.2-Sol",
+    "Carbon": "Carbon",
+    "Deepseek": "Deepseek",
+    "GLM-5.3": "GLM-5.3",
+    "Hydrogen": "Hydrogen",
+    "Neon": "Neon",
+    "Opus-5.5": "Opus-5.5",
+    "Qwen-4-Max": "Qwen-4-Max",
+    "Step-5": "Step-5",
+    "豆包": "豆包",
+}
+
+
+def find_compiler() -> str:
+    cxx = os.environ.get("CXX")
+    if cxx and (shutil.which(cxx) or Path(cxx).is_file()):
+        return shutil.which(cxx) or cxx
+    for name in ("g++", "clang++"):
+        p = shutil.which(name)
+        if p:
+            return p
+    if IS_WIN:
+        for guess in (
+            Path("C:/msys64/ucrt64/bin/g++.exe"),
+            Path("C:/msys64/mingw64/bin/g++.exe"),
+            Path("C:/w64devkit/bin/g++.exe"),
+        ):
+            if guess.is_file():
+                return str(guess)
+    raise SystemExit("找不到 C++ 编译器（g++ 或 clang++），请先安装并加入 PATH。")
+
+
+def sanitize_id(raw: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")
+    if cleaned and cleaned.isascii():
+        return cleaned
+    short_hash = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+    return f"bot_{short_hash}"
+
+
+def compile_cpp(cxx: str, src: Path, out: Path, include_dirs: list[Path]):
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [cxx, "-std=c++17", "-O2"]
+    for inc in include_dirs:
+        cmd.extend(["-I", str(inc)])
+    if IS_WIN:
+        cmd.extend(["-static", "-Wl,--stack,67108864"])
+    cmd.extend([str(src), "-o", str(out)])
+
+    env = dict(os.environ)
+    env["PATH"] = str(Path(cxx).resolve().parent) + os.pathsep + env.get("PATH", "")
+    print(f"[BUILD] {src.name} -> {out.name}")
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        raise RuntimeError(f"编译失败 {src}:\n{r.stderr or r.stdout}")
+
+
+def main():
+    here = Path(__file__).resolve().parent
+    ap = argparse.ArgumentParser(description="HexArena 原生服务器引擎与陪练编译工具")
+    ap.add_argument("--root", default=str(here), help="原项目根目录（含 dev/、sparring/、bots_solo/）")
+    ap.add_argument("--out", default=str(here / "bin"), help="输出目录（默认 ./bin）")
+    ap.add_argument("--engine-only", action="store_true", help="仅编译 server_engine")
+    ap.add_argument("--sparring-only", action="store_true", help="跳过 bots_solo 仅编引擎+sparring")
+    ap.add_argument("--only-new", action="store_true", help="目标二进制已存在时跳过")
+    args = ap.parse_args()
+
+    cxx = find_compiler()
+    print(f"[CXX] {cxx}")
+    root = Path(args.root).resolve()
+    out_dir = Path(args.out).resolve()
+    bots_dir = out_dir / "bots"
+    dev_dir = here / "dev"
+    if not (dev_dir / "hexarena.hpp").is_file():
+        dev_dir = root / "dev"
+
+    engine_bin = out_dir / f"server_engine{EXE_SUFFIX}"
+    if not (args.only_new and engine_bin.is_file()):
+        compile_cpp(cxx, here / "server_engine.cpp", engine_bin, [dev_dir])
+    else:
+        print(f"[SKIP] {engine_bin}")
+
+    if args.engine_only:
+        return
+
+    manifest = []
+    sparring_dir = root / "sparring"
+    for bot_id, label in SPARRING_ORDER:
+        src = sparring_dir / f"{bot_id}.cpp"
+        if not src.is_file():
+            continue
+        out_bin = bots_dir / f"{bot_id}{EXE_SUFFIX}"
+        if not (args.only_new and out_bin.is_file()):
+            compile_cpp(cxx, src, out_bin, [dev_dir, sparring_dir])
+        manifest.append({"id": bot_id, "name": label, "tier": "sparring", "binary": out_bin.name})
+
+    if not args.sparring_only:
+        solo_dir = root / "bots_solo"
+        if solo_dir.is_dir():
+            for src in sorted(solo_dir.glob("*.cpp")):
+                stem = src.stem
+                bot_id = sanitize_id(stem)
+                name = SOLO_DEFAULT_NAMES.get(stem, stem)
+                out_bin = bots_dir / f"{bot_id}{EXE_SUFFIX}"
+                if not (args.only_new and out_bin.is_file()):
+                    compile_cpp(cxx, src, out_bin, [dev_dir, solo_dir])
+                manifest.append({"id": bot_id, "name": name, "tier": "solo", "binary": out_bin.name})
+
+    manifest_path = out_dir / "native_manifest.json"
+    manifest_path.write_text(json.dumps({"bots": manifest}, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[OK] 完成！引擎={engine_bin}，共编译/收录 {len(manifest)} 个原生 Bot -> {manifest_path}")
+
+
+if __name__ == "__main__":
+    main()

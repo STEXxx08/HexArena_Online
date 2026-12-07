@@ -1,0 +1,104 @@
+{
+  "bots": [
+    {
+      "id": "rookie",
+      "name": "rookie",
+      "module": "./wasm/bots/rookie.js"
+    },
+    {
+      "id": "baseline",
+      "name": "baseline",
+      "module": "./wasm/bots/baseline.js"
+    },
+    {
+      "id": "mid_balanced",
+      "name": "mid_balanced",
+      "module": "./wasm/bots/mid_balanced.js"
+    },
+    {
+      "id": "mid_extreme_top",
+      "name": "mid_extreme_top",
+      "module": "./wasm/bots/mid_extreme_top.js"
+    },
+    {
+      "id": "strong_balanced",
+      "name": "strong_balanced",
+      "module": "./wasm/bots/strong_balanced.js"
+    },
+    {
+      "id": "strong_melee",
+      "name": "strong_melee",
+      "module": "./wasm/bots/strong_melee.js"
+    },
+    {
+      "id": "strong_ranged",
+      "name": "strong_ranged",
+      "module": "./wasm/bots/strong_ranged.js"
+    },
+    {
+      "id": "strong_sniper",
+      "name": "strong_sniper",
+      "module": "./wasm/bots/strong_sniper.js"
+    },
+    {
+      "id": "6_1-Terra",
+      "name": "6.1-Terra",
+      "module": "./wasm/bots/6_1-Terra.js"
+    },
+    {
+      "id": "6_2-Astra",
+      "name": "6.2-Astra",
+      "module": "./wasm/bots/6_2-Astra.js"
+    },
+    {
+      "id": "6_2-Sol",
+      "name": "6.2-Sol",
+      "module": "./wasm/bots/6_2-Sol.js"
+    },
+    {
+      "id": "Carbon",
+      "name": "Carbon",
+      "module": "./wasm/bots/Carbon.js"
+    },
+    {
+      "id": "Deepseek",
+      "name": "Deepseek",
+      "module": "./wasm/bots/Deepseek.js"
+    },
+    {
+      "id": "GLM-5_3",
+      "name": "GLM-5.3",
+      "module": "./wasm/bots/GLM-5_3.js"
+    },
+    {
+      "id": "Hydrogen",
+      "name": "Hydrogen",
+      "module": "./wasm/bots/Hydrogen.js"
+    },
+    {
+      "id": "Neon",
+      "name": "Neon",
+      "module": "./wasm/bots/Neon.js"
+    },
+    {
+      "id": "Opus-5_5",
+      "name": "Opus-5.5",
+      "module": "./wasm/bots/Opus-5_5.js"
+    },
+    {
+      "id": "Qwen-4-Max",
+      "name": "Qwen-4-Max",
+      "module": "./wasm/bots/Qwen-4-Max.js"
+    },
+    {
+      "id": "Step-5",
+      "name": "Step-5",
+      "module": "./wasm/bots/Step-5.js"
+    },
+    {
+      "id": "bot_0e00b819",
+      "name": "豆包",
+      "module": "./wasm/bots/bot_0e00b819.js"
+    }
+  ]
+}
