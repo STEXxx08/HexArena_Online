@@ -15,6 +15,7 @@ import {
   computeCalibrationPriority,
   globalBradleyTerryRefit,
   pickNextPlacementOpponent,
+  shouldSkipProactiveCalibration,
   updateGlicko2,
 } from './rating.mjs';
 import { checkCppSource } from './source_check.mjs';
@@ -931,24 +932,33 @@ export class CompilerQueue {
     return map;
   }
 
-  _rankedCalibrationCandidates(now = Date.now()) {
+  _rankedCalibrationCandidates(now = Date.now(), { includeSkipped = false } = {}) {
     const lastMatchMap = this._lastMatchAtByBot();
-    return Array.from(this.db.bots.values())
-      .filter((b) => (
-        b.status === 'ready'
-        && this.db.resolveBotBinary(b.id)
-        && ((b.rd ?? DEFAULT_RD) > CALIBRATION_TARGET_RD || (b.games || 0) < CALIBRATION_MIN_GAMES)
-      ))
-      .map((bot) => ({
-        bot,
-        priority: computeCalibrationPriority(bot, lastMatchMap.get(bot.id) || 0, now),
-      }))
-      .sort((a, b) => (b.priority - a.priority) || ((b.bot.rd ?? 0) - (a.bot.rd ?? 0)));
+    const readyByElo = this._placementCandidates()
+      .sort((a, b) => (b.elo ?? DEFAULT_ELO) - (a.elo ?? DEFAULT_ELO));
+
+    const eligible = [];
+    const skipped = [];
+    for (const bot of readyByElo) {
+      if (!((bot.rd ?? DEFAULT_RD) > CALIBRATION_TARGET_RD || (bot.games || 0) < CALIBRATION_MIN_GAMES)) {
+        continue;
+      }
+      const priority = computeCalibrationPriority(bot, lastMatchMap.get(bot.id) || 0, now);
+      if (shouldSkipProactiveCalibration(bot, readyByElo, this.db.botMatches)) {
+        skipped.push({ bot, priority, reason: 'extreme_rank_neighbors_played' });
+      } else {
+        eligible.push({ bot, priority });
+      }
+    }
+    eligible.sort((a, b) => (b.priority - a.priority) || ((b.bot.rd ?? 0) - (a.bot.rd ?? 0)));
+    skipped.sort((a, b) => (b.priority - a.priority) || ((b.bot.rd ?? 0) - (a.bot.rd ?? 0)));
+    return includeSkipped ? { eligible, skipped } : eligible;
   }
 
   getQueueStatus() {
     const load = this.getActiveLoad();
-    const calibrationTop = this._rankedCalibrationCandidates().slice(0, 10).map(({ bot, priority }) => ({
+    const { eligible, skipped } = this._rankedCalibrationCandidates(Date.now(), { includeSkipped: true });
+    const fmt = ({ bot, priority }) => ({
       id: bot.id,
       name: bot.name,
       tier: bot.tier,
@@ -956,7 +966,7 @@ export class CompilerQueue {
       rd: Math.round(bot.rd ?? DEFAULT_RD),
       games: bot.games || 0,
       priority,
-    }));
+    });
     return {
       idle: this._isIdleForBackgroundMatch(),
       load,
@@ -966,7 +976,8 @@ export class CompilerQueue {
       activeJob: this._serializeJob(this.activeJob),
       queued: this.queue.map((j) => this._serializeJob(j)),
       recentExtraMatches: this.recentExtraMatches.slice(0, 20),
-      calibrationTop,
+      calibrationTop: eligible.slice(0, 10).map(fmt),
+      skippedExtremeBots: skipped.map(fmt),
     };
   }
 

@@ -280,6 +280,55 @@ export function computeCalibrationPriority(bot, lastMatchAt = 0, now = Date.now(
 }
 
 /**
+ * 极值排名主动出赛过滤：
+ * 榜单最高 3 名与最低 3 名若最近已与当前排名「前后各 2 名」邻居均交手过（且为双方当前版本），
+ * 则不再被空闲调度主动选中出赛（仍可被其他选手匹配挑战，一旦出现新邻居或邻居更新即自动恢复）。
+ */
+export function shouldSkipProactiveCalibration(bot, rankedReadyBots, matches = [], opts = {}) {
+  const edgeRankCount = opts.edgeRankCount ?? 3;
+  const neighborWindow = opts.neighborWindow ?? 2;
+  const recentMatchesLimit = opts.recentMatchesLimit ?? 20;
+
+  const n = rankedReadyBots.length;
+  if (n < edgeRankCount * 2) return false;
+  const rankIdx = rankedReadyBots.findIndex((b) => b.id === bot.id);
+  if (rankIdx < 0) return false;
+
+  const isTop = rankIdx < edgeRankCount;
+  const isBottom = rankIdx >= n - edgeRankCount;
+  if (!isTop && !isBottom) return false;
+
+  const neighbors = [];
+  const lo = Math.max(0, rankIdx - neighborWindow);
+  const hi = Math.min(n - 1, rankIdx + neighborWindow);
+  for (let i = lo; i <= hi; i++) {
+    if (i !== rankIdx) neighbors.push(rankedReadyBots[i]);
+  }
+  if (neighbors.length === 0) return false;
+
+  // 收集该选手最近 recentMatchesLimit 场对局（按时间倒序）
+  const recent = [];
+  for (let i = matches.length - 1; i >= 0 && recent.length < recentMatchesLimit; i--) {
+    const m = matches[i];
+    if (!m) continue;
+    if (m.botA === bot.id || m.botB === bot.id) {
+      recent.push(m);
+    }
+  }
+  if (recent.length < neighbors.length) return false;
+
+  for (const nb of neighbors) {
+    const minT = Math.max(bot.ratingSince || 0, nb.ratingSince || 0);
+    const playedRecently = recent.some((m) => (
+      ((m.botA === bot.id && m.botB === nb.id) || (m.botB === bot.id && m.botA === nb.id))
+      && (m.t ?? 0) >= minT
+    ));
+    if (!playedRecently) return false;
+  }
+  return true;
+}
+
+/**
  * 低负载全局 Bradley-Terry 最大后验 (MM 迭代) 校准，消除提交顺序漂移。
  * 锚点固定 anchorId (默认 'baseline' -> 1400) 或全体均值 1500。
  */
