@@ -8,7 +8,7 @@ import {
   loadSiteConfig,
   saveLocalBotJs,
   savePlayerState,
-} from './player-store.js';
+} from './player-store.js?v=20261207.5';
 import { BUILTIN_CHARACTER_MAP } from './voxel-characters.js';
 
 const $ = (id) => document.getElementById(id);
@@ -1015,8 +1015,9 @@ function initOnlineLobbyUI(hooks) {
     }
     sessionReplaced = false;
     populateRoomBotSelectors();
-    const urls = await getResolvedUrls();
-    const targetWs = overrideUrl || urls.wsUrl;
+    const cfg = await loadSiteConfig();
+    const urls = overrideUrl ? deriveServerUrls(cfg, overrideUrl) : await getResolvedUrls();
+    const targetWs = urls.wsUrl;
     if ($('olServerUrl')) $('olServerUrl').value = targetWs;
     setMsg(`正在连接服务器 ${targetWs} ...`);
 

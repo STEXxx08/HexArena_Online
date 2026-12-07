@@ -21,25 +21,35 @@ export async function loadSiteConfig() {
 }
 
 export function deriveServerUrls(cfg, overrideWsUrl = '') {
+  const loc = typeof window !== 'undefined' ? window.location : { protocol: 'http:', hostname: 'localhost', host: 'localhost' };
+  const isHttpsPage = loc.protocol === 'https:';
   const cleanOverride = String(overrideWsUrl || '').trim();
   if (cleanOverride) {
-    const u = new URL(cleanOverride);
-    const httpProto = u.protocol === 'wss:' ? 'https:' : 'http:';
+    const raw = /^[a-z]+:\/\//i.test(cleanOverride)
+      ? cleanOverride
+      : `${isHttpsPage ? 'wss:' : 'ws:'}//${cleanOverride}`;
+    const u = new URL(raw);
+    const isSecure = u.protocol === 'wss:' || u.protocol === 'https:';
+    const wsProto = isSecure ? 'wss:' : 'ws:';
+    const httpProto = isSecure ? 'https:' : 'http:';
     const basePath = u.pathname === '/ws' ? '' : u.pathname.replace(/\/$/, '');
+    const wsPath = u.pathname && u.pathname !== '/' ? u.pathname : '';
     return {
-      wsUrl: cleanOverride,
+      wsUrl: `${wsProto}//${u.host}${wsPath}`,
       apiUrl: `${httpProto}//${u.host}${basePath}`,
       isCustom: true,
     };
   }
   if (cfg?.wsUrl) {
     const u = new URL(cfg.wsUrl);
-    const httpProto = u.protocol === 'wss:' ? 'https:' : 'http:';
-    const apiUrl = cfg.apiUrl || `${httpProto}//${u.host}`;
-    return { wsUrl: cfg.wsUrl, apiUrl, isCustom: false };
+    const isSecure = u.protocol === 'wss:' || u.protocol === 'https:';
+    const wsProto = isSecure ? 'wss:' : 'ws:';
+    const httpProto = isSecure ? 'https:' : 'http:';
+    const wsPath = u.pathname && u.pathname !== '/' ? u.pathname : '';
+    const apiUrl = (cfg.apiUrl || `${httpProto}//${u.host}`).replace(/\/$/, '');
+    return { wsUrl: `${wsProto}//${u.host}${wsPath}`, apiUrl, isCustom: false };
   }
 
-  const loc = window.location;
   const isLocal = !loc.hostname || loc.hostname === 'localhost' || loc.hostname === '127.0.0.1' || loc.protocol === 'file:';
   if (isLocal) {
     const port = cfg?.wsPort || 8787;
@@ -50,7 +60,7 @@ export function deriveServerUrls(cfg, overrideWsUrl = '') {
     };
   }
 
-  const isHttps = loc.protocol === 'https:';
+  const isHttps = isHttpsPage;
   const wsProto = isHttps ? 'wss:' : 'ws:';
   const httpProto = isHttps ? 'https:' : 'http:';
   const wsPort = cfg?.wsPort;
