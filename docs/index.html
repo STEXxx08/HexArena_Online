@@ -443,13 +443,44 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 }
 .quota-chip b { color: #38bdf8; font-size: 13px; }
 .quota-chip.warn b { color: #fb7185; }
-.room-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
+.room-list { display: flex; flex-direction: column; gap: 8px; max-height: 210px; overflow-y: auto; }
+.room-sec-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;
+}
+.room-sec-hdr .csec-title { margin-bottom: 0; }
 .room-card {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 10px 14px; border-radius: 10px; background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.1);
 }
-.room-card .rm-meta { font-size: 11.5px; color: #94a3b8; margin-top: 2px; }
+.room-card.live {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.11), rgba(15, 23, 42, 0.78) 60%, rgba(56, 189, 248, 0.08));
+  border-color: rgba(250, 204, 21, 0.32);
+  border-left: 3px solid #f59e0b;
+}
+.room-card .rm-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.room-card .rm-meta { font-size: 11.5px; color: #94a3b8; margin-top: 3px; }
+.room-card .rm-teams {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-top: 5px; font-size: 11px; color: #cbd5e1;
+}
+.rm-tm-a { color: #7dd3fc; font-weight: 700; }
+.rm-tm-b { color: #fda4af; font-weight: 700; }
+.rm-tm-vs { color: #64748b; font-weight: 800; font-size: 10.5px; }
+.rm-bot-tag { opacity: 0.78; font-weight: 500; }
+.live-dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: #f59e0b; box-shadow: 0 0 8px rgba(245, 158, 11, 0.85);
+  animation: live-pulse 1.6s ease-in-out infinite;
+}
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+.room-empty {
+  font-size: 12px; color: #64748b; padding: 10px 12px; text-align: center;
+  border-radius: 9px; background: rgba(15, 23, 42, 0.42); border: 1px dashed rgba(148, 163, 184, 0.18);
+}
 .room-teams {
   display: grid; grid-template-columns: 1fr 42px 1fr; gap: 10px; align-items: stretch; margin-top: 10px;
 }
@@ -1322,7 +1353,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       <div class="quota-chip" id="olQuotaPlayers"><span>对局中真人</span><b>— / —</b></div>
       <div class="quota-chip" id="olQuotaBots"><span>对局中 AI</span><b>— / —</b></div>
       <div class="quota-chip" id="olQuotaOnline"><span>大厅在线</span><b>—</b></div>
-      <div class="quota-chip" id="olQuotaRooms"><span>等待房间</span><b>— / —</b></div>
+      <div class="quota-chip" id="olQuotaRooms"><span>活跃房间</span><b>— / —</b></div>
     </div>
     <div style="font-size:11.5px;color:#64748b;margin-bottom:8px;">提示：创建/加入房间与查看列表不占对局配额；仅“开始对战”时检查实时真人与 AI 上限，单房间最多允许 4 个 Bot。</div>
 
@@ -1368,9 +1399,22 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       </div>
 
       <div class="csec">
-        <div class="csec-title">当前房间列表</div>
+        <div class="room-sec-hdr">
+          <div class="csec-title">可加入房间</div>
+          <span id="olJoinableCount" class="bdg bdg-ok">0 房</span>
+        </div>
         <div class="room-list" id="olRoomList">
-          <div style="font-size:12.5px;color:#64748b;padding:12px;text-align:center;">等待连接...</div>
+          <div class="room-empty">等待连接...</div>
+        </div>
+      </div>
+
+      <div class="csec">
+        <div class="room-sec-hdr">
+          <div class="csec-title">🔥 正在游玩的房间</div>
+          <span id="olPlayingCount" class="bdg bdg-warn">0 房</span>
+        </div>
+        <div class="room-list" id="olPlayingRoomList">
+          <div class="room-empty">暂无正在游玩中的房间</div>
         </div>
       </div>
 
@@ -1990,6 +2034,6 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 </div>
 
 <div id="drop">松开鼠标加载回放文件</div>
-<script type="module" src="./stage/stage.js?v=20261207.5"></script>
+<script type="module" src="./stage/stage.js?v=20261207.6"></script>
 </body>
 </html>

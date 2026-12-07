@@ -760,46 +760,159 @@ function initOnlineLobbyUI(hooks) {
     }
     if (oEl) oEl.querySelector('b').textContent = `${q.onlineUsers} 人`;
     if (rEl) {
-      const qTxt = q.matchQueueLength > 0 ? ` · 排队 ${q.matchQueueLength} 房` : '';
-      rEl.querySelector('b').textContent = `${q.roomsCount} / ${q.maxRooms}${qTxt}`;
+      const playing = q.playingRooms ?? 0;
+      const waiting = q.waitingRooms ?? Math.max(0, (q.roomsCount || 0) - playing);
+      const detail = playing > 0 ? `（战 ${playing} / 等 ${waiting}）` : '';
+      const qTxt = q.matchQueueLength > 0 ? ` · 排队 ${q.matchQueueLength}` : '';
+      rEl.querySelector('b').textContent = `${q.roomsCount} / ${q.maxRooms}${detail}${qTxt}`;
     }
   }
 
+  function renderTeamPreview(r) {
+    const teamA = Array.isArray(r.teamA) ? r.teamA : [];
+    const teamB = Array.isArray(r.teamB) ? r.teamB : [];
+    if (!teamA.length && !teamB.length) return null;
+    const row = document.createElement('div');
+    row.className = 'rm-teams';
+    const buildSide = (label, members, cls) => {
+      const span = document.createElement('span');
+      const lbl = document.createElement('span');
+      lbl.className = cls;
+      lbl.textContent = `${label} `;
+      span.appendChild(lbl);
+      if (!members.length) {
+        const empty = document.createElement('span');
+        empty.className = 'rm-bot-tag';
+        empty.textContent = '空';
+        span.appendChild(empty);
+        return span;
+      }
+      members.forEach((m, idx) => {
+        if (idx > 0) span.appendChild(document.createTextNode(' / '));
+        const nm = document.createElement('span');
+        if (m.type === 'bot') nm.className = 'rm-bot-tag';
+        nm.textContent = m.type === 'bot' ? `[AI]${m.name}` : m.name;
+        span.appendChild(nm);
+      });
+      return span;
+    };
+    const vs = document.createElement('span');
+    vs.className = 'rm-tm-vs';
+    vs.textContent = 'VS';
+    row.append(buildSide('蓝方', teamA, 'rm-tm-a'), vs, buildSide('红方', teamB, 'rm-tm-b'));
+    return row;
+  }
+
+  function playingPhaseBadge(r) {
+    const ph = r.phase || '';
+    if (ph === 'queued') return { cls: 'bdg-gold', text: `⏳ 排队 #${r.queuePos || '?'}` };
+    if (ph === 'bp_vote' || ph === 'bp_swap' || ph === 'bp') return { cls: 'bdg-info', text: '🎯 BP 选装中' };
+    if (ph === 'series_gap') return { cls: 'bdg-gold', text: '⏱ BO3 局间休整' };
+    if (ph === 'starting') return { cls: 'bdg-info', text: '🚀 启动中' };
+    return { cls: 'bdg-warn', text: '⚔ 对战中' };
+  }
+
   function renderRooms(rooms) {
-    const list = $('olRoomList');
-    if (!list) return;
-    if (!rooms || !rooms.length) {
-      list.innerHTML = '<div style="font-size:12.5px;color:#64748b;padding:14px;text-align:center;">暂无可加入房间，点击上方“创建房间”开一局吧！</div>';
+    const joinList = $('olRoomList');
+    const playList = $('olPlayingRoomList');
+    const joinCntEl = $('olJoinableCount');
+    const playCntEl = $('olPlayingCount');
+    if (!joinList) return;
+
+    const all = Array.isArray(rooms) ? rooms : [];
+    const joinable = all.filter((r) => !r.inGame && r.phase !== 'queued');
+    const playing = all.filter((r) => r.inGame || r.phase === 'queued');
+
+    if (joinCntEl) joinCntEl.textContent = `${joinable.length} 房`;
+    if (playCntEl) playCntEl.textContent = `${playing.length} 房`;
+
+    if (!joinable.length) {
+      const hint = playing.length > 0
+        ? `当前暂无等待中的房间，可点击上方「+ 创建房间」开一局（下方有 ${playing.length} 个房间正在游玩中）`
+        : '暂无可加入房间，点击上方「+ 创建房间」开一局吧！';
+      joinList.innerHTML = `<div class="room-empty">${hint}</div>`;
+    } else {
+      joinList.innerHTML = '';
+      for (const r of joinable) {
+        const card = document.createElement('div');
+        card.className = 'room-card';
+
+        const left = document.createElement('div');
+        const titleRow = document.createElement('div');
+        titleRow.className = 'rm-title-row';
+        const title = document.createElement('strong');
+        title.textContent = r.name;
+        const badge = document.createElement('span');
+        const isFull = (r.humanCount + r.botCount) >= 6;
+        badge.className = `bdg ${isFull ? 'bdg-mute' : 'bdg-ok'}`;
+        badge.textContent = isFull ? '已满员' : '等待加入';
+        titleRow.append(title, badge);
+
+        const meta = document.createElement('div');
+        meta.className = 'rm-meta';
+        const sTxt = r.seriesMode === 'bo3' ? 'BO3系列赛' : 'BO1单局';
+        const bpTxt = r.enableBp ? 'BP开启' : '无BP';
+        meta.textContent = `${sTxt} · ${bpTxt} · 真人 ${r.humanCount} · AI ${r.botCount}/4`;
+        left.append(titleRow, meta);
+        const teamsRow = renderTeamPreview(r);
+        if (teamsRow) left.append(teamsRow);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn primary';
+        btn.textContent = isFull ? '已满' : '加入';
+        btn.disabled = isFull;
+        btn.addEventListener('click', () => client?.joinRoom(r.id, getMyOnlineProfile()));
+        card.append(left, btn);
+        joinList.appendChild(card);
+      }
+    }
+
+    if (!playList) return;
+    if (!playing.length) {
+      playList.innerHTML = '<div class="room-empty">暂无正在游玩中的房间</div>';
       return;
     }
-    list.innerHTML = '';
-    for (const r of rooms) {
+    playList.innerHTML = '';
+    for (const r of playing) {
       const card = document.createElement('div');
-      card.className = 'room-card';
+      card.className = 'room-card live';
 
       const left = document.createElement('div');
+      const titleRow = document.createElement('div');
+      titleRow.className = 'rm-title-row';
+      const dot = document.createElement('span');
+      dot.className = 'live-dot';
       const title = document.createElement('strong');
       title.textContent = r.name;
+      const ph = playingPhaseBadge(r);
       const badge = document.createElement('span');
-      const isQueued = r.phase === 'queued';
-      badge.className = `bdg ${r.inGame ? 'bdg-warn' : (isQueued ? 'bdg-gold' : 'bdg-ok')}`;
-      badge.style.marginLeft = '6px';
-      badge.textContent = r.inGame ? '对战中' : (isQueued ? `排队 #${r.queuePos || '?'}` : '等待中');
+      badge.className = `bdg ${ph.cls}`;
+      badge.textContent = ph.text;
+      titleRow.append(dot, title, badge);
+      if (r.seriesMode === 'bo3' && r.series) {
+        const serBdg = document.createElement('span');
+        serBdg.className = 'bdg bdg-mute';
+        serBdg.textContent = `第 ${(r.series.gameIndex || 0) + 1}/3 局 · ${r.series.winsA || 0}:${r.series.winsB || 0}`;
+        titleRow.append(serBdg);
+      }
+
       const meta = document.createElement('div');
       meta.className = 'rm-meta';
       const sTxt = r.seriesMode === 'bo3' ? 'BO3系列赛' : 'BO1单局';
       const bpTxt = r.enableBp ? 'BP开启' : '无BP';
       meta.textContent = `${sTxt} · ${bpTxt} · 真人 ${r.humanCount} · AI ${r.botCount}/4`;
-      left.append(title, badge, meta);
+      left.append(titleRow, meta);
+      const teamsRow = renderTeamPreview(r);
+      if (teamsRow) left.append(teamsRow);
 
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn primary';
-      btn.textContent = r.inGame ? '已开战' : (isQueued ? '排队中' : '加入');
-      btn.disabled = r.inGame || isQueued || (r.humanCount + r.botCount >= 6);
-      btn.addEventListener('click', () => client?.joinRoom(r.id, getMyOnlineProfile()));
-      card.append(left, btn);
-      list.appendChild(card);
+      const statusBtn = document.createElement('button');
+      statusBtn.type = 'button';
+      statusBtn.className = 'btn';
+      statusBtn.textContent = r.phase === 'queued' ? '排队中' : '游玩中';
+      statusBtn.disabled = true;
+      card.append(left, statusBtn);
+      playList.appendChild(card);
     }
   }
 

@@ -89,12 +89,20 @@ function getActiveLoad() {
 
 function getQuota() {
   const { activePlayers, activeBots } = getActiveLoad();
+  let playingRooms = 0;
+  let waitingRooms = 0;
+  for (const r of rooms.values()) {
+    if (r.inGame || r.phase === 'queued') playingRooms++;
+    else waitingRooms++;
+  }
   return {
     activePlayers,
     maxActivePlayers: MAX_ACTIVE_PLAYERS,
     activeBots,
     maxActiveBots: MAX_ACTIVE_BOTS,
     roomsCount: rooms.size,
+    playingRooms,
+    waitingRooms,
     maxRooms: MAX_ROOMS,
     onlineUsers: players.size,
     queueDepth: compilerQueue.depth,
@@ -139,6 +147,9 @@ function broadcastToRoom(room, obj) {
 }
 
 function serializeRoomSummary(r) {
+  const mapSeat = (s) => (s ? { name: s.name, type: s.type } : null);
+  const teamA = r.seats.slice(0, 3).map(mapSeat).filter(Boolean);
+  const teamB = r.seats.slice(3, 6).map(mapSeat).filter(Boolean);
   return {
     id: r.id,
     name: r.name,
@@ -151,6 +162,14 @@ function serializeRoomSummary(r) {
     queueLen: matchQueue.length,
     humanCount: countRoomHumans(r),
     botCount: countRoomBots(r),
+    teamA,
+    teamB,
+    series: r.series ? {
+      gameIndex: r.series.gameIndex || 0,
+      winsA: r.series.winsA || 0,
+      winsB: r.series.winsB || 0,
+    } : null,
+    startedAt: r.matchStartedAt || 0,
   };
 }
 
@@ -509,6 +528,7 @@ async function runBpPhase(room, engine, bots, initLoadouts) {
   // --- 开启真人团队 BP：阶段 1 投票（10s）
   room.phase = 'bp_vote';
   broadcastRoom(room);
+  broadcastLobby();
 
   // Bot 先走完 stage2 draft_msg
   for (let s = 0; s < 6; s++) {
@@ -739,6 +759,8 @@ async function runSingleMatch(room) {
     }
 
     room.phase = 'playing';
+    room.matchStartedAt = Date.now();
+    broadcastLobby();
     const baseStart = draftRes.start;
     const charIds = room.seats.map((s) => s?.charId || 'auto');
     for (let s = 0; s < 6; s++) {
@@ -990,6 +1012,7 @@ async function runSingleMatch(room) {
     } else {
       room.inGame = false;
       room.phase = 'lobby';
+      room.matchStartedAt = 0;
       room.series = null;
       room.seriesNextReady = null;
       room.seriesGapDeadline = 0;
@@ -1795,6 +1818,7 @@ wss.on('connection', (ws, req) => {
       if (room.phase === 'queued') removeFromMatchQueue(room.id);
       room.inGame = false;
       room.phase = 'lobby';
+      room.matchStartedAt = 0;
       room.series = null;
       room.seriesNextReady = null;
       room.seriesGapDeadline = 0;
