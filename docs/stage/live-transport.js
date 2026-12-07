@@ -142,23 +142,49 @@ export class OnlineRoomClient {
     this.recordReplay = Boolean(on);
   }
 
-  connect() {
+  connect(timeoutMs = 6500) {
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.wsUrl);
+      let ws;
+      try {
+        ws = new WebSocket(this.wsUrl);
+      } catch (err) {
+        // 旧版 Safari 等不支持 https:// 作为 WebSocket 协议时自动回退到 wss://
+        if (/^https:\/\//i.test(this.wsUrl)) {
+          this.wsUrl = this.wsUrl.replace(/^https:\/\//i, 'wss://');
+          ws = new WebSocket(this.wsUrl);
+        } else {
+          reject(err);
+          return;
+        }
+      }
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
       let opened = false;
+      let settled = false;
+      const done = (fn, arg) => {
+        if (settled) return;
+        settled = true;
+        if (tm) clearTimeout(tm);
+        fn(arg);
+      };
+      const tm = timeoutMs > 0 ? setTimeout(() => {
+        if (!opened) {
+          try { ws.close(); } catch (_) {}
+          done(reject, new Error('连接联机服务器超时'));
+        }
+      }, timeoutMs) : null;
 
       ws.onopen = () => {
         opened = true;
-        resolve(this);
+        done(resolve, this);
       };
       ws.onerror = () => {
-        if (!opened) reject(new Error('无法连接到联机服务器，请检查地址与网络配置'));
+        if (!opened) done(reject, new Error('无法连接到联机服务器，请检查地址与网络配置'));
         else this.handlers.onError?.('WebSocket 通信异常');
       };
       ws.onclose = () => {
-        this.handlers.onClose?.();
+        if (!opened) done(reject, new Error('连接在握手阶段已断开'));
+        else this.handlers.onClose?.();
       };
       ws.onmessage = (ev) => {
         if (ev.data instanceof ArrayBuffer) {

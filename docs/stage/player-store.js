@@ -53,33 +53,34 @@ export function deriveServerUrls(cfg, overrideWsUrl = '') {
   const loc = typeof window !== 'undefined' ? window.location : { protocol: 'http:', hostname: 'localhost', host: 'localhost' };
   const isHttpsPage = loc.protocol === 'https:';
   const cleanOverride = String(overrideWsUrl || '').trim();
-  if (cleanOverride) {
-    const raw = /^[a-z]+:\/\//i.test(cleanOverride)
-      ? cleanOverride
-      : `${isHttpsPage ? 'wss:' : 'ws:'}//${cleanOverride}`;
+  const buildFromUrl = (rawUrl, isCustom, explicitApiUrl = '') => {
+    const raw = /^[a-z]+:\/\//i.test(rawUrl)
+      ? rawUrl
+      : `${isHttpsPage ? 'https:' : 'ws:'}//${rawUrl}`;
     const u = new URL(raw);
     const forceHttps = isHttpsPage && !isLoopbackHost(u.hostname);
     const isSecure = forceHttps || u.protocol === 'wss:' || u.protocol === 'https:';
-    const wsProto = isSecure ? 'wss:' : 'ws:';
+    const preferHttpScheme = isSecure && (u.protocol === 'https:' || u.protocol === 'http:');
+    const wsProto = isSecure ? (preferHttpScheme ? 'https:' : 'wss:') : 'ws:';
+    const altWsProto = isSecure ? (preferHttpScheme ? 'wss:' : 'https:') : 'ws:';
     const httpProto = isSecure ? 'https:' : 'http:';
     const basePath = u.pathname === '/ws' ? '' : u.pathname.replace(/\/$/, '');
     const wsPath = u.pathname && u.pathname !== '/' ? u.pathname : '';
+    const apiRaw = explicitApiUrl || `${httpProto}//${u.host}${basePath}`;
+    const apiUrl = (forceHttps ? apiRaw.replace(/^http:\/\//i, 'https://') : apiRaw).replace(/\/$/, '');
     return {
       wsUrl: `${wsProto}//${u.host}${wsPath}`,
-      apiUrl: `${httpProto}//${u.host}${basePath}`,
-      isCustom: true,
+      fallbackWsUrl: `${altWsProto}//${u.host}${wsPath}`,
+      apiUrl,
+      isCustom,
     };
+  };
+
+  if (cleanOverride) {
+    return buildFromUrl(cleanOverride, true);
   }
   if (cfg?.wsUrl) {
-    const u = new URL(cfg.wsUrl);
-    const forceHttps = isHttpsPage && !isLoopbackHost(u.hostname);
-    const isSecure = forceHttps || u.protocol === 'wss:' || u.protocol === 'https:';
-    const wsProto = isSecure ? 'wss:' : 'ws:';
-    const httpProto = isSecure ? 'https:' : 'http:';
-    const wsPath = u.pathname && u.pathname !== '/' ? u.pathname : '';
-    const apiRaw = cfg.apiUrl || `${httpProto}//${u.host}`;
-    const apiUrl = (forceHttps ? apiRaw.replace(/^http:\/\//i, 'https://') : apiRaw).replace(/\/$/, '');
-    return { wsUrl: `${wsProto}//${u.host}${wsPath}`, apiUrl, isCustom: false };
+    return buildFromUrl(cfg.wsUrl, false, cfg.apiUrl || '');
   }
 
   const isLocal = isLoopbackHost(loc.hostname) || loc.protocol === 'file:';
@@ -87,18 +88,21 @@ export function deriveServerUrls(cfg, overrideWsUrl = '') {
     const port = cfg?.wsPort || 8787;
     return {
       wsUrl: `ws://127.0.0.1:${port}`,
+      fallbackWsUrl: `ws://127.0.0.1:${port}`,
       apiUrl: `http://127.0.0.1:${port}`,
       isCustom: false,
     };
   }
 
   const isHttps = isHttpsPage;
-  const wsProto = isHttps ? 'wss:' : 'ws:';
+  const wsProto = isHttps ? 'https:' : 'ws:';
+  const altWsProto = isHttps ? 'wss:' : 'ws:';
   const httpProto = isHttps ? 'https:' : 'http:';
   const wsPort = cfg?.wsPort;
   if (wsPort && Number(wsPort) > 0) {
     return {
       wsUrl: `${wsProto}//${loc.hostname}:${wsPort}`,
+      fallbackWsUrl: `${altWsProto}//${loc.hostname}:${wsPort}`,
       apiUrl: `${httpProto}//${loc.hostname}:${wsPort}`,
       isCustom: false,
     };
@@ -106,6 +110,7 @@ export function deriveServerUrls(cfg, overrideWsUrl = '') {
   const wsPath = cfg?.wsPath || '/ws';
   return {
     wsUrl: `${wsProto}//${loc.host}${wsPath}`,
+    fallbackWsUrl: `${altWsProto}//${loc.host}${wsPath}`,
     apiUrl: `${httpProto}//${loc.host}`,
     isCustom: false,
   };

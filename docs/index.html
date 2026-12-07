@@ -1399,8 +1399,9 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 
     <!-- 自定义服务器地址（默认隐藏，打开大厅自动连默认服） -->
     <div id="olCustomUrlRow" style="display:none;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);">
-      <input id="olServerUrl" type="url" placeholder="默认自动连接当前域名服务器，也可填 ws://127.0.0.1:8787" style="flex:1;min-width:240px;">
+      <input id="olServerUrl" type="url" placeholder="默认自动连接 https://api.stexai.online，也可填 ws://127.0.0.1:8787" style="flex:1;min-width:240px;">
       <button class="btn primary" id="btnOlConnect" type="button">重连此地址</button>
+      <button class="btn" id="btnOlResetUrl" type="button">恢复默认</button>
     </div>
 
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
@@ -2096,6 +2097,6 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 </div>
 
 <div id="drop">松开鼠标加载回放文件</div>
-<script type="module" src="./stage/stage.js?v=20261207.7"></script>
+<script type="module" src="./stage/stage.js?v=20261207.8"></script>
 </body>
 </html>

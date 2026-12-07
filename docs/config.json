@@ -1,5 +1,5 @@
 {
-  "wsUrl": "wss://api.stexai.online",
+  "wsUrl": "https://api.stexai.online",
   "apiUrl": "https://api.stexai.online",
   "wsPort": 0,
   "wsPath": ""

@@ -14,7 +14,7 @@ import {
   saveLocalBotJs,
   savePlayerState,
   updateLoadoutPreset,
-} from './player-store.js?v=20261207.7';
+} from './player-store.js?v=20261207.8';
 import { BUILTIN_CHARACTER_MAP } from './voxel-characters.js';
 
 const $ = (id) => document.getElementById(id);
@@ -1372,8 +1372,23 @@ function initOnlineLobbyUI(hooks) {
 
   // ------------------------------------------------------------ 连接服务器逻辑
   let sessionReplaced = false;
+  let connectSeq = 0;
+
+  async function warmApiConnection(apiUrl) {
+    if (!apiUrl) return;
+    try {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tm = ctrl ? setTimeout(() => ctrl.abort(), 3000) : null;
+      try {
+        await fetch(`${apiUrl}/api/health`, { cache: 'no-store', signal: ctrl?.signal });
+      } finally {
+        if (tm) clearTimeout(tm);
+      }
+    } catch (_) {}
+  }
 
   async function connectToServer(overrideUrl = '') {
+    const seq = ++connectSeq;
     if (client) {
       client.close();
       client = null;
@@ -1381,124 +1396,153 @@ function initOnlineLobbyUI(hooks) {
     sessionReplaced = false;
     populateRoomBotSelectors();
     const cfg = await loadSiteConfig();
+    if (seq !== connectSeq) return;
     const urls = overrideUrl ? deriveServerUrls(cfg, overrideUrl) : await getResolvedUrls();
-    const targetWs = urls.wsUrl;
-    if ($('olServerUrl')) $('olServerUrl').value = targetWs;
-    setMsg(`正在连接服务器 ${targetWs} ...`);
+    if (seq !== connectSeq) return;
+    if ($('olServerUrl')) $('olServerUrl').value = urls.wsUrl;
 
-    try {
-      client = await hooks.connectOnlineLobby(targetWs, {
-        onWelcome: (d) => {
-          myConnId = d.connId;
-          $('btnOlRefresh').disabled = false;
-          $('btnOlCreate').disabled = false;
-          client.setRecordReplay(Boolean($('olRecordReplay')?.checked));
-          const st = loadPlayerState();
-          client.sendHello(st.token, { name: st.name, charId: $('olChar')?.value || st.charId });
-          setMsg('已连接到联机大厅。');
-          renderQuota(d.quota);
-          renderRooms(d.rooms);
-          renderChatHistory($('olLobbyChatList'), d.lobbyChat || []);
-        },
-        onProfileSync: (d) => {
-          if (d.player) {
-            savePlayerDataFromServer(d.player, { token: d.token || loadPlayerState().token });
-            syncPlayerBadge();
-          }
-        },
-        onLobby: (d) => {
-          renderQuota(d.quota);
-          renderRooms(d.rooms);
-        },
-        onChat: (d) => {
-          if (d.scope === 'room') appendChatLine($('olRoomChatList'), d.message);
-          else appendChatLine($('olLobbyChatList'), d.message);
-        },
-        onChatHistory: (d) => {
-          if (d.scope === 'room') renderChatHistory($('olRoomChatList'), d.messages || []);
-          else renderChatHistory($('olLobbyChatList'), d.messages || []);
-        },
-        onRoom: (d) => {
-          renderQuota(d.quota);
-          renderRoom(d.room);
-        },
-        onIdleWarning: (d) => {
-          let sec = d.secondsLeft || 60;
-          $('olIdleWarnBar').style.display = 'flex';
+    const lobbyHandlers = {
+      onWelcome: (d) => {
+        if (seq !== connectSeq) return;
+        myConnId = d.connId;
+        $('btnOlRefresh').disabled = false;
+        $('btnOlCreate').disabled = false;
+        client.setRecordReplay(Boolean($('olRecordReplay')?.checked));
+        const st = loadPlayerState();
+        client.sendHello(st.token, { name: st.name, charId: $('olChar')?.value || st.charId });
+        setMsg('已连接到联机大厅。');
+        renderQuota(d.quota);
+        renderRooms(d.rooms);
+        renderChatHistory($('olLobbyChatList'), d.lobbyChat || []);
+      },
+      onProfileSync: (d) => {
+        if (d.player) {
+          savePlayerDataFromServer(d.player, { token: d.token || loadPlayerState().token });
+          syncPlayerBadge();
+        }
+      },
+      onLobby: (d) => {
+        renderQuota(d.quota);
+        renderRooms(d.rooms);
+      },
+      onChat: (d) => {
+        if (d.scope === 'room') appendChatLine($('olRoomChatList'), d.message);
+        else appendChatLine($('olLobbyChatList'), d.message);
+      },
+      onChatHistory: (d) => {
+        if (d.scope === 'room') renderChatHistory($('olRoomChatList'), d.messages || []);
+        else renderChatHistory($('olLobbyChatList'), d.messages || []);
+      },
+      onRoom: (d) => {
+        renderQuota(d.quota);
+        renderRoom(d.room);
+      },
+      onIdleWarning: (d) => {
+        let sec = d.secondsLeft || 60;
+        $('olIdleWarnBar').style.display = 'flex';
+        $('olIdleWarnText').textContent = `房间长时间未操作，将在 ${sec} 秒后自动解散！`;
+        if (idleTimer) clearInterval(idleTimer);
+        idleTimer = setInterval(() => {
+          sec = Math.max(0, sec - 1);
           $('olIdleWarnText').textContent = `房间长时间未操作，将在 ${sec} 秒后自动解散！`;
-          if (idleTimer) clearInterval(idleTimer);
-          idleTimer = setInterval(() => {
-            sec = Math.max(0, sec - 1);
-            $('olIdleWarnText').textContent = `房间长时间未操作，将在 ${sec} 秒后自动解散！`;
-          }, 1000);
-        },
-        onRoomDissolved: (d) => {
-          renderRoom(null);
-          const msg = d.reason || '房间已解散';
-          setMsg(msg, true);
-          showPopupAlert(msg, '⚠ 房间已解散');
-        },
-        onRoomKicked: (d) => {
-          renderRoom(null);
-          const msg = d.reason || '你已被移出房间';
-          setMsg(msg, true);
-          showPopupAlert(msg, '⚠ 移出房间提醒');
-        },
-        onSessionReplaced: (d) => {
-          sessionReplaced = true;
-          closeBpModal();
-          modal.classList.remove('on');
-          renderRoom(null);
-          client = null;
-          hooks.onSessionReplaced?.(d);
-          showPopupAlert(d?.reason || '你的账号已在另一个网页窗口进入在线大厅，当前窗口已退回主界面。', '⚠ 重复登录提醒');
-        },
-        onBpVoteStart: (msg) => {
-          const mySlot = (msg.seats || []).findIndex((s) => s?.connId === myConnId);
-          openBpVote(msg, { mySlot, onVote: (s) => client?.sendBpVote(s), isLocal: false });
-        },
-        onBpVoteUpdate: (msg) => updateBpVoteCounts(msg.votes),
-        onBpSwapStart: (msg) => {
-          const mySlot = currentRoom?.seats?.findIndex((s) => s?.connId === myConnId) ?? -1;
-          openBpSwap(msg, { mySlot, onSwap: (lo) => client?.sendBpSwap(lo) });
-        },
-        onBpDone: () => closeBpModal(),
-        onSeriesCountdown: (msg) => {
-          if ($('olSeriesBanner')) {
-            $('olSeriesBanner').style.display = 'flex';
-            $('olSeriesText').textContent = `BO3 换边准备 · 第 ${msg.series?.gameIndex}/3 局将在 ${msg.countdownSec} 秒后开始 (${msg.series?.winsX}:${msg.series?.winsY})`;
-          }
-        },
-        onSeriesNextStatus: (msg) => {
-          updateBo3IntermissionStatus(msg);
-        },
-        onMatchStart: (startInfo) => {
-          closeBpModal();
-          hideMatchEndOverlay();
-          modal.classList.remove('on');
-          hooks.onOnlineMatchStarted(client, startInfo);
-        },
-        onMatchOver: (res) => {
-          if (res.player) {
-            savePlayerDataFromServer(res.player);
-            syncPlayerBadge();
-          }
-          hooks.onOnlineMatchOver?.(res);
-        },
-        onError: (msg) => {
-          setMsg(msg, true);
-          showPopupAlert(msg, '⚠ 操作失败');
-        },
-        onClose: () => {
-          closeBpModal();
-          $('btnOlRefresh').disabled = true;
-          $('btnOlCreate').disabled = true;
-          renderRoom(null);
-          if (!sessionReplaced) setMsg('与服务器断开连接。', true);
-        },
-      });
-    } catch (err) {
-      setMsg('连接失败：' + (err?.message || err) + '（如暂未启动联机服，可先玩离线模式）', true);
+        }, 1000);
+      },
+      onRoomDissolved: (d) => {
+        renderRoom(null);
+        const msg = d.reason || '房间已解散';
+        setMsg(msg, true);
+        showPopupAlert(msg, '⚠ 房间已解散');
+      },
+      onRoomKicked: (d) => {
+        renderRoom(null);
+        const msg = d.reason || '你已被移出房间';
+        setMsg(msg, true);
+        showPopupAlert(msg, '⚠ 移出房间提醒');
+      },
+      onSessionReplaced: (d) => {
+        sessionReplaced = true;
+        closeBpModal();
+        modal.classList.remove('on');
+        renderRoom(null);
+        client = null;
+        hooks.onSessionReplaced?.(d);
+        showPopupAlert(d?.reason || '你的账号已在另一个网页窗口进入在线大厅，当前窗口已退回主界面。', '⚠ 重复登录提醒');
+      },
+      onBpVoteStart: (msg) => {
+        const mySlot = (msg.seats || []).findIndex((s) => s?.connId === myConnId);
+        openBpVote(msg, { mySlot, onVote: (s) => client?.sendBpVote(s), isLocal: false });
+      },
+      onBpVoteUpdate: (msg) => updateBpVoteCounts(msg.votes),
+      onBpSwapStart: (msg) => {
+        const mySlot = currentRoom?.seats?.findIndex((s) => s?.connId === myConnId) ?? -1;
+        openBpSwap(msg, { mySlot, onSwap: (lo) => client?.sendBpSwap(lo) });
+      },
+      onBpDone: () => closeBpModal(),
+      onSeriesCountdown: (msg) => {
+        if ($('olSeriesBanner')) {
+          $('olSeriesBanner').style.display = 'flex';
+          $('olSeriesText').textContent = `BO3 换边准备 · 第 ${msg.series?.gameIndex}/3 局将在 ${msg.countdownSec} 秒后开始 (${msg.series?.winsX}:${msg.series?.winsY})`;
+        }
+      },
+      onSeriesNextStatus: (msg) => {
+        updateBo3IntermissionStatus(msg);
+      },
+      onMatchStart: (startInfo) => {
+        closeBpModal();
+        hideMatchEndOverlay();
+        modal.classList.remove('on');
+        hooks.onOnlineMatchStarted(client, startInfo);
+      },
+      onMatchOver: (res) => {
+        if (res.player) {
+          savePlayerDataFromServer(res.player);
+          syncPlayerBadge();
+        }
+        hooks.onOnlineMatchOver?.(res);
+      },
+      onError: (msg) => {
+        setMsg(msg, true);
+        showPopupAlert(msg, '⚠ 操作失败');
+      },
+      onClose: () => {
+        if (seq !== connectSeq) return;
+        closeBpModal();
+        $('btnOlRefresh').disabled = true;
+        $('btnOlCreate').disabled = true;
+        renderRoom(null);
+        if (!sessionReplaced) setMsg('与服务器断开连接。', true);
+      },
+    };
+
+    const candidates = [urls.wsUrl];
+    if (urls.fallbackWsUrl && urls.fallbackWsUrl !== urls.wsUrl) {
+      candidates.push(urls.fallbackWsUrl);
+    }
+    const attempts = [candidates[0], candidates[1] || candidates[0], candidates[0]];
+    let lastErr = null;
+    for (let i = 0; i < attempts.length; i++) {
+      if (seq !== connectSeq) return;
+      const targetWs = attempts[i];
+      setMsg(i === 0 ? `正在连接服务器 ${targetWs} ...` : `正在重连服务器 (${i}/${attempts.length - 1}) ${targetWs} ...`);
+      if (i > 0) await warmApiConnection(urls.apiUrl);
+      if (seq !== connectSeq) return;
+      try {
+        const connected = await hooks.connectOnlineLobby(targetWs, lobbyHandlers);
+        if (seq !== connectSeq) {
+          connected?.close?.();
+          return;
+        }
+        client = connected;
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (i + 1 < attempts.length) {
+          await new Promise((r) => setTimeout(r, i === 0 ? 350 : 900));
+        }
+      }
+    }
+    if (seq === connectSeq) {
+      setMsg('连接失败：' + (lastErr?.message || lastErr) + '（如暂未启动联机服，可先玩离线模式）', true);
     }
   }
 
@@ -1506,11 +1550,10 @@ function initOnlineLobbyUI(hooks) {
     client?.setRecordReplay(Boolean($('olRecordReplay')?.checked));
   });
 
-  $('btnEmptyOnline')?.addEventListener('click', async () => {
+  $('btnEmptyOnline')?.addEventListener('click', () => {
     modal.classList.add('on');
     syncPlayerBadge();
-    await loadBuiltinRoomBots();
-    populateRoomBotSelectors();
+    loadBuiltinRoomBots().then(() => populateRoomBotSelectors()).catch(() => {});
     if (!client || !client.ws || client.ws.readyState > 1) {
       connectToServer();
     } else if (currentRoom) {
@@ -1555,6 +1598,11 @@ function initOnlineLobbyUI(hooks) {
     const url = ($('olServerUrl')?.value || '').trim();
     savePlayerState({ customServerUrl: url });
     connectToServer(url);
+  });
+  $('btnOlResetUrl')?.addEventListener('click', () => {
+    savePlayerState({ customServerUrl: '' });
+    if ($('olServerUrl')) $('olServerUrl').value = '';
+    connectToServer('');
   });
 
   $('btnOlRefresh')?.addEventListener('click', () => client?.requestLobby());
@@ -2291,8 +2339,12 @@ export function initGameUI(hooks) {
   populateCharSelects();
   renderKeybindList();
   syncPlayerBadge();
-  // 预热 config.json，避免首次点击排行榜/联机大厅时才拉配置
-  loadSiteConfig().catch(() => {});
+  // 预热 config.json 并轻触 /api/health 预建立 DNS/TLS 连接，避免首次点联机/排行榜冷启动失败
+  getResolvedUrls()
+    .then(({ apiUrl }) => {
+      if (apiUrl) fetch(`${apiUrl}/api/health`, { cache: 'no-store' }).catch(() => {});
+    })
+    .catch(() => {});
 
   window.addEventListener('keydown', (e) => {
     if (!listeningAction) return;
