@@ -431,6 +431,56 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   border-color: #facc15; background: rgba(234, 179, 8, 0.25); color: #fff;
 }
 
+/* 个人配装预设（设置管理 + 房间准备 / BP 换装 / 离线配置快捷栏） */
+.preset-list { display: flex; flex-direction: column; gap: 8px; }
+.preset-card {
+  padding: 9px 11px; border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.preset-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.preset-name { font-size: 13px; font-weight: 800; color: #f8fafc; }
+.preset-summary { font-size: 11.5px; color: #94a3b8; margin-top: 4px; line-height: 1.45; }
+.preset-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.preset-actions .btn { padding: 3px 8px; font-size: 11.5px; }
+.preset-editor {
+  margin-top: 9px; padding-top: 9px; border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.preset-inline-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.preset-inline-row input[type="text"] { flex: 1; min-width: 140px; padding: 4px 8px; font-size: 12px; }
+.preset-bar {
+  display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px;
+  padding: 7px 10px; border-radius: 9px;
+  background: rgba(15, 23, 42, 0.62); border: 1px solid rgba(148, 163, 184, 0.18);
+}
+.preset-bar-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+}
+.preset-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.preset-bar-lbl { font-size: 11.5px; font-weight: 700; color: #94a3b8; white-space: nowrap; }
+.preset-pill {
+  padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+  background: rgba(255, 255, 255, 0.07); color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.28); transition: background 0.12s, border-color 0.12s;
+}
+.preset-pill:hover { background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.55); color: #e0f2fe; }
+.preset-pill.active {
+  background: rgba(56, 189, 248, 0.22); border-color: #38bdf8; color: #bae6fd;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.2);
+}
+.preset-save-pop {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding-top: 6px; border-top: 1px dashed rgba(255, 255, 255, 0.1);
+}
+.preset-save-pop input[type="text"], .preset-save-pop select {
+  padding: 4px 7px; font-size: 11.5px;
+}
+.preset-save-pop .btn { padding: 3px 9px; font-size: 11.5px; }
+.preset-msg { font-size: 11px; color: #86efac; }
+.preset-msg.err { color: #fda4af; }
+
 /* 在线大厅与房间左右阵营 UI */
 .quota-bar {
   display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
@@ -1212,6 +1262,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
     </label>
     <div class="csec">
       <div class="csec-title">你的配装选择</div>
+      <div class="preset-bar" id="cmPresetBar"></div>
       <div class="cgrid3">
         <label class="cfield">体型
           <select id="cmBody"><option value="0">重装 (150血)</option><option value="1" selected>均衡 (100血)</option><option value="2">轻盈 (60血)</option></select>
@@ -1264,7 +1315,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 
 <!-- 独立游戏设置与键位自定义弹窗 (#settingsModal) -->
 <div id="settingsModal" class="modal-backdrop">
-  <div class="modal-panel" style="width:600px;">
+  <div class="modal-panel" style="width:680px;">
     <div class="modal-head">
       <h3>⚙ 游戏设置与键位</h3>
       <button class="btn" id="btnSettingsClose" type="button">关闭</button>
@@ -1309,6 +1360,15 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       </div>
       <div class="kb-grid" id="keybindList"></div>
       <div style="font-size:11.5px;color:#94a3b8;margin-top:8px;">鼠标左键：主武器攻击/治疗 · 鼠标右键：副武器攻击</div>
+    </div>
+    <div class="csec">
+      <div class="csec-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>⚔ 配装预设管理（<span id="setPresetCount">0 / 4</span>，可在房间准备与 BP 换装中一键应用）</span>
+        <button type="button" class="btn primary" id="btnAddPreset" style="padding:3px 10px;font-size:11.5px;">+ 新增预设</button>
+      </div>
+      <div id="setPresetCreator" class="preset-card" style="display:none;margin-bottom:8px;"></div>
+      <div class="preset-list" id="setPresetList"></div>
+      <div id="setPresetMsg" class="preset-msg" style="margin-top:6px;"></div>
     </div>
     <div class="csec">
       <div class="csec-title">🔑 账号口令（本地 Cookie 自动记忆，跨设备可导入恢复 ELO / Bot 归属 / 键位）</div>
@@ -1489,6 +1549,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 
       <div class="csec">
         <div class="csec-title">你的联机配装与体素形象</div>
+        <div class="preset-bar" id="olPresetBar"></div>
         <div class="cgrid3">
           <label class="cfield">体素形象<select id="olChar"></select></label>
           <label class="cfield">体型<select id="olBody"><option value="0">重装</option><option value="1" selected>均衡</option><option value="2">轻盈</option></select></label>
@@ -1547,6 +1608,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
     <div id="bpSwapView" style="display:none;">
       <div class="csec" style="margin-top:0;border-top:none;padding-top:0;">
         <div class="csec-title">你已被队伍选为换装位，请调整最终配装：</div>
+        <div class="preset-bar" id="bpPresetBar"></div>
         <div class="cgrid3">
           <label class="cfield">体型<select id="bpBody"><option value="0">重装</option><option value="1">均衡</option><option value="2">轻盈</option></select></label>
           <label class="cfield">主武器<select id="bpMain"><option value="0">能量弹</option><option value="1">狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select></label>
@@ -2034,6 +2096,6 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 </div>
 
 <div id="drop">松开鼠标加载回放文件</div>
-<script type="module" src="./stage/stage.js?v=20261207.6"></script>
+<script type="module" src="./stage/stage.js?v=20261207.7"></script>
 </body>
 </html>

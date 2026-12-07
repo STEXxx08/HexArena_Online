@@ -26,8 +26,8 @@ import {
   closeBpModal, getCharSpecById, getKeybinds, hideMatchEndOverlay, initGameUI,
   isKeyFor, isMoveKey, isRemappingKey, openBpSwap, openBpVote, setScreen,
   showMatchEndOverlay, toggleInGameRoster, updateHeroActionBar,
-} from './game-ui.js?v=20261207.6';
-import { loadAllLocalBots, loadPlayerState } from './player-store.js?v=20261207.5';
+} from './game-ui.js?v=20261207.7';
+import { loadAllLocalBots, loadPlayerState } from './player-store.js?v=20261207.7';
 
 let liveTransport = null;
 let activeOnlineClient = null;

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isBotEvaluating } from './db.mjs';
-import { runHeadlessBotMatch } from './engine_proc.mjs';
+import { buildNextSeriesHistory, runHeadlessBotMatch } from './engine_proc.mjs';
 import {
   CALIBRATION_MIN_GAMES,
   CALIBRATION_TARGET_RD,
@@ -306,7 +306,7 @@ export class CompilerQueue {
     return { ok: true, bot: this.db.publicBot(bot) };
   }
 
-  enqueueExtraMatch({ botId, opponentId = '', games = 1, rated = true, steps = this.matchSteps } = {}) {
+  enqueueExtraMatch({ botId, opponentId = '', games = 2, rated = true, steps = this.matchSteps } = {}) {
     const cleanBotId = String(botId || '').trim();
     const cleanOppId = String(opponentId || '').trim();
     if (!cleanBotId) return { ok: false, error: '缺少选手 ID (botId)' };
@@ -332,27 +332,51 @@ export class CompilerQueue {
       }
     }
 
-    const totalGames = Math.max(1, Math.min(20, Math.floor(Number(games) || 1)));
+    const totalGames = Math.max(1, Math.min(20, Math.floor(Number(games) || 2)));
     const matchSteps = Math.max(200, Math.min(7200, Math.floor(Number(steps) || this.matchSteps)));
     const isRated = rated !== false;
     const now = Date.now();
     const createdJobs = [];
 
-    for (let i = 0; i < totalGames; i++) {
+    if (fixedOpp) {
+      // 固定双方时整组作为连续换边系列赛执行（如 2 局 = 2 局换边系列赛，自动传递 SeriesHistory）
       const job = {
         id: `ex_${now}_${this._nextExtraSeq++}`,
         kind: 'extra',
         botId: cleanBotId,
-        opponentId: fixedOpp ? fixedOpp.id : null,
+        opponentId: fixedOpp.id,
         rated: isRated,
         steps: matchSteps,
-        gameIndex: i,
-        totalGames,
+        seriesGames: totalGames,
+        roundIdx: 0,
+        prevResult: null,
         yields: 0,
         createdAt: now,
       };
       this._insertExtraJob(job, false);
       createdJobs.push(this._serializeJob(job));
+    } else {
+      // 自动匹配时按 2 局换边系列赛拆分，每组重新按最新 ELO/二分探测选对手
+      let remain = totalGames;
+      while (remain > 0) {
+        const chunk = Math.min(2, remain);
+        remain -= chunk;
+        const job = {
+          id: `ex_${now}_${this._nextExtraSeq++}`,
+          kind: 'extra',
+          botId: cleanBotId,
+          opponentId: null,
+          rated: isRated,
+          steps: matchSteps,
+          seriesGames: chunk,
+          roundIdx: 0,
+          prevResult: null,
+          yields: 0,
+          createdAt: now,
+        };
+        this._insertExtraJob(job, false);
+        createdJobs.push(this._serializeJob(job));
+      }
     }
 
     const idleNow = this._isIdleForBackgroundMatch();
@@ -362,6 +386,7 @@ export class CompilerQueue {
       jobs: createdJobs,
       mode: fixedOpp ? 'fixed' : 'auto',
       rated: isRated,
+      totalGames,
       queueDepth: this.depth,
       willWaitForIdle: !idleNow,
     };
@@ -389,8 +414,8 @@ export class CompilerQueue {
       opponentId: job.opponentId || null,
       rated: job.kind === 'extra' ? job.rated !== false : true,
       steps: job.steps || this.matchSteps,
-      gameIndex: job.gameIndex ?? 0,
-      totalGames: job.totalGames ?? 1,
+      roundIdx: job.roundIdx ?? 0,
+      seriesGames: job.seriesGames ?? (job.kind === 'calibrate' ? 2 : 1),
       yields: job.yields || 0,
       createdAt: job.createdAt || null,
     };
@@ -570,9 +595,11 @@ export class CompilerQueue {
 
     const seed = (Date.now() >>> 0) || 1;
     const checks = [];
+    let prevResult = null;
     for (let i = 0; i < UPDATE_CHECK_GAMES; i++) {
       progress('placing', 'placing', checks.length);
       const asBlue = i % 2 === 0;
+      const seriesHistory = i > 0 ? buildNextSeriesHistory(prevResult, i, true) : null;
       try {
         const result = await this.matchRunner({
           engineBin: this.engineBin,
@@ -580,11 +607,13 @@ export class CompilerQueue {
           botBPath: asBlue ? opponent.binaryPath : outBin,
           botAName: asBlue ? bot.name : opponent.name,
           botBName: asBlue ? opponent.name : bot.name,
-          seed,
+          seed: ((seed ^ (i * 2654435761)) >>> 0) || (i + 1),
           steps: Math.min(this.matchSteps, UPDATE_CHECK_STEPS),
+          seriesHistory,
           shouldAbort: () => wasDeleted() || !this.db.bots.has(opponent.id),
         });
         if (wasDeleted() || !this.db.bots.has(opponent.id) || result.timeouts >= 15) break;
+        prevResult = result;
         const score = result.winner === 'draw' ? 0.5 : Number(result.winner === (asBlue ? 'A' : 'B'));
         checks.push({ elo: opponent.elo, rd: opponent.rd, score });
       } catch (_) {
@@ -619,8 +648,9 @@ export class CompilerQueue {
     const opponentRatings = new Map();
     const matches = [];
     const played = new Set();
-    for (let i = 0; i < total; i++) {
-      progress('placing', 'placing', matches.length);
+    let doneCount = 0;
+    while (doneCount < total) {
+      const seriesLen = Math.min(2, total - doneCount);
       const candidates = this._placementCandidates().map((c) => {
         const sim = opponentRatings.get(c);
         return sim ? { ...c, ...sim } : c;
@@ -634,34 +664,44 @@ export class CompilerQueue {
       const opp = oppRef ? this.db.bots.get(oppRef.id) : null;
       if (!opp) break;
       played.add(opp.id);
-      const asBlue = i % 2 === 0;
-      const seed = ((Date.now() ^ (i * 2654435761)) >>> 0) || (i + 1);
-      const result = await this.matchRunner({
-        engineBin: this.engineBin,
-        botAPath: asBlue ? outBin : opp.binaryPath,
-        botBPath: asBlue ? opp.binaryPath : outBin,
-        botAName: asBlue ? bot.name : opp.name,
-        botBName: asBlue ? opp.name : bot.name,
-        seed,
-        steps: this.matchSteps,
-        shouldAbort: wasDeleted,
-      });
-      if (wasDeleted()) return;
-      if (!this.db.bots.has(opp.id)) continue;
 
-      const score = result.winner === 'draw' ? 0.5 : Number(result.winner === (asBlue ? 'A' : 'B'));
-      const oppRating = opponentRatings.get(opp) || getBotRating(opp);
-      recordBotResult(rating, oppRating, score);
-      recordBotResult(oppRating, rating, 1 - score);
-      opponentRatings.set(opp, oppRating);
-      matches.push({
-        t: Date.now(),
-        botA: asBlue ? bot.id : opp.id,
-        botB: asBlue ? opp.id : bot.id,
-        scoreA: result.scoreA,
-        scoreB: result.scoreB,
-        winner: result.winner,
-      });
+      let prevResult = null;
+      const baseSeed = ((Date.now() ^ (doneCount * 2654435761)) >>> 0) || (doneCount + 1);
+      for (let r = 0; r < seriesLen; r++) {
+        progress('placing', 'placing', matches.length);
+        const asBlue = r % 2 === 0;
+        const seriesHistory = r > 0 ? buildNextSeriesHistory(prevResult, r, true) : null;
+        const seed = ((baseSeed ^ (r * 9973)) >>> 0) || (r + 1);
+        const result = await this.matchRunner({
+          engineBin: this.engineBin,
+          botAPath: asBlue ? outBin : opp.binaryPath,
+          botBPath: asBlue ? opp.binaryPath : outBin,
+          botAName: asBlue ? bot.name : opp.name,
+          botBName: asBlue ? opp.name : bot.name,
+          seed,
+          steps: this.matchSteps,
+          seriesHistory,
+          shouldAbort: wasDeleted,
+        });
+        if (wasDeleted()) return;
+        if (!this.db.bots.has(opp.id)) break;
+        prevResult = result;
+
+        const score = result.winner === 'draw' ? 0.5 : Number(result.winner === (asBlue ? 'A' : 'B'));
+        const oppRating = opponentRatings.get(opp) || getBotRating(opp);
+        recordBotResult(rating, oppRating, score);
+        recordBotResult(oppRating, rating, 1 - score);
+        opponentRatings.set(opp, oppRating);
+        matches.push({
+          t: Date.now(),
+          botA: asBlue ? bot.id : opp.id,
+          botB: asBlue ? opp.id : bot.id,
+          scoreA: result.scoreA,
+          scoreB: result.scoreB,
+          winner: result.winner,
+        });
+        doneCount++;
+      }
     }
     return { rating, opponentRatings, matches, done: matches.length };
   }
@@ -758,83 +798,125 @@ export class CompilerQueue {
       return;
     }
 
+    // 锁定本组系列赛对手，避免让路恢复后中途换人
+    const resolvedOppId = opp.id;
+    const totalRounds = Math.max(1, job.seriesGames ?? (job.kind === 'calibrate' ? 2 : 1));
+    const startRound = Math.max(0, job.roundIdx || 0);
     const rated = job.rated !== false;
-    const asBlue = rated ? (((bot.games || 0) % 2) === 0) : (((job.gameIndex || 0) % 2) === 0);
-    const seed = ((Date.now() ^ (((bot.games || 0) + (job.gameIndex || 0) + 1) * 9973)) >>> 0) || 1;
     const steps = job.steps || this.matchSteps;
+    let prevResult = job.prevResult || null;
+    const baseSeed = job.baseSeed || (((Date.now() ^ (((bot.games || 0) + 1) * 9973)) >>> 0) || 1);
     const botEloBefore = Math.round(bot.elo ?? DEFAULT_ELO);
     const oppEloBefore = Math.round(opp.elo ?? DEFAULT_ELO);
+    const roundSummaries = Array.isArray(job.roundSummaries) ? [...job.roundSummaries] : [];
 
-    try {
-      const mRes = await this.matchRunner({
-        engineBin: this.engineBin,
-        botAPath: asBlue ? botBin : oppBin,
-        botBPath: asBlue ? oppBin : botBin,
-        botAName: asBlue ? bot.name : opp.name,
-        botBName: asBlue ? opp.name : bot.name,
-        seed,
-        steps,
-        shouldAbort: () => {
-          const l = this.getActiveLoad();
-          return l.activePlayers > 0 || l.activeBots > 0 || !this.db.bots.has(bot.id) || !this.db.bots.has(opp.id);
-        },
-      });
-      if (!this.db.bots.has(bot.id) || !this.db.bots.has(opp.id)) return;
-
-      const botWon = (asBlue && mRes.winner === 'A') || (!asBlue && mRes.winner === 'B');
-      const isDraw = mRes.winner === 'draw';
-      const score = isDraw ? 0.5 : (botWon ? 1 : 0);
-
-      if (rated) {
-        recordBotResult(bot, opp, score);
-        recordBotResult(opp, bot, 1 - score);
-
-        this.db.botMatches.push({
-          t: Date.now(),
-          botA: asBlue ? bot.id : opp.id,
-          botB: asBlue ? opp.id : bot.id,
-          scoreA: mRes.scoreA,
-          scoreB: mRes.scoreB,
-          winner: mRes.winner,
-        });
-        this.db.dirtyForRefit = true;
-        this.db.scheduleSave();
+    for (let r = startRound; r < totalRounds; r++) {
+      if (!this._isIdleForBackgroundMatch()) {
+        if (isExtra && (job.yields || 0) < 10) {
+          this._insertExtraJob({
+            ...job,
+            opponentId: resolvedOppId,
+            roundIdx: r,
+            prevResult,
+            baseSeed,
+            roundSummaries,
+            yields: (job.yields || 0) + 1,
+          }, true);
+        }
+        return;
       }
 
-      if (isExtra) {
-        this._recordExtraSummary({
-          ...this._serializeJob(job),
-          resolvedOpponentId: opp.id,
-          status: 'done',
+      const asBlue = (r % 2) === 0;
+      const seed = ((baseSeed ^ (r * 2654435761)) >>> 0) || (r + 1);
+      const seriesHistory = r > 0 ? buildNextSeriesHistory(prevResult, r, true) : null;
+
+      try {
+        const mRes = await this.matchRunner({
+          engineBin: this.engineBin,
+          botAPath: asBlue ? botBin : oppBin,
+          botBPath: asBlue ? oppBin : botBin,
+          botAName: asBlue ? bot.name : opp.name,
+          botBName: asBlue ? opp.name : bot.name,
+          seed,
+          steps,
+          seriesHistory,
+          shouldAbort: () => {
+            const l = this.getActiveLoad();
+            return l.activePlayers > 0 || l.activeBots > 0 || !this.db.bots.has(bot.id) || !this.db.bots.has(opp.id);
+          },
+        });
+        if (!this.db.bots.has(bot.id) || !this.db.bots.has(opp.id)) return;
+
+        prevResult = mRes;
+        const botWon = (asBlue && mRes.winner === 'A') || (!asBlue && mRes.winner === 'B');
+        const isDraw = mRes.winner === 'draw';
+        const score = isDraw ? 0.5 : (botWon ? 1 : 0);
+
+        if (rated) {
+          recordBotResult(bot, opp, score);
+          recordBotResult(opp, bot, 1 - score);
+
+          this.db.botMatches.push({
+            t: Date.now(),
+            botA: asBlue ? bot.id : opp.id,
+            botB: asBlue ? opp.id : bot.id,
+            scoreA: mRes.scoreA,
+            scoreB: mRes.scoreB,
+            winner: mRes.winner,
+          });
+          this.db.dirtyForRefit = true;
+          this.db.scheduleSave();
+        }
+
+        roundSummaries.push({
+          roundIdx: r,
           asBlue,
           seed,
           scoreA: mRes.scoreA,
           scoreB: mRes.scoreB,
           winner: mRes.winner,
           botOutcome: isDraw ? 'draw' : (botWon ? 'win' : 'loss'),
-          botEloBefore,
-          botEloAfter: Math.round(bot.elo ?? DEFAULT_ELO),
-          oppEloBefore,
-          oppEloAfter: Math.round(opp.elo ?? DEFAULT_ELO),
-          finishedAt: Date.now(),
         });
+      } catch (err) {
+        const yielded = err?.message === 'aborted_for_live_load';
+        if (isExtra && yielded && this.db.bots.has(bot.id) && this.db.bots.has(opp.id) && (job.yields || 0) < 10) {
+          const nextYields = (job.yields || 0) + 1;
+          this._insertExtraJob({
+            ...job,
+            opponentId: resolvedOppId,
+            roundIdx: r,
+            prevResult,
+            baseSeed,
+            roundSummaries,
+            yields: nextYields,
+          }, true);
+          console.log(`[Queue] 加赛让路给真人对局，已保留进度 (第 ${r + 1}/${totalRounds} 局) 重新排回队首等待空闲恢复 (${job.id}: ${bot.id} vs ${opp.id}, 第 ${nextYields} 次让路)`);
+        } else if (isExtra) {
+          this._recordExtraSummary({
+            ...this._serializeJob(job),
+            resolvedOpponentId: resolvedOppId,
+            status: yielded ? 'aborted' : 'failed',
+            rounds: roundSummaries,
+            error: err?.message || String(err),
+            finishedAt: Date.now(),
+          });
+        }
+        return;
       }
-    } catch (err) {
-      const yielded = err?.message === 'aborted_for_live_load';
-      if (isExtra && yielded && this.db.bots.has(bot.id) && this.db.bots.has(opp.id) && (job.yields || 0) < 10) {
-        job.yields = (job.yields || 0) + 1;
-        this._insertExtraJob(job, true);
-        console.log(`[Queue] 加赛让路给真人对局，已重新排回队首等待空闲恢复 (${job.id}: ${bot.id} vs ${opp.id}, 第 ${job.yields} 次让路)`);
-      } else if (isExtra) {
-        this._recordExtraSummary({
-          ...this._serializeJob(job),
-          resolvedOpponentId: opp.id,
-          status: yielded ? 'aborted' : 'failed',
-          error: err?.message || String(err),
-          finishedAt: Date.now(),
-        });
-      }
-      // 自动校准在真人开局主动让路时静默中止，等待下次空闲重新按优先级挑选
+    }
+
+    if (isExtra) {
+      this._recordExtraSummary({
+        ...this._serializeJob(job),
+        resolvedOpponentId: resolvedOppId,
+        status: 'done',
+        rounds: roundSummaries,
+        botEloBefore,
+        botEloAfter: Math.round(bot.elo ?? DEFAULT_ELO),
+        oppEloBefore,
+        oppEloAfter: Math.round(opp.elo ?? DEFAULT_ELO),
+        finishedAt: Date.now(),
+      });
     }
   }
 
@@ -919,10 +1001,10 @@ export class CompilerQueue {
       }
     }
 
-    // 按优先级挑选一只 RD > 75 或局数 < 10 的 ready bot 补赛 1 局
+    // 按优先级挑选一只 RD > 75 或局数 < 10 的 ready bot 进行 2 局换边系列赛校准
     const needCalib = this._rankedCalibrationCandidates();
     if (needCalib.length > 0) {
-      this.queue.push({ kind: 'calibrate', botId: needCalib[0].bot.id, createdAt: Date.now() });
+      this.queue.push({ kind: 'calibrate', botId: needCalib[0].bot.id, seriesGames: 2, roundIdx: 0, createdAt: Date.now() });
       this._kick();
     }
   }

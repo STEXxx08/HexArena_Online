@@ -46,6 +46,13 @@ struct JVal {
         if (v->type == J_STR) return std::atoll(v->str.c_str());
         return def;
     }
+    bool as_bool(const std::string& k, bool def = false) const {
+        const JVal* v = get(k);
+        if (!v) return def;
+        if (v->type == J_BOOL) return v->b;
+        if (v->type == J_NUM) return v->num != 0;
+        return def;
+    }
     std::string as_str(const std::string& k, const std::string& def = "") const {
         const JVal* v = get(k);
         if (!v || v->type != J_STR) return def;
@@ -496,6 +503,7 @@ struct Session {
     std::array<Loadout, 6> init_los{};
     std::array<i64, 6> draft_msgs{};
     std::array<Loadout, 6> req_los{};
+    SeriesHistory series_hist{};
     std::vector<std::string> player_lines;
     std::string init_state_line;
     size_t ev_done = 0;
@@ -536,6 +544,33 @@ std::string handle_cmd(const JVal& req) {
                 }
             }
         }
+        if (const JVal* sh = req.get("seriesHistory"); sh && sh->type == JVal::J_OBJ) {
+            SeriesHistory hist{};
+            hist.round_idx = std::max<i64>(0, sh->as_int("roundIdx", 0));
+            hist.has_prev = sh->as_bool("hasPrev", false);
+            if (const JVal* ps = sh->get("prevScore"); ps && ps->type == JVal::J_ARR && ps->arr.size() >= 2) {
+                hist.prev_score[0] = i64(ps->arr[0].num);
+                hist.prev_score[1] = i64(ps->arr[1].num);
+            }
+            if (const JVal* pl = sh->get("prevLoadouts"); pl && pl->type == JVal::J_ARR && pl->arr.size() >= 6) {
+                for (int p = 0; p < 6; ++p) {
+                    const JVal& item = pl->arr[size_t(p)];
+                    if (item.type == JVal::J_OBJ) {
+                        Loadout lo;
+                        lo.body = int(item.as_int("body", 1));
+                        lo.main_w = int(item.as_int("main", 0));
+                        lo.sub_w = int(item.as_int("sub", 0));
+                        lo.move_s = int(item.as_int("move", 0));
+                        lo.def_s = int(item.as_int("def", 0));
+                        lo.ult_s = int(item.as_int("ult", 0));
+                        lo.ok = true;
+                        hist.prev_los[size_t(p)] = lo;
+                    }
+                }
+            }
+            const bool sides_changed = sh->as_bool("sidesChanged", false);
+            g_sess->series_hist = series_history_for_round(hist, hist.round_idx, sides_changed);
+        }
         return "{\"ok\":true}";
     }
 
@@ -546,7 +581,7 @@ std::string handle_cmd(const JVal& req) {
     if (cmd == "init_header") {
         int slot = int(req.as_int("slot", -1));
         if (slot < 0 || slot >= 6) return "{\"ok\":false,\"error\":\"bad_slot\"}";
-        std::string hdr = protocol_header(g_sess->game->cfg, slot < 3 ? 0 : 1, slot % 3, 50, 1000);
+        std::string hdr = protocol_header(g_sess->game->cfg, slot < 3 ? 0 : 1, slot % 3, 50, 1000, g_sess->series_hist);
         return "{\"ok\":true,\"text\":" + json_escape(hdr) + "}";
     }
 

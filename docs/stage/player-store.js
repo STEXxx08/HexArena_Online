@@ -1,23 +1,52 @@
 // player-store.js —— 轻量级玩家身份/Cookie/配置记忆与 IndexedDB 本地 Bot 存储
 
 const PROFILE_KEY = 'hexarena_player_profile_v2';
+const PRESETS_KEY = 'hexarena_loadout_presets_v1';
 const TOKEN_COOKIE = 'hexarena_token';
 const IDB_NAME = 'hexarena_local_bots_v1';
 const IDB_STORE = 'bots';
 
-let cachedConfig = null;
+export const MAX_LOADOUT_PRESETS = 4;
 
-export async function loadSiteConfig() {
-  if (cachedConfig) return cachedConfig;
-  try {
-    const r = await fetch('./config.json', { cache: 'no-cache' });
-    if (r.ok) {
-      cachedConfig = await r.json();
-      return cachedConfig;
+let cachedConfig = null;
+let configPromise = null;
+
+function isLoopbackHost(hostname) {
+  return !hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+}
+
+export async function loadSiteConfig({ force = false } = {}) {
+  if (!force && cachedConfig) return cachedConfig;
+  if (!force && configPromise) return configPromise;
+  const run = (async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const tm = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+        try {
+          const r = await fetch('./config.json', { cache: 'no-cache', signal: ctrl?.signal });
+          if (r.ok) {
+            const data = await r.json();
+            if (data && typeof data === 'object') {
+              cachedConfig = data;
+              return cachedConfig;
+            }
+          }
+        } finally {
+          if (tm) clearTimeout(tm);
+        }
+      } catch (_) {}
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
     }
-  } catch (_) {}
-  cachedConfig = { wsUrl: '', apiUrl: '', wsPort: 8787, wsPath: '/ws' };
-  return cachedConfig;
+    // 失败时绝不把回退值写入 cachedConfig，避免后续刷新一直卡在错误的回退地址
+    return { wsUrl: '', apiUrl: '', wsPort: 8787, wsPath: '/ws', _fallback: true };
+  })();
+  configPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (configPromise === run) configPromise = null;
+  }
 }
 
 export function deriveServerUrls(cfg, overrideWsUrl = '') {
@@ -29,7 +58,8 @@ export function deriveServerUrls(cfg, overrideWsUrl = '') {
       ? cleanOverride
       : `${isHttpsPage ? 'wss:' : 'ws:'}//${cleanOverride}`;
     const u = new URL(raw);
-    const isSecure = u.protocol === 'wss:' || u.protocol === 'https:';
+    const forceHttps = isHttpsPage && !isLoopbackHost(u.hostname);
+    const isSecure = forceHttps || u.protocol === 'wss:' || u.protocol === 'https:';
     const wsProto = isSecure ? 'wss:' : 'ws:';
     const httpProto = isSecure ? 'https:' : 'http:';
     const basePath = u.pathname === '/ws' ? '' : u.pathname.replace(/\/$/, '');
@@ -42,15 +72,17 @@ export function deriveServerUrls(cfg, overrideWsUrl = '') {
   }
   if (cfg?.wsUrl) {
     const u = new URL(cfg.wsUrl);
-    const isSecure = u.protocol === 'wss:' || u.protocol === 'https:';
+    const forceHttps = isHttpsPage && !isLoopbackHost(u.hostname);
+    const isSecure = forceHttps || u.protocol === 'wss:' || u.protocol === 'https:';
     const wsProto = isSecure ? 'wss:' : 'ws:';
     const httpProto = isSecure ? 'https:' : 'http:';
     const wsPath = u.pathname && u.pathname !== '/' ? u.pathname : '';
-    const apiUrl = (cfg.apiUrl || `${httpProto}//${u.host}`).replace(/\/$/, '');
+    const apiRaw = cfg.apiUrl || `${httpProto}//${u.host}`;
+    const apiUrl = (forceHttps ? apiRaw.replace(/^http:\/\//i, 'https://') : apiRaw).replace(/\/$/, '');
     return { wsUrl: `${wsProto}//${u.host}${wsPath}`, apiUrl, isCustom: false };
   }
 
-  const isLocal = !loc.hostname || loc.hostname === 'localhost' || loc.hostname === '127.0.0.1' || loc.protocol === 'file:';
+  const isLocal = isLoopbackHost(loc.hostname) || loc.protocol === 'file:';
   if (isLocal) {
     const port = cfg?.wsPort || 8787;
     return {
@@ -151,6 +183,94 @@ export function savePlayerState(patch) {
   return next;
 }
 
+export function normalizeLoadout(lo = {}) {
+  const clampInt = (v, min, max, fallback) => {
+    const n = Number.parseInt(v, 10);
+    return Number.isInteger(n) && n >= min && n <= max ? n : fallback;
+  };
+  return {
+    body: clampInt(lo?.body, 0, 2, 1),
+    main: clampInt(lo?.main, 0, 3, 2),
+    sub: clampInt(lo?.sub, 0, 3, 0),
+    move: clampInt(lo?.move, 0, 2, 0),
+    def: clampInt(lo?.def, 0, 2, 0),
+    ult: clampInt(lo?.ult, 0, 3, 0),
+  };
+}
+
+function normalizePresetName(name, fallback = '未命名预设') {
+  return String(name ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 16) || fallback;
+}
+
+export function loadLoadoutPresets() {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((x) => x && typeof x === 'object')
+      .slice(0, MAX_LOADOUT_PRESETS)
+      .map((x, idx) => ({
+        id: typeof x.id === 'string' && x.id ? x.id : `preset_${idx + 1}`,
+        name: normalizePresetName(x.name, `预设 ${idx + 1}`),
+        loadout: normalizeLoadout(x.loadout),
+      }));
+  } catch (_) {
+    return [];
+  }
+}
+
+export function saveLoadoutPresets(list) {
+  const clean = (Array.isArray(list) ? list : [])
+    .filter((x) => x && typeof x === 'object')
+    .slice(0, MAX_LOADOUT_PRESETS)
+    .map((x, idx) => ({
+      id: typeof x.id === 'string' && x.id ? x.id : `preset_${Date.now()}_${idx}`,
+      name: normalizePresetName(x.name, `预设 ${idx + 1}`),
+      loadout: normalizeLoadout(x.loadout),
+    }));
+  try {
+    localStorage.setItem(PRESETS_KEY, JSON.stringify(clean));
+  } catch (_) {}
+  return clean;
+}
+
+export function addLoadoutPreset({ name, loadout } = {}) {
+  const list = loadLoadoutPresets();
+  if (list.length >= MAX_LOADOUT_PRESETS) {
+    return { ok: false, error: `最多保存 ${MAX_LOADOUT_PRESETS} 套配装预设，请先删除或覆盖已有预设。`, presets: list };
+  }
+  const preset = {
+    id: `preset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: normalizePresetName(name, `预设 ${list.length + 1}`),
+    loadout: normalizeLoadout(loadout),
+  };
+  const next = saveLoadoutPresets([...list, preset]);
+  return { ok: true, preset, presets: next };
+}
+
+export function updateLoadoutPreset(id, patch = {}) {
+  const list = loadLoadoutPresets();
+  const idx = list.findIndex((p) => p.id === id);
+  if (idx < 0) return { ok: false, error: '找不到该配装预设', presets: list };
+  const cur = list[idx];
+  const updated = {
+    ...cur,
+    name: patch.name !== undefined ? normalizePresetName(patch.name, cur.name) : cur.name,
+    loadout: patch.loadout !== undefined ? normalizeLoadout(patch.loadout) : cur.loadout,
+  };
+  list[idx] = updated;
+  const next = saveLoadoutPresets(list);
+  return { ok: true, preset: updated, presets: next };
+}
+
+export function deleteLoadoutPreset(id) {
+  const list = loadLoadoutPresets();
+  const next = saveLoadoutPresets(list.filter((p) => p.id !== id));
+  return { ok: true, presets: next };
+}
+
 export function exportRecoveryCode() {
   const st = loadPlayerState();
   let keybinds = null;
@@ -158,12 +278,13 @@ export function exportRecoveryCode() {
     keybinds = JSON.parse(localStorage.getItem('hexarena_keybinds_v1') || 'null');
   } catch (_) {}
   const payload = {
-    v: 1,
+    v: 2,
     token: st.token,
     name: st.name,
     charId: st.charId,
     mountedBots: st.mountedBots,
     keybinds,
+    loadoutPresets: loadLoadoutPresets(),
   };
   return btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
 }
@@ -182,6 +303,9 @@ export function importRecoveryCode(code) {
     try {
       localStorage.setItem('hexarena_keybinds_v1', JSON.stringify(payload.keybinds));
     } catch (_) {}
+  }
+  if (Array.isArray(payload.loadoutPresets)) {
+    saveLoadoutPresets(payload.loadoutPresets);
   }
   return loadPlayerState();
 }

@@ -78,8 +78,21 @@ export class EngineProc {
   }
 }
 
+export function buildNextSeriesHistory(prevResult, roundIdx, sidesChanged = true) {
+  if (!prevResult || !Array.isArray(prevResult.finalLoadouts) || prevResult.finalLoadouts.length < 6) {
+    return { roundIdx, hasPrev: false, sidesChanged: false, prevScore: [-1, -1], prevLoadouts: [] };
+  }
+  return {
+    roundIdx,
+    hasPrev: true,
+    sidesChanged: Boolean(sidesChanged),
+    prevScore: [prevResult.scoreA ?? 0, prevResult.scoreB ?? 0],
+    prevLoadouts: prevResult.finalLoadouts.slice(0, 6),
+  };
+}
+
 /**
- * 全速无头运行一场 3v3 Bot 对战（用于冒烟测试、定级赛与低负载校准）。
+ * 全速无头运行一场 3v3 Bot 对战（完整 BP 协议 + 可选系列赛历史，用于冒烟测试、定级赛、校准与加赛）。
  */
 export async function runHeadlessBotMatch({
   engineBin,
@@ -89,6 +102,7 @@ export async function runHeadlessBotMatch({
   botBName = 'BotB',
   seed = 1,
   steps = 3000,
+  seriesHistory = null,
   shouldAbort = null,
 }) {
   const engine = new EngineProc(engineBin);
@@ -96,7 +110,9 @@ export async function runHeadlessBotMatch({
 
   try {
     const names = [botAName, botAName, botAName, botBName, botBName, botBName];
-    await engine.request({ cmd: 'create', seed: String(seed), steps, humanMask: 0, names });
+    const createCmd = { cmd: 'create', seed: String(seed), steps, humanMask: 0, names };
+    if (seriesHistory) createCmd.seriesHistory = seriesHistory;
+    await engine.request(createCmd);
 
     for (let s = 0; s < 6; s++) {
       bots[s] = new SandboxBot(s < 3 ? botAPath : botBPath, { nice: 15, maxTimeouts: 40 });
@@ -128,7 +144,7 @@ export async function runHeadlessBotMatch({
       if (ln) await engine.request({ cmd: 'set_req_loadout', slot: s, line: ln });
     }));
 
-    await engine.request({ cmd: 'finalize_draft' });
+    const draftRes = await engine.request({ cmd: 'finalize_draft' });
     for (let s = 0; s < 6; s++) {
       const fl = await engine.request({ cmd: 'final_loadouts', slot: s });
       bots[s].pushInput(fl.text);
@@ -159,6 +175,7 @@ export async function runHeadlessBotMatch({
       scoreA: lastScoreA,
       scoreB: lastScoreB,
       winner,
+      finalLoadouts: Array.isArray(draftRes?.finalLoadouts) ? draftRes.finalLoadouts : null,
       timeouts: bots.reduce((acc, b) => acc + (b?.timeouts || 0), 0),
     };
   } finally {

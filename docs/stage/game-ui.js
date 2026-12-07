@@ -1,14 +1,20 @@
 // game-ui.js —— HexArena 3v3 游玩优先 UI 控制器（屏幕状态机 / 技能栏 / 在线大厅 / BP / 排行榜 / 本地评测）
 
 import {
+  MAX_LOADOUT_PRESETS,
+  addLoadoutPreset,
+  deleteLoadoutPreset,
   deriveServerUrls,
   exportRecoveryCode,
   importRecoveryCode,
+  loadLoadoutPresets,
   loadPlayerState,
   loadSiteConfig,
+  normalizeLoadout,
   saveLocalBotJs,
   savePlayerState,
-} from './player-store.js?v=20261207.5';
+  updateLoadoutPreset,
+} from './player-store.js?v=20261207.7';
 import { BUILTIN_CHARACTER_MAP } from './voxel-characters.js';
 
 const $ = (id) => document.getElementById(id);
@@ -622,6 +628,7 @@ export function openBpSwap(msg, { mySlot = -1, onSwap = null } = {}) {
     $('bpMove').value = String(lo.move ?? 0);
     $('bpDef').value = String(lo.def ?? 0);
     $('bpUlt').value = String(lo.ult ?? 0);
+    refreshAllPresetBars();
   } else {
     $('bpTitle').textContent = '🛠 开局 BP · 第2阶段：等待选中玩家换装';
     $('bpVoteView').style.display = 'none';
@@ -631,8 +638,11 @@ export function openBpSwap(msg, { mySlot = -1, onSwap = null } = {}) {
 }
 
 // ------------------------------------------------------------ 通用服务器地址与认证助手
-async function getResolvedUrls() {
-  const cfg = await loadSiteConfig();
+async function getResolvedUrls({ forceConfig = false } = {}) {
+  let cfg = await loadSiteConfig({ force: forceConfig });
+  if (!forceConfig && cfg?._fallback) {
+    cfg = await loadSiteConfig({ force: true });
+  }
   const st = loadPlayerState();
   return deriveServerUrls(cfg, st.customServerUrl || '');
 }
@@ -640,17 +650,25 @@ async function getResolvedUrls() {
 async function apiRequest(apiUrl, route, opts = {}) {
   const st = loadPlayerState();
   const headers = { ...(opts.headers || {}) };
-  if (st.token) headers['Authorization'] = `Bearer ${st.token}`;
+  if (st.token && opts.withAuth !== false) headers['Authorization'] = `Bearer ${st.token}`;
   if (opts.json !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  const resp = await fetch(`${apiUrl}${route}`, {
-    method: opts.method || 'GET',
-    headers,
-    body: opts.json !== undefined ? JSON.stringify(opts.json) : opts.body,
-    credentials: 'include',
-  });
-  return { resp, data: await resp.json().catch(() => ({})) };
+  const timeoutMs = opts.timeoutMs ?? 8000;
+  const ctrl = typeof AbortController !== 'undefined' && timeoutMs > 0 ? new AbortController() : null;
+  const tm = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    const resp = await fetch(`${apiUrl}${route}`, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.json !== undefined ? JSON.stringify(opts.json) : opts.body,
+      credentials: opts.credentials ?? 'include',
+      signal: ctrl?.signal,
+    });
+    return { resp, data: await resp.json().catch(() => ({})) };
+  } finally {
+    if (tm) clearTimeout(tm);
+  }
 }
 
 async function ensureServerSession(apiUrl) {
@@ -664,6 +682,237 @@ async function ensureServerSession(apiUrl) {
     syncPlayerBadge();
   }
   return loadPlayerState();
+}
+
+// ------------------------------------------------------------ 个人配装预设（最多 4 套：设置管理 + 房间/BP/离线快捷栏）
+const LOADOUT_OPTION_META = [
+  { key: 'body', label: '体型', options: ['重装', '均衡', '轻盈'] },
+  { key: 'main', label: '主武器', options: ['能量弹', '狙击枪', '刀', '法杖'] },
+  { key: 'sub', label: '副武器', options: ['能量弹', '狙击枪', '刀', '法杖'] },
+  { key: 'move', label: '位移', options: ['冲刺', '隐匿', '疾行'] },
+  { key: 'def', label: '防御', options: ['偏转力场', '应急护盾', '野蛮生长'] },
+  { key: 'ult', label: '大招', options: ['致命激光', '死亡宣告', '鬼魅一击', '神秘祝福'] },
+];
+
+const presetBarRefreshes = [];
+function refreshAllPresetBars() {
+  for (const fn of presetBarRefreshes) {
+    try { fn(); } catch (_) {}
+  }
+}
+
+function sameLoadout(a, b) {
+  const na = normalizeLoadout(a);
+  const nb = normalizeLoadout(b);
+  return na.body === nb.body && na.main === nb.main && na.sub === nb.sub
+    && na.move === nb.move && na.def === nb.def && na.ult === nb.ult;
+}
+
+function readLoadoutFromSelects(selectIds) {
+  return normalizeLoadout({
+    body: $(selectIds.body)?.value,
+    main: $(selectIds.main)?.value,
+    sub: $(selectIds.sub)?.value,
+    move: $(selectIds.move)?.value,
+    def: $(selectIds.def)?.value,
+    ult: $(selectIds.ult)?.value,
+  });
+}
+
+function applyLoadoutToSelects(selectIds, loadout) {
+  const lo = normalizeLoadout(loadout);
+  for (const key of ['body', 'main', 'sub', 'move', 'def', 'ult']) {
+    const el = $(selectIds[key]);
+    if (el) el.value = String(lo[key]);
+  }
+}
+
+function buildLoadoutSelectGrid(initialLoadout) {
+  const lo = normalizeLoadout(initialLoadout);
+  const grid = document.createElement('div');
+  grid.className = 'cgrid3';
+  const selects = {};
+  for (const meta of LOADOUT_OPTION_META) {
+    const lbl = document.createElement('label');
+    lbl.className = 'cfield';
+    lbl.textContent = meta.label;
+    const sel = document.createElement('select');
+    meta.options.forEach((optTxt, idx) => {
+      const opt = document.createElement('option');
+      opt.value = String(idx);
+      opt.textContent = optTxt;
+      if (lo[meta.key] === idx) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    lbl.appendChild(sel);
+    grid.appendChild(lbl);
+    selects[meta.key] = sel;
+  }
+  const read = () => normalizeLoadout({
+    body: selects.body.value,
+    main: selects.main.value,
+    sub: selects.sub.value,
+    move: selects.move.value,
+    def: selects.def.value,
+    ult: selects.ult.value,
+  });
+  return { grid, read };
+}
+
+function mountPresetBar({ containerId, selectIds, onApplied = null }) {
+  const host = $(containerId);
+  if (!host) return () => {};
+  let saveOpen = false;
+  let flashMsg = '';
+  let flashErr = false;
+  let flashTimer = null;
+
+  const setFlash = (text, isErr = false) => {
+    flashMsg = text;
+    flashErr = isErr;
+    if (flashTimer) clearTimeout(flashTimer);
+    if (text) {
+      flashTimer = setTimeout(() => {
+        flashMsg = '';
+        render();
+      }, 2400);
+    }
+    render();
+  };
+
+  const render = () => {
+    const presets = loadLoadoutPresets();
+    const curLo = readLoadoutFromSelects(selectIds);
+    host.innerHTML = '';
+
+    const top = document.createElement('div');
+    top.className = 'preset-bar-top';
+
+    const pills = document.createElement('div');
+    pills.className = 'preset-pills';
+    const lbl = document.createElement('span');
+    lbl.className = 'preset-bar-lbl';
+    lbl.textContent = '配装预设：';
+    pills.appendChild(lbl);
+
+    if (!presets.length) {
+      const empty = document.createElement('span');
+      empty.style.fontSize = '11px';
+      empty.style.color = '#64748b';
+      empty.textContent = '暂无（可点右侧保存，或在设置中管理）';
+      pills.appendChild(empty);
+    } else {
+      for (const p of presets) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `preset-pill${sameLoadout(curLo, p.loadout) ? ' active' : ''}`;
+        btn.textContent = p.name;
+        btn.title = `点击应用：${formatLoadoutShort(p.loadout)}`;
+        btn.addEventListener('click', () => {
+          applyLoadoutToSelects(selectIds, p.loadout);
+          onApplied?.(p.loadout, p);
+          setFlash(`已应用预设「${p.name}」`);
+        });
+        pills.appendChild(btn);
+      }
+    }
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn';
+    saveBtn.style.padding = '3px 9px';
+    saveBtn.style.fontSize = '11.5px';
+    saveBtn.textContent = saveOpen ? '收起' : '💾 存为预设';
+    saveBtn.addEventListener('click', () => {
+      saveOpen = !saveOpen;
+      render();
+    });
+
+    top.append(pills, saveBtn);
+    host.appendChild(top);
+
+    if (saveOpen) {
+      const pop = document.createElement('div');
+      pop.className = 'preset-save-pop';
+      const atMax = presets.length >= MAX_LOADOUT_PRESETS;
+
+      const modeSel = document.createElement('select');
+      if (!atMax) {
+        const optNew = document.createElement('option');
+        optNew.value = '__new__';
+        optNew.textContent = `新建预设 (${presets.length}/${MAX_LOADOUT_PRESETS})`;
+        modeSel.appendChild(optNew);
+      }
+      for (const p of presets) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = `覆盖「${p.name}」`;
+        modeSel.appendChild(opt);
+      }
+
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.maxLength = 16;
+      nameInput.style.flex = '1';
+      nameInput.style.minWidth = '120px';
+      const syncNamePlaceholder = () => {
+        if (modeSel.value === '__new__') {
+          nameInput.placeholder = `预设名称（如：预设 ${presets.length + 1}）`;
+          if (!nameInput.value.trim()) nameInput.value = `预设 ${presets.length + 1}`;
+        } else {
+          const target = presets.find((x) => x.id === modeSel.value);
+          nameInput.placeholder = '留空保留原名，或输入新名称';
+          nameInput.value = target ? target.name : '';
+        }
+      };
+      syncNamePlaceholder();
+      modeSel.addEventListener('change', syncNamePlaceholder);
+
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'btn primary';
+      confirmBtn.textContent = '确认保存';
+      const doSave = () => {
+        const lo = readLoadoutFromSelects(selectIds);
+        const nm = nameInput.value.trim();
+        let res;
+        if (modeSel.value === '__new__') {
+          res = addLoadoutPreset({ name: nm || `预设 ${presets.length + 1}`, loadout: lo });
+        } else {
+          res = updateLoadoutPreset(modeSel.value, { name: nm || undefined, loadout: lo });
+        }
+        if (!res.ok) {
+          setFlash(res.error || '保存失败', true);
+          return;
+        }
+        saveOpen = false;
+        refreshAllPresetBars();
+        setFlash(`✅ 已保存预设「${res.preset.name}」`);
+      };
+      confirmBtn.addEventListener('click', doSave);
+      nameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); doSave(); }
+        else if (e.key === 'Escape') { saveOpen = false; render(); }
+      });
+
+      pop.append(modeSel, nameInput, confirmBtn);
+      host.appendChild(pop);
+    }
+
+    if (flashMsg) {
+      const msg = document.createElement('div');
+      msg.className = `preset-msg${flashErr ? ' err' : ''}`;
+      msg.textContent = flashMsg;
+      host.appendChild(msg);
+    }
+  };
+
+  for (const key of ['body', 'main', 'sub', 'move', 'def', 'ult']) {
+    $(selectIds[key])?.addEventListener('change', render);
+  }
+  presetBarRefreshes.push(render);
+  render();
+  return render;
 }
 
 // ------------------------------------------------------------ 在线大厅、左右阵营房间与 BP UI
@@ -893,7 +1142,10 @@ function initOnlineLobbyUI(hooks) {
       if (r.seriesMode === 'bo3' && r.series) {
         const serBdg = document.createElement('span');
         serBdg.className = 'bdg bdg-mute';
-        serBdg.textContent = `第 ${(r.series.gameIndex || 0) + 1}/3 局 · ${r.series.winsA || 0}:${r.series.winsB || 0}`;
+        const gIdx = Math.max(1, r.series.gameIndex || 1);
+        const w1 = r.series.winsX ?? r.series.winsA ?? 0;
+        const w2 = r.series.winsY ?? r.series.winsB ?? 0;
+        serBdg.textContent = `第 ${gIdx}/3 局 · ${w1}:${w2}`;
         titleRow.append(serBdg);
       }
 
@@ -1376,6 +1628,13 @@ function initOnlineLobbyUI(hooks) {
       if (currentRoom) client?.updateProfile(getMyOnlineProfile());
     });
   }
+  mountPresetBar({
+    containerId: 'olPresetBar',
+    selectIds: { body: 'olBody', main: 'olMain', sub: 'olSub', move: 'olMove', def: 'olDef', ult: 'olUlt' },
+    onApplied: () => {
+      if (currentRoom) client?.updateProfile(getMyOnlineProfile());
+    },
+  });
   return (name) => client?.updateProfile({ name });
 }
 
@@ -1501,121 +1760,166 @@ function initLeaderboardUI(hooks) {
     }
   }
 
-  async function refreshLeaderboard() {
-    const { apiUrl } = await getResolvedUrls();
+  let lbReqSeq = 0;
+  async function refreshLeaderboard({ silent = false } = {}) {
+    const seq = ++lbReqSeq;
     const msgEl = $('lbGlobalMsg');
-    try {
-      await ensureServerSession(apiUrl);
-      const [{ data: bData }, { data: pData }] = await Promise.all([
-        apiRequest(apiUrl, '/api/leaderboard'),
-        apiRequest(apiUrl, '/api/player-leaderboard'),
-      ]);
-      const st = loadPlayerState();
-      const mountedSet = new Set((st.mountedBots || []).map((x) => x.id));
-      msgEl.textContent = `共 ${bData.bots?.length || 0} 个上榜程序 · 当前评测队列：${bData.queueDepth || 0}`;
-      const myBots = bData.myBots ?? [...(bData.bots || []).filter((b) => b.ownerId === st.playerId), ...(bData.myPending || [])];
-      renderOwnedBots(apiUrl, myBots, bData.botLimit ?? 2);
+    if (!silent && msgEl) msgEl.textContent = '正在加载排行榜...';
 
-      const bBody = $('lbBotTableBody');
-      bBody.innerHTML = '';
-      for (const b of bData.bots || []) {
-        const tr = document.createElement('tr');
-        const tdRank = document.createElement('td');
-        tdRank.textContent = String(b.rank);
-        const tdName = document.createElement('td');
-        tdName.textContent = b.name + (b.isProvisional ? ' [定级中]' : '');
-        const tdAuth = document.createElement('td');
-        tdAuth.textContent = b.authorName || '—';
-        const tdElo = document.createElement('td');
-        tdElo.className = 'num';
-        tdElo.textContent = `${b.elo} (±${b.rd})`;
-        const tdRec = document.createElement('td');
-        tdRec.className = 'num';
-        tdRec.textContent = `${b.wins}/${b.losses}/${b.draws}`;
-        const tdAct = document.createElement('td');
-        tdAct.style.display = 'flex';
-        tdAct.style.gap = '6px';
+    const maxAttempts = 3;
+    let lastErr = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (seq !== lbReqSeq) return;
+      try {
+        const { apiUrl } = await getResolvedUrls({ forceConfig: attempt > 0 });
+        if (attempt > 0 && msgEl) {
+          msgEl.textContent = `正在重连排行榜 (${attempt}/${maxAttempts - 1})...`;
+        }
+        // 不再阻塞等待 POST /api/auth/session（避免冷连接多轮 CORS 预检卡顿或失败拖垮榜单），
+        // 直接并行拉取公开榜单，再后台异步补齐玩家会话。
+        const [bRes, pRes] = await Promise.all([
+          apiRequest(apiUrl, '/api/leaderboard', { timeoutMs: 7000 }),
+          apiRequest(apiUrl, '/api/player-leaderboard', { timeoutMs: 7000 }),
+        ]);
+        if (seq !== lbReqSeq) return;
+        if (!bRes.resp.ok || !bRes.data?.ok) {
+          throw new Error(bRes.data?.error || `HTTP ${bRes.resp.status}`);
+        }
+        if (!pRes.resp.ok || !pRes.data?.ok) {
+          throw new Error(pRes.data?.error || `HTTP ${pRes.resp.status}`);
+        }
 
-        // 默认内置 Bot 已直接全部搭载，隐藏排行榜上的搭载/载入按钮；仅对玩家上传程序显示
-        const isBuiltin = b.tier !== 'user' || b.ownerId === 'system';
-        if (isBuiltin) {
-          const bdg = document.createElement('span');
-          bdg.className = 'bdg bdg-mute';
-          bdg.textContent = '默认内置';
-          tdAct.appendChild(bdg);
-        } else {
-          // 搭载到联机
-          const mountBtn = document.createElement('button');
-          mountBtn.type = 'button';
-          mountBtn.className = `btn ${mountedSet.has(b.id) ? 'gold' : ''}`;
-          mountBtn.style.padding = '3px 8px';
-          mountBtn.style.fontSize = '11.5px';
-          mountBtn.textContent = mountedSet.has(b.id) ? '★ 已搭载' : '☆ 搭载联机';
-          mountBtn.addEventListener('click', async () => {
-            const cur = loadPlayerState().mountedBots || [];
-            const exists = cur.some((x) => x.id === b.id);
-            const next = exists
-              ? cur.filter((x) => x.id !== b.id)
-              : [...cur.slice(0, 7), { id: b.id, name: b.name, elo: b.elo }];
-            savePlayerState({ mountedBots: next });
-            await apiRequest(apiUrl, '/api/auth/mounted-bots', {
-              method: 'PUT',
-              json: { mountedBots: next.map((x) => x.id) },
-            }).catch(() => {});
-            refreshLeaderboard();
-          });
-          tdAct.appendChild(mountBtn);
+        const bData = bRes.data;
+        const pData = pRes.data;
+        const st = loadPlayerState();
+        const mountedSet = new Set((st.mountedBots || []).map((x) => x.id));
+        if (msgEl) {
+          msgEl.textContent = `共 ${bData.bots?.length || 0} 个上榜程序 · 当前评测队列：${bData.queueDepth || 0}`;
+        }
+        const myBots = bData.myBots ?? [...(bData.bots || []).filter((b) => b.ownerId === st.playerId), ...(bData.myPending || [])];
+        renderOwnedBots(apiUrl, myBots, bData.botLimit ?? 2);
 
-          if (b.hasWasm) {
-            const dlBtn = document.createElement('button');
-            dlBtn.type = 'button';
-            dlBtn.className = 'btn';
-            dlBtn.style.padding = '3px 8px';
-            dlBtn.style.fontSize = '11.5px';
-            dlBtn.textContent = '📥 载入本地';
-            dlBtn.addEventListener('click', async () => {
-              try {
-                const resp = await fetch(`${apiUrl}/api/bots/${b.id}/wasm`);
-                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                const codeText = await resp.text();
-                const customId = `lb:${b.id}`;
-                await saveLocalBotJs(customId, b.name, codeText);
-                hooks.onRegisterLocalBot?.({ id: customId, name: b.name, customCode: codeText });
-                msgEl.textContent = `已将「${b.name}」缓存到本地离线游玩列表！`;
-              } catch (err) {
-                msgEl.textContent = `载入失败：${err?.message || err}`;
-              }
+        const bBody = $('lbBotTableBody');
+        bBody.innerHTML = '';
+        for (const b of bData.bots || []) {
+          const tr = document.createElement('tr');
+          const tdRank = document.createElement('td');
+          tdRank.textContent = String(b.rank);
+          const tdName = document.createElement('td');
+          tdName.textContent = b.name + (b.isProvisional ? ' [定级中]' : '');
+          const tdAuth = document.createElement('td');
+          tdAuth.textContent = b.authorName || '—';
+          const tdElo = document.createElement('td');
+          tdElo.className = 'num';
+          tdElo.textContent = `${b.elo} (±${b.rd})`;
+          const tdRec = document.createElement('td');
+          tdRec.className = 'num';
+          tdRec.textContent = `${b.wins}/${b.losses}/${b.draws}`;
+          const tdAct = document.createElement('td');
+          tdAct.style.display = 'flex';
+          tdAct.style.gap = '6px';
+
+          // 默认内置 Bot 已直接全部搭载，隐藏排行榜上的搭载/载入按钮；仅对玩家上传程序显示
+          const isBuiltin = b.tier !== 'user' || b.ownerId === 'system';
+          if (isBuiltin) {
+            const bdg = document.createElement('span');
+            bdg.className = 'bdg bdg-mute';
+            bdg.textContent = '默认内置';
+            tdAct.appendChild(bdg);
+          } else {
+            // 搭载到联机
+            const mountBtn = document.createElement('button');
+            mountBtn.type = 'button';
+            mountBtn.className = `btn ${mountedSet.has(b.id) ? 'gold' : ''}`;
+            mountBtn.style.padding = '3px 8px';
+            mountBtn.style.fontSize = '11.5px';
+            mountBtn.textContent = mountedSet.has(b.id) ? '★ 已搭载' : '☆ 搭载联机';
+            mountBtn.addEventListener('click', async () => {
+              const cur = loadPlayerState().mountedBots || [];
+              const exists = cur.some((x) => x.id === b.id);
+              const next = exists
+                ? cur.filter((x) => x.id !== b.id)
+                : [...cur.slice(0, 7), { id: b.id, name: b.name, elo: b.elo }];
+              savePlayerState({ mountedBots: next });
+              await ensureServerSession(apiUrl).catch(() => {});
+              await apiRequest(apiUrl, '/api/auth/mounted-bots', {
+                method: 'PUT',
+                json: { mountedBots: next.map((x) => x.id) },
+              }).catch(() => {});
+              refreshLeaderboard({ silent: true });
             });
-            tdAct.appendChild(dlBtn);
+            tdAct.appendChild(mountBtn);
+
+            if (b.hasWasm) {
+              const dlBtn = document.createElement('button');
+              dlBtn.type = 'button';
+              dlBtn.className = 'btn';
+              dlBtn.style.padding = '3px 8px';
+              dlBtn.style.fontSize = '11.5px';
+              dlBtn.textContent = '📥 载入本地';
+              dlBtn.addEventListener('click', async () => {
+                try {
+                  const resp = await fetch(`${apiUrl}/api/bots/${b.id}/wasm`);
+                  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                  const codeText = await resp.text();
+                  const customId = `lb:${b.id}`;
+                  await saveLocalBotJs(customId, b.name, codeText);
+                  hooks.onRegisterLocalBot?.({ id: customId, name: b.name, customCode: codeText });
+                  msgEl.textContent = `已将「${b.name}」缓存到本地离线游玩列表！`;
+                } catch (err) {
+                  msgEl.textContent = `载入失败：${err?.message || err}`;
+                }
+              });
+              tdAct.appendChild(dlBtn);
+            }
           }
+
+          if (b.ownerId && b.ownerId === st.playerId) {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn danger';
+            delBtn.style.padding = '3px 8px';
+            delBtn.style.fontSize = '11.5px';
+            delBtn.textContent = '删除';
+            delBtn.addEventListener('click', async () => {
+              delBtn.disabled = true;
+              await deleteRankedBot(apiUrl, b.id);
+              delBtn.disabled = false;
+            });
+            tdAct.appendChild(delBtn);
+          }
+
+          tr.append(tdRank, tdName, tdAuth, tdElo, tdRec, tdAct);
+          bBody.appendChild(tr);
         }
 
-        if (b.ownerId && b.ownerId === st.playerId) {
-          const delBtn = document.createElement('button');
-          delBtn.type = 'button';
-          delBtn.className = 'btn danger';
-          delBtn.style.padding = '3px 8px';
-          delBtn.style.fontSize = '11.5px';
-          delBtn.textContent = '删除';
-          delBtn.addEventListener('click', async () => {
-            delBtn.disabled = true;
-            await deleteRankedBot(apiUrl, b.id);
-            delBtn.disabled = false;
-          });
-          tdAct.appendChild(delBtn);
-        }
+        cachedPlayerLb = {
+          pvpPlayers: pData.pvpPlayers || pData.players || [],
+          pvePlayers: pData.pvePlayers || [],
+        };
+        renderPlayerLbTable();
 
-        tr.append(tdRank, tdName, tdAuth, tdElo, tdRec, tdAct);
-        bBody.appendChild(tr);
+        // 后台异步补齐玩家会话，不阻塞首屏排行榜显示
+        if (!st.token || !st.playerId) {
+          ensureServerSession(apiUrl)
+            .then((stAfter) => {
+              if (seq === lbReqSeq && stAfter.playerId && stAfter.playerId !== st.playerId) {
+                refreshLeaderboard({ silent: true });
+              }
+            })
+            .catch(() => {});
+        }
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 450 : 1100));
+        }
       }
-
-      cachedPlayerLb = {
-        pvpPlayers: pData.pvpPlayers || pData.players || [],
-        pvePlayers: pData.pvePlayers || [],
-      };
-      renderPlayerLbTable();
-    } catch (err) {
-      msgEl.textContent = `无法获取排行榜：${err?.message || err}`;
+    }
+    if (seq === lbReqSeq && msgEl) {
+      const errTxt = lastErr?.name === 'AbortError' ? '请求超时，请稍后重试' : (lastErr?.message || lastErr);
+      msgEl.textContent = `无法获取排行榜：${errTxt}`;
     }
   }
 
@@ -1763,12 +2067,232 @@ function initLocalBenchUI() {
   });
 }
 
+// ------------------------------------------------------------ 设置内配装预设管理（增 / 删 / 改 / 重命名，最多 4 套）
+function initSettingsPresetsUI() {
+  const listEl = $('setPresetList');
+  const creatorEl = $('setPresetCreator');
+  const countEl = $('setPresetCount');
+  const addBtn = $('btnAddPreset');
+  const msgEl = $('setPresetMsg');
+  if (!listEl || !creatorEl || !addBtn) return () => {};
+
+  let editingId = null;
+  let renamingId = null;
+  let creatorOpen = false;
+
+  const setMsg = (txt, isErr = false) => {
+    if (!msgEl) return;
+    msgEl.className = `preset-msg${isErr ? ' err' : ''}`;
+    msgEl.textContent = txt || '';
+  };
+
+  const renderCreator = (presets) => {
+    if (!creatorOpen) {
+      creatorEl.style.display = 'none';
+      creatorEl.innerHTML = '';
+      return;
+    }
+    creatorEl.style.display = '';
+    creatorEl.innerHTML = '';
+    const titleRow = document.createElement('div');
+    titleRow.className = 'preset-inline-row';
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.maxLength = 16;
+    nameInput.placeholder = `预设名称（如：预设 ${presets.length + 1}）`;
+    nameInput.value = `预设 ${presets.length + 1}`;
+    titleRow.appendChild(nameInput);
+
+    const { grid, read } = buildLoadoutSelectGrid();
+    const foot = document.createElement('div');
+    foot.className = 'preset-actions';
+    foot.style.justifyContent = 'flex-end';
+    foot.style.marginTop = '8px';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn';
+    cancelBtn.textContent = '取消';
+    cancelBtn.addEventListener('click', () => { creatorOpen = false; render(); });
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn primary';
+    saveBtn.textContent = '保存预设';
+    saveBtn.addEventListener('click', () => {
+      const res = addLoadoutPreset({ name: nameInput.value, loadout: read() });
+      if (!res.ok) { setMsg(res.error || '添加失败', true); return; }
+      creatorOpen = false;
+      setMsg(`✅ 已新增预设「${res.preset.name}」`);
+      refreshAllPresetBars();
+    });
+    foot.append(cancelBtn, saveBtn);
+    const wrap = document.createElement('div');
+    wrap.style.display = 'flex';
+    wrap.style.flexDirection = 'column';
+    wrap.style.gap = '8px';
+    wrap.append(titleRow, grid, foot);
+    creatorEl.appendChild(wrap);
+  };
+
+  const render = () => {
+    const presets = loadLoadoutPresets();
+    if (countEl) countEl.textContent = `${presets.length} / ${MAX_LOADOUT_PRESETS}`;
+    addBtn.disabled = presets.length >= MAX_LOADOUT_PRESETS;
+    if (presets.length >= MAX_LOADOUT_PRESETS) creatorOpen = false;
+    renderCreator(presets);
+
+    listEl.innerHTML = '';
+    if (!presets.length) {
+      listEl.innerHTML = '<div class="room-empty">还没有配装预设，点右上角「+ 新增预设」，或在房间准备 / BP 换装中保存当前配装。</div>';
+      return;
+    }
+
+    for (const p of presets) {
+      const card = document.createElement('div');
+      card.className = 'preset-card';
+
+      const head = document.createElement('div');
+      head.className = 'preset-head';
+
+      if (renamingId === p.id) {
+        const row = document.createElement('div');
+        row.className = 'preset-inline-row';
+        row.style.flex = '1';
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.maxLength = 16;
+        inp.value = p.name;
+        const okBtn = document.createElement('button');
+        okBtn.type = 'button';
+        okBtn.className = 'btn primary';
+        okBtn.style.padding = '3px 9px';
+        okBtn.style.fontSize = '11.5px';
+        okBtn.textContent = '保存';
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn';
+        cancelBtn.style.padding = '3px 9px';
+        cancelBtn.style.fontSize = '11.5px';
+        cancelBtn.textContent = '取消';
+        const commitRename = () => {
+          const res = updateLoadoutPreset(p.id, { name: inp.value });
+          renamingId = null;
+          if (res.ok) setMsg(`✅ 已重命名为「${res.preset.name}」`);
+          refreshAllPresetBars();
+        };
+        okBtn.addEventListener('click', commitRename);
+        cancelBtn.addEventListener('click', () => { renamingId = null; render(); });
+        inp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); commitRename(); }
+          else if (e.key === 'Escape') { renamingId = null; render(); }
+        });
+        row.append(inp, okBtn, cancelBtn);
+        head.appendChild(row);
+        setTimeout(() => inp.focus(), 0);
+      } else {
+        const nm = document.createElement('span');
+        nm.className = 'preset-name';
+        nm.textContent = p.name;
+
+        const acts = document.createElement('div');
+        acts.className = 'preset-actions';
+
+        const renBtn = document.createElement('button');
+        renBtn.type = 'button';
+        renBtn.className = 'btn';
+        renBtn.textContent = '重命名';
+        renBtn.addEventListener('click', () => {
+          renamingId = p.id;
+          editingId = null;
+          render();
+        });
+
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'btn';
+        editBtn.textContent = editingId === p.id ? '收起' : '修改配装';
+        editBtn.addEventListener('click', () => {
+          editingId = editingId === p.id ? null : p.id;
+          renamingId = null;
+          render();
+        });
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn danger';
+        delBtn.textContent = '删除';
+        delBtn.addEventListener('click', () => {
+          if (editingId === p.id) editingId = null;
+          if (renamingId === p.id) renamingId = null;
+          deleteLoadoutPreset(p.id);
+          setMsg(`已删除预设「${p.name}」`);
+          refreshAllPresetBars();
+        });
+
+        acts.append(renBtn, editBtn, delBtn);
+        head.append(nm, acts);
+      }
+
+      const sum = document.createElement('div');
+      sum.className = 'preset-summary';
+      sum.textContent = formatLoadoutShort(p.loadout);
+      card.append(head, sum);
+
+      if (editingId === p.id) {
+        const editor = document.createElement('div');
+        editor.className = 'preset-editor';
+        const { grid, read } = buildLoadoutSelectGrid(p.loadout);
+        const foot = document.createElement('div');
+        foot.className = 'preset-actions';
+        foot.style.justifyContent = 'flex-end';
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn';
+        cancelBtn.textContent = '取消';
+        cancelBtn.addEventListener('click', () => { editingId = null; render(); });
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'btn primary';
+        saveBtn.textContent = '保存修改';
+        saveBtn.addEventListener('click', () => {
+          const res = updateLoadoutPreset(p.id, { loadout: read() });
+          editingId = null;
+          if (res.ok) setMsg(`✅ 已更新预设「${res.preset.name}」的配装`);
+          refreshAllPresetBars();
+        });
+        foot.append(cancelBtn, saveBtn);
+        editor.append(grid, foot);
+        card.appendChild(editor);
+      }
+
+      listEl.appendChild(card);
+    }
+  };
+
+  addBtn.addEventListener('click', () => {
+    if (loadLoadoutPresets().length >= MAX_LOADOUT_PRESETS) {
+      setMsg(`最多保存 ${MAX_LOADOUT_PRESETS} 套配装预设`, true);
+      return;
+    }
+    creatorOpen = !creatorOpen;
+    editingId = null;
+    renamingId = null;
+    setMsg('');
+    render();
+  });
+
+  presetBarRefreshes.push(render);
+  render();
+  return render;
+}
+
 // ------------------------------------------------------------ 总初始化入口
 export function initGameUI(hooks) {
   loadKeybinds();
   populateCharSelects();
   renderKeybindList();
   syncPlayerBadge();
+  // 预热 config.json，避免首次点击排行榜/联机大厅时才拉配置
+  loadSiteConfig().catch(() => {});
 
   window.addEventListener('keydown', (e) => {
     if (!listeningAction) return;
@@ -1795,6 +2319,7 @@ export function initGameUI(hooks) {
     syncSettingsControls();
     $('setPlayerName').value = loadPlayerState().name;
     renderKeybindList();
+    refreshAllPresetBars();
     $('settingsModal')?.classList.add('on');
   }
   function closeSettings() {
@@ -1844,6 +2369,7 @@ export function initGameUI(hooks) {
       loadKeybinds();
       populateCharSelects();
       renderKeybindList();
+      refreshAllPresetBars();
       syncPlayerBadge();
       $('recoveryMsg').textContent = '✅ 账号口令已恢复！下次进入联机大厅或排行榜自动同步数据。';
     } catch (err) {
@@ -1917,6 +2443,16 @@ export function initGameUI(hooks) {
       ult: parseInt($('bpUlt').value, 10),
     });
     if ($('bpHintText')) $('bpHintText').textContent = '已提交换装配装，等待开战...';
+  });
+
+  initSettingsPresetsUI();
+  mountPresetBar({
+    containerId: 'bpPresetBar',
+    selectIds: { body: 'bpBody', main: 'bpMain', sub: 'bpSub', move: 'bpMove', def: 'bpDef', ult: 'bpUlt' },
+  });
+  mountPresetBar({
+    containerId: 'cmPresetBar',
+    selectIds: { body: 'cmBody', main: 'cmMain', sub: 'cmSub', move: 'cmMove', def: 'cmDef', ult: 'cmUlt' },
   });
 
   initLeaderboardUI(hooks);

@@ -19,7 +19,7 @@ import { WebSocketServer } from 'ws';
 
 import { CompilerQueue } from './server/compiler_queue.mjs';
 import { ArenaDB, isBotEvaluating } from './server/db.mjs';
-import { EngineProc } from './server/engine_proc.mjs';
+import { EngineProc, buildNextSeriesHistory } from './server/engine_proc.mjs';
 import { encodeBinaryFrame } from './server/protocol.mjs';
 import { DEFAULT_ELO, DEFAULT_RD, DEFAULT_VOL, updateGlicko2 } from './server/rating.mjs';
 import { SandboxBot } from './server/sandbox_bot.mjs';
@@ -165,9 +165,9 @@ function serializeRoomSummary(r) {
     teamA,
     teamB,
     series: r.series ? {
-      gameIndex: r.series.gameIndex || 0,
-      winsA: r.series.winsA || 0,
-      winsB: r.series.winsB || 0,
+      gameIndex: r.series.gameIndex || 1,
+      winsX: r.series.winsX || 0,
+      winsY: r.series.winsY || 0,
     } : null,
     startedAt: r.matchStartedAt || 0,
   };
@@ -702,6 +702,7 @@ async function runSingleMatch(room) {
   let matchCompletedNormally = false;
   let finalScoreA = 0;
   let finalScoreB = 0;
+  let finalLoadouts = null;
   let finalStatLines = [];
   let finalDigest = '';
 
@@ -716,7 +717,15 @@ async function runSingleMatch(room) {
 
     const seed = Math.floor(Math.random() * 1000000) + 1;
     const steps = room.steps || MATCH_STEPS;
-    await engine.request({ cmd: 'create', seed: String(seed), steps, humanMask, names });
+    const createCmd = { cmd: 'create', seed: String(seed), steps, humanMask, names };
+    if (room.series?.active && room.series.lastRoundResult) {
+      createCmd.seriesHistory = buildNextSeriesHistory(
+        room.series.lastRoundResult,
+        Math.max(1, (room.series.gameIndex || 1) - 1),
+        true,
+      );
+    }
+    await engine.request(createCmd);
 
     // 启动原生沙箱 Bot
     for (let s = 0; s < 6; s++) {
@@ -750,6 +759,7 @@ async function runSingleMatch(room) {
     const initLoResp = await engine.request({ cmd: 'get_init_loadouts' });
     const draftRes = await runBpPhase(room, engine, room.bots, initLoResp.loadouts);
     if (!draftRes || room.stopping) return;
+    if (Array.isArray(draftRes.finalLoadouts)) finalLoadouts = draftRes.finalLoadouts;
 
     for (let s = 0; s < 6; s++) {
       if (room.bots[s]) {
@@ -956,8 +966,13 @@ async function runSingleMatch(room) {
       });
       db.scheduleSave();
 
-      // 更新 BO3 系列赛胜场
+      // 更新 BO3 系列赛胜场与上局记录（供下一局换边传入 SeriesHistory）
       if (room.series?.active) {
+        room.series.lastRoundResult = {
+          scoreA: finalScoreA,
+          scoreB: finalScoreB,
+          finalLoadouts,
+        };
         const teamASideTag = room.seats[0]?.teamTag || 'X';
         if (winnerTeam === 'A') {
           if (teamASideTag === 'X') room.series.winsX++;
@@ -1161,14 +1176,22 @@ function isAdminAuthorized(req) {
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
 }
 
-function writeJson(req, res, status, obj, extraHeaders = {}) {
+function corsHeaders(req) {
   const origin = ALLOWED_ORIGIN === '*' ? (req.headers.origin || '*') : ALLOWED_ORIGIN;
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
+  return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Token',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Max-Age': '86400',
+    'Vary': 'Origin',
+  };
+}
+
+function writeJson(req, res, status, obj, extraHeaders = {}) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    ...corsHeaders(req),
     ...extraHeaders,
   });
   res.end(JSON.stringify(obj));
@@ -1176,7 +1199,8 @@ function writeJson(req, res, status, obj, extraHeaders = {}) {
 
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
-    writeJson(req, res, 204, {});
+    res.writeHead(204, corsHeaders(req));
+    res.end();
     return;
   }
 
