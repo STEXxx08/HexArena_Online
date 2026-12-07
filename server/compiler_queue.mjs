@@ -7,9 +7,12 @@ import path from 'node:path';
 import { isBotEvaluating } from './db.mjs';
 import { runHeadlessBotMatch } from './engine_proc.mjs';
 import {
+  CALIBRATION_MIN_GAMES,
+  CALIBRATION_TARGET_RD,
   DEFAULT_ELO,
   DEFAULT_RD,
   DEFAULT_VOL,
+  computeCalibrationPriority,
   globalBradleyTerryRefit,
   pickNextPlacementOpponent,
   updateGlicko2,
@@ -203,15 +206,18 @@ function recordBotResult(rating, opponent, score) {
 }
 
 export class CompilerQueue {
-  constructor({ db, devDir, engineBin, getActiveLoad, placementGames = 6, matchSteps = 3000 }) {
+  constructor({ db, devDir, engineBin, getActiveLoad, placementGames = 6, matchSteps = 3000, matchRunner = runHeadlessBotMatch }) {
     this.db = db;
     this.devDir = path.resolve(devDir);
     this.engineBin = path.resolve(engineBin);
     this.getActiveLoad = getActiveLoad;
     this.placementGames = placementGames;
     this.matchSteps = matchSteps;
+    this.matchRunner = matchRunner;
     this.queue = [];
     this.activeJob = null;
+    this.recentExtraMatches = [];
+    this._nextExtraSeq = 1;
     this.gxx = findExe([
       process.env.CXX || 'g++',
       'g++',
@@ -300,6 +306,96 @@ export class CompilerQueue {
     return { ok: true, bot: this.db.publicBot(bot) };
   }
 
+  enqueueExtraMatch({ botId, opponentId = '', games = 1, rated = true, steps = this.matchSteps } = {}) {
+    const cleanBotId = String(botId || '').trim();
+    const cleanOppId = String(opponentId || '').trim();
+    if (!cleanBotId) return { ok: false, error: '缺少选手 ID (botId)' };
+
+    const bot = this.db.bots.get(cleanBotId);
+    if (!bot || bot.status !== 'ready' || !this.db.resolveBotBinary(cleanBotId)) {
+      return { ok: false, error: `选手 ${cleanBotId} 不存在或未就绪（缺少可执行文件）` };
+    }
+
+    let fixedOpp = null;
+    if (cleanOppId) {
+      if (cleanOppId === cleanBotId) {
+        return { ok: false, error: '选手 ID 与对手 ID 不能相同' };
+      }
+      fixedOpp = this.db.bots.get(cleanOppId);
+      if (!fixedOpp || fixedOpp.status !== 'ready' || !this.db.resolveBotBinary(cleanOppId)) {
+        return { ok: false, error: `对手 ${cleanOppId} 不存在或未就绪（缺少可执行文件）` };
+      }
+    } else {
+      const others = this._placementCandidates().filter((b) => b.id !== cleanBotId);
+      if (others.length === 0) {
+        return { ok: false, error: '没有可用的就绪对手参与自动匹配' };
+      }
+    }
+
+    const totalGames = Math.max(1, Math.min(20, Math.floor(Number(games) || 1)));
+    const matchSteps = Math.max(200, Math.min(7200, Math.floor(Number(steps) || this.matchSteps)));
+    const isRated = rated !== false;
+    const now = Date.now();
+    const createdJobs = [];
+
+    for (let i = 0; i < totalGames; i++) {
+      const job = {
+        id: `ex_${now}_${this._nextExtraSeq++}`,
+        kind: 'extra',
+        botId: cleanBotId,
+        opponentId: fixedOpp ? fixedOpp.id : null,
+        rated: isRated,
+        steps: matchSteps,
+        gameIndex: i,
+        totalGames,
+        yields: 0,
+        createdAt: now,
+      };
+      this._insertExtraJob(job, false);
+      createdJobs.push(this._serializeJob(job));
+    }
+
+    const idleNow = this._isIdleForBackgroundMatch();
+    this._kick();
+    return {
+      ok: true,
+      jobs: createdJobs,
+      mode: fixedOpp ? 'fixed' : 'auto',
+      rated: isRated,
+      queueDepth: this.depth,
+      willWaitForIdle: !idleNow,
+    };
+  }
+
+  _insertExtraJob(job, front = false) {
+    // 排在玩家提交(submit)之后，但在自动空闲校准(calibrate)之前
+    let insertAt = this.queue.length;
+    if (front) {
+      const idx = this.queue.findIndex((j) => j.kind !== 'submit');
+      insertAt = idx === -1 ? this.queue.length : idx;
+    } else {
+      const idx = this.queue.findIndex((j) => j.kind === 'calibrate');
+      insertAt = idx === -1 ? this.queue.length : idx;
+    }
+    this.queue.splice(insertAt, 0, job);
+  }
+
+  _serializeJob(job) {
+    if (!job) return null;
+    return {
+      id: job.id || null,
+      kind: job.kind,
+      botId: job.botId,
+      opponentId: job.opponentId || null,
+      rated: job.kind === 'extra' ? job.rated !== false : true,
+      steps: job.steps || this.matchSteps,
+      gameIndex: job.gameIndex ?? 0,
+      totalGames: job.totalGames ?? 1,
+      yields: job.yields || 0,
+      createdAt: job.createdAt || null,
+    };
+  }
+
   deleteBot(botId) {
     const bot = this.db.bots.get(botId);
     this.db.bots.delete(botId);
@@ -307,7 +403,7 @@ export class CompilerQueue {
       this.db.bots.set(botId, bot);
       throw new Error('无法保存删除操作，请稍后重试。');
     }
-    this.queue = this.queue.filter((job) => job.botId !== botId);
+    this.queue = this.queue.filter((job) => job.botId !== botId && job.opponentId !== botId);
     if (this.activeJob?.botId !== botId) this._removeBotFiles(botId);
   }
 
@@ -315,9 +411,33 @@ export class CompilerQueue {
     try { fs.rmSync(path.join(this.db.dataDir, 'bots', botId), { recursive: true, force: true }); } catch (_) {}
   }
 
+  _isIdleForBackgroundMatch() {
+    const load = this.getActiveLoad();
+    if (load.activePlayers > 0 || load.activeBots > 0) return false;
+    if (process.platform === 'linux') {
+      const load1 = os.loadavg()[0] || 0;
+      const freeMb = os.freemem() / (1024 * 1024);
+      if (load1 > 1.5 || freeMb < 700) return false;
+    }
+    return true;
+  }
+
+  notifyIdle() {
+    this._kick();
+  }
+
+  _findNextRunnableJobIndex() {
+    const submitIdx = this.queue.findIndex((j) => j.kind === 'submit');
+    if (submitIdx !== -1) return submitIdx;
+    if (!this._isIdleForBackgroundMatch()) return -1;
+    return this.queue.length > 0 ? 0 : -1;
+  }
+
   _kick() {
     if (this.activeJob || this.queue.length === 0) return;
-    const job = this.queue.shift();
+    const idx = this._findNextRunnableJobIndex();
+    if (idx === -1) return;
+    const [job] = this.queue.splice(idx, 1);
     this.activeJob = job;
     Promise.resolve()
       .then(() => this._processJob(job))
@@ -332,8 +452,8 @@ export class CompilerQueue {
   async _processJob(job) {
     if (job.kind === 'submit') {
       await this._processSubmit(job.botId);
-    } else if (job.kind === 'calibrate') {
-      await this._processCalibrate(job.botId);
+    } else if (job.kind === 'calibrate' || job.kind === 'extra') {
+      await this._processBackgroundMatch(job);
     }
   }
 
@@ -442,7 +562,10 @@ export class CompilerQueue {
 
   async _checkUpdate(bot, outBin, progress, wasDeleted) {
     const rating = getBotRating(bot);
-    const opponent = pickNextPlacementOpponent(bot, this._placementCandidates());
+    const opponent = pickNextPlacementOpponent(bot, this._placementCandidates(), new Set(), {
+      matches: this.db.botMatches,
+      forceClose: true,
+    });
     if (!opponent) return { rating, done: 0 };
 
     const seed = (Date.now() >>> 0) || 1;
@@ -451,7 +574,7 @@ export class CompilerQueue {
       progress('placing', 'placing', checks.length);
       const asBlue = i % 2 === 0;
       try {
-        const result = await runHeadlessBotMatch({
+        const result = await this.matchRunner({
           engineBin: this.engineBin,
           botAPath: asBlue ? outBin : opponent.binaryPath,
           botBPath: asBlue ? opponent.binaryPath : outBin,
@@ -479,7 +602,7 @@ export class CompilerQueue {
 
   async _placeNewBot(bot, outBin, total, progress, wasDeleted) {
     progress('testing', 'smoke_test');
-    const smoke = await runHeadlessBotMatch({
+    const smoke = await this.matchRunner({
       engineBin: this.engineBin,
       botAPath: outBin,
       botBPath: this.db.resolveBotBinary('baseline') || outBin,
@@ -498,12 +621,22 @@ export class CompilerQueue {
     const played = new Set();
     for (let i = 0; i < total; i++) {
       progress('placing', 'placing', matches.length);
-      const opp = pickNextPlacementOpponent({ id: bot.id, ...rating }, this._placementCandidates(), played);
+      const candidates = this._placementCandidates().map((c) => {
+        const sim = opponentRatings.get(c);
+        return sim ? { ...c, ...sim } : c;
+      });
+      const oppRef = pickNextPlacementOpponent(
+        { id: bot.id, ratingSince: bot.ratingSince || 0, ...rating },
+        candidates,
+        played,
+        { matches: [...this.db.botMatches, ...matches] },
+      );
+      const opp = oppRef ? this.db.bots.get(oppRef.id) : null;
       if (!opp) break;
       played.add(opp.id);
       const asBlue = i % 2 === 0;
       const seed = ((Date.now() ^ (i * 2654435761)) >>> 0) || (i + 1);
-      const result = await runHeadlessBotMatch({
+      const result = await this.matchRunner({
         engineBin: this.engineBin,
         botAPath: asBlue ? outBin : opp.binaryPath,
         botBPath: asBlue ? opp.binaryPath : outBin,
@@ -576,53 +709,183 @@ export class CompilerQueue {
     } catch (_) {}
   }
 
-  async _processCalibrate(botId) {
-    const load = this.getActiveLoad();
-    if (load.activePlayers > 0 || load.activeBots > 0) return;
+  _recordExtraSummary(entry) {
+    this.recentExtraMatches.unshift(entry);
+    if (this.recentExtraMatches.length > 50) {
+      this.recentExtraMatches.length = 50;
+    }
+  }
 
-    const bot = this.db.bots.get(botId);
-    if (!bot || bot.status !== 'ready' || !bot.binaryPath) return;
+  async _processBackgroundMatch(job) {
+    const isExtra = job.kind === 'extra';
+    if (!this._isIdleForBackgroundMatch()) {
+      if (isExtra) this._insertExtraJob(job, true);
+      return;
+    }
 
-    const opp = pickNextPlacementOpponent(bot, Array.from(this.db.bots.values()));
-    if (!opp || !opp.binaryPath) return;
+    const bot = this.db.bots.get(job.botId);
+    const botBin = bot ? this.db.resolveBotBinary(bot.id) : null;
+    if (!bot || !botBin) {
+      if (isExtra) {
+        this._recordExtraSummary({
+          ...this._serializeJob(job),
+          status: 'skipped',
+          error: '选手不存在或缺少可执行文件',
+          finishedAt: Date.now(),
+        });
+      }
+      return;
+    }
 
-    const asBlue = (bot.games % 2) === 0;
-    const seed = ((Date.now() ^ (bot.games * 9973)) >>> 0) || 1;
+    let opp = null;
+    if (job.opponentId) {
+      opp = this.db.bots.get(job.opponentId) || null;
+    } else {
+      opp = pickNextPlacementOpponent(bot, this._placementCandidates(), new Set(), {
+        matches: this.db.botMatches,
+      });
+    }
+    const oppBin = opp ? this.db.resolveBotBinary(opp.id) : null;
+    if (!opp || !oppBin || opp.id === bot.id) {
+      if (isExtra) {
+        this._recordExtraSummary({
+          ...this._serializeJob(job),
+          status: 'skipped',
+          error: '找不到可用的对手可执行文件',
+          finishedAt: Date.now(),
+        });
+      }
+      return;
+    }
+
+    const rated = job.rated !== false;
+    const asBlue = rated ? (((bot.games || 0) % 2) === 0) : (((job.gameIndex || 0) % 2) === 0);
+    const seed = ((Date.now() ^ (((bot.games || 0) + (job.gameIndex || 0) + 1) * 9973)) >>> 0) || 1;
+    const steps = job.steps || this.matchSteps;
+    const botEloBefore = Math.round(bot.elo ?? DEFAULT_ELO);
+    const oppEloBefore = Math.round(opp.elo ?? DEFAULT_ELO);
+
     try {
-      const mRes = await runHeadlessBotMatch({
+      const mRes = await this.matchRunner({
         engineBin: this.engineBin,
-        botAPath: asBlue ? bot.binaryPath : opp.binaryPath,
-        botBPath: asBlue ? opp.binaryPath : bot.binaryPath,
+        botAPath: asBlue ? botBin : oppBin,
+        botBPath: asBlue ? oppBin : botBin,
         botAName: asBlue ? bot.name : opp.name,
         botBName: asBlue ? opp.name : bot.name,
         seed,
-        steps: this.matchSteps,
+        steps,
         shouldAbort: () => {
           const l = this.getActiveLoad();
           return l.activePlayers > 0 || l.activeBots > 0 || !this.db.bots.has(bot.id) || !this.db.bots.has(opp.id);
         },
       });
       if (!this.db.bots.has(bot.id) || !this.db.bots.has(opp.id)) return;
+
       const botWon = (asBlue && mRes.winner === 'A') || (!asBlue && mRes.winner === 'B');
       const isDraw = mRes.winner === 'draw';
       const score = isDraw ? 0.5 : (botWon ? 1 : 0);
 
-      recordBotResult(bot, opp, score);
-      recordBotResult(opp, bot, 1 - score);
+      if (rated) {
+        recordBotResult(bot, opp, score);
+        recordBotResult(opp, bot, 1 - score);
 
-      this.db.botMatches.push({
-        t: Date.now(),
-        botA: asBlue ? bot.id : opp.id,
-        botB: asBlue ? opp.id : bot.id,
-        scoreA: mRes.scoreA,
-        scoreB: mRes.scoreB,
-        winner: mRes.winner,
-      });
-      this.db.dirtyForRefit = true;
-      this.db.scheduleSave();
-    } catch (_) {
-      // 有真人开局主动让路时静默中止
+        this.db.botMatches.push({
+          t: Date.now(),
+          botA: asBlue ? bot.id : opp.id,
+          botB: asBlue ? opp.id : bot.id,
+          scoreA: mRes.scoreA,
+          scoreB: mRes.scoreB,
+          winner: mRes.winner,
+        });
+        this.db.dirtyForRefit = true;
+        this.db.scheduleSave();
+      }
+
+      if (isExtra) {
+        this._recordExtraSummary({
+          ...this._serializeJob(job),
+          resolvedOpponentId: opp.id,
+          status: 'done',
+          asBlue,
+          seed,
+          scoreA: mRes.scoreA,
+          scoreB: mRes.scoreB,
+          winner: mRes.winner,
+          botOutcome: isDraw ? 'draw' : (botWon ? 'win' : 'loss'),
+          botEloBefore,
+          botEloAfter: Math.round(bot.elo ?? DEFAULT_ELO),
+          oppEloBefore,
+          oppEloAfter: Math.round(opp.elo ?? DEFAULT_ELO),
+          finishedAt: Date.now(),
+        });
+      }
+    } catch (err) {
+      const yielded = err?.message === 'aborted_for_live_load';
+      if (isExtra && yielded && this.db.bots.has(bot.id) && this.db.bots.has(opp.id) && (job.yields || 0) < 10) {
+        job.yields = (job.yields || 0) + 1;
+        this._insertExtraJob(job, true);
+        console.log(`[Queue] 加赛让路给真人对局，已重新排回队首等待空闲恢复 (${job.id}: ${bot.id} vs ${opp.id}, 第 ${job.yields} 次让路)`);
+      } else if (isExtra) {
+        this._recordExtraSummary({
+          ...this._serializeJob(job),
+          resolvedOpponentId: opp.id,
+          status: yielded ? 'aborted' : 'failed',
+          error: err?.message || String(err),
+          finishedAt: Date.now(),
+        });
+      }
+      // 自动校准在真人开局主动让路时静默中止，等待下次空闲重新按优先级挑选
     }
+  }
+
+  _lastMatchAtByBot() {
+    const map = new Map();
+    for (const m of this.db.botMatches) {
+      const t = m?.t || 0;
+      if (!t) continue;
+      if (m.botA && t > (map.get(m.botA) || 0)) map.set(m.botA, t);
+      if (m.botB && t > (map.get(m.botB) || 0)) map.set(m.botB, t);
+    }
+    return map;
+  }
+
+  _rankedCalibrationCandidates(now = Date.now()) {
+    const lastMatchMap = this._lastMatchAtByBot();
+    return Array.from(this.db.bots.values())
+      .filter((b) => (
+        b.status === 'ready'
+        && this.db.resolveBotBinary(b.id)
+        && ((b.rd ?? DEFAULT_RD) > CALIBRATION_TARGET_RD || (b.games || 0) < CALIBRATION_MIN_GAMES)
+      ))
+      .map((bot) => ({
+        bot,
+        priority: computeCalibrationPriority(bot, lastMatchMap.get(bot.id) || 0, now),
+      }))
+      .sort((a, b) => (b.priority - a.priority) || ((b.bot.rd ?? 0) - (a.bot.rd ?? 0)));
+  }
+
+  getQueueStatus() {
+    const load = this.getActiveLoad();
+    const calibrationTop = this._rankedCalibrationCandidates().slice(0, 10).map(({ bot, priority }) => ({
+      id: bot.id,
+      name: bot.name,
+      tier: bot.tier,
+      elo: Math.round(bot.elo ?? DEFAULT_ELO),
+      rd: Math.round(bot.rd ?? DEFAULT_RD),
+      games: bot.games || 0,
+      priority,
+    }));
+    return {
+      idle: this._isIdleForBackgroundMatch(),
+      load,
+      depth: this.depth,
+      targetRd: CALIBRATION_TARGET_RD,
+      minGames: CALIBRATION_MIN_GAMES,
+      activeJob: this._serializeJob(this.activeJob),
+      queued: this.queue.map((j) => this._serializeJob(j)),
+      recentExtraMatches: this.recentExtraMatches.slice(0, 20),
+      calibrationTop,
+    };
   }
 
   startIdleScheduler(intervalMs = 60000) {
@@ -639,12 +902,13 @@ export class CompilerQueue {
   }
 
   runIdleTick() {
-    const load = this.getActiveLoad();
-    if (load.activePlayers > 0 || load.activeBots > 0 || this.depth > 0) return;
-    if (process.platform === 'linux') {
-      const load1 = os.loadavg()[0] || 0;
-      const freeMb = os.freemem() / (1024 * 1024);
-      if (load1 > 1.5 || freeMb < 700) return;
+    if (!this._isIdleForBackgroundMatch()) return;
+
+    // 若队列里已有等待空闲的加赛或提交任务，优先唤醒执行
+    if (this.activeJob) return;
+    if (this.queue.length > 0) {
+      this._kick();
+      if (this.activeJob) return;
     }
 
     if (this.db.dirtyForRefit) {
@@ -655,12 +919,10 @@ export class CompilerQueue {
       }
     }
 
-    // 挑选一只不确定度较高或局数较少的 ready bot 补赛 1 局
-    const needCalib = Array.from(this.db.bots.values())
-      .filter((b) => b.status === 'ready' && b.hasNative && ((b.rd ?? DEFAULT_RD) > 85 || (b.games || 0) < 10))
-      .sort((a, b) => (b.rd ?? 0) - (a.rd ?? 0));
+    // 按优先级挑选一只 RD > 75 或局数 < 10 的 ready bot 补赛 1 局
+    const needCalib = this._rankedCalibrationCandidates();
     if (needCalib.length > 0) {
-      this.queue.push({ kind: 'calibrate', botId: needCalib[0].id });
+      this.queue.push({ kind: 'calibrate', botId: needCalib[0].bot.id, createdAt: Date.now() });
       this._kick();
     }
   }

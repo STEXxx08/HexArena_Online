@@ -3,6 +3,8 @@
 export const DEFAULT_ELO = 1500;
 export const DEFAULT_RD = 350;
 export const DEFAULT_VOL = 0.06;
+export const CALIBRATION_TARGET_RD = 75;
+export const CALIBRATION_MIN_GAMES = 10;
 const GLICKO_SCALE = 173.7178;
 const TAU = 0.5;
 const EPS = 1e-6;
@@ -94,27 +96,187 @@ export function updateGlicko2(entity, results) {
 }
 
 /**
- * 自适应选择下一场定级/校准对手：优先选择未交手且当前 ELO 最接近、RD 较低（更可靠）的 ready bot。
+ * 提取目标选手在当前版本（ratingSince 之后）的按时间排序交手记录与对手频次。
  */
-export function pickNextPlacementOpponent(targetBot, candidates, playedIds = new Set()) {
+export function extractBotHistory(targetBot, candidates, matches = [], playedIds = new Set()) {
+  const eloById = new Map(candidates.map((c) => [c.id, c.elo ?? DEFAULT_ELO]));
+  const since = targetBot.ratingSince || 0;
+  const playedCounts = new Map();
+  for (const id of playedIds) {
+    playedCounts.set(id, (playedCounts.get(id) || 0) + 1);
+  }
+
+  const relevant = [];
+  let lastMatchAt = 0;
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    if (!m) continue;
+    const isA = m.botA === targetBot.id;
+    const isB = m.botB === targetBot.id;
+    if (!isA && !isB) continue;
+    const playedAt = m.t ?? 0;
+    if (playedAt > lastMatchAt) lastMatchAt = playedAt;
+    if (playedAt < since) continue;
+    const oppId = isA ? m.botB : m.botA;
+    if (!oppId || oppId === targetBot.id) continue;
+    const score = m.winner === 'draw' ? 0.5 : Number(m.winner === (isA ? 'A' : 'B'));
+    relevant.push({
+      idx: i,
+      t: playedAt,
+      oppId,
+      oppElo: eloById.get(oppId) ?? DEFAULT_ELO,
+      score,
+    });
+  }
+  relevant.sort((a, b) => (a.t - b.t) || (a.idx - b.idx));
+  for (const r of relevant) {
+    playedCounts.set(r.oppId, (playedCounts.get(r.oppId) || 0) + 1);
+  }
+  return { history: relevant, playedCounts, lastMatchAt };
+}
+
+/**
+ * 针对局数不足 CALIBRATION_MIN_GAMES（默认 10 局）的选手，使用二分/方向探测计算下一场目标 ELO 与方向：
+ * - 首局先打高一截（+160）
+ * - 赢了继续往高处探，输了往低处探；连胜/连败尚未发生方向反转时适度扩大步长
+ * - 一旦发生胜负方向转换，步长折半并在已知胜负边界间折中收敛，快速锁定真实 ELO
+ */
+export function computeProbeTarget(targetBot, history = []) {
+  const targetElo = targetBot.elo ?? DEFAULT_ELO;
+  if (!history.length) {
+    return { mode: 'probe', dir: 1, desiredElo: targetElo + 160, step: 160, flips: 0 };
+  }
+
+  let lowerBound = -Infinity; // 赢过的最高对手 ELO
+  let upperBound = Infinity;  // 输过的最低对手 ELO
+  let prevDir = 0;            // +1=赢, -1=输
+  let flips = 0;
+  let step = 160;
+
+  for (const r of history) {
+    if (r.score === 1) {
+      lowerBound = Math.max(lowerBound, r.oppElo);
+      if (prevDir === -1) {
+        flips++;
+        step = Math.max(40, Math.round(step * 0.55));
+      } else if (prevDir === 1 && flips === 0) {
+        step = Math.min(240, step + 30);
+      }
+      prevDir = 1;
+    } else if (r.score === 0) {
+      upperBound = Math.min(upperBound, r.oppElo);
+      if (prevDir === 1) {
+        flips++;
+        step = Math.max(40, Math.round(step * 0.55));
+      } else if (prevDir === -1 && flips === 0) {
+        step = Math.min(240, step + 30);
+      }
+      prevDir = -1;
+    } else {
+      step = Math.max(35, Math.round(step * 0.6));
+    }
+  }
+
+  const last = history[history.length - 1];
+  if (last.score === 0.5) {
+    return { mode: 'probe', dir: 0, desiredElo: targetElo, step, flips };
+  }
+
+  if (last.score === 1) {
+    let desiredElo;
+    if (flips > 0 && Number.isFinite(upperBound) && upperBound > targetElo) {
+      const anchorLow = Math.max(targetElo, lowerBound);
+      const mid = (anchorLow + upperBound) / 2;
+      desiredElo = Math.max(targetElo + Math.round(step * 0.5), Math.min(upperBound - 15, mid));
+    } else {
+      desiredElo = Math.max(targetElo, last.oppElo) + step;
+    }
+    return { mode: 'probe', dir: 1, desiredElo, step, flips };
+  }
+
+  let desiredElo;
+  if (flips > 0 && Number.isFinite(lowerBound) && lowerBound < targetElo) {
+    const anchorHigh = Math.min(targetElo, upperBound);
+    const mid = (lowerBound + anchorHigh) / 2;
+    desiredElo = Math.min(targetElo - Math.round(step * 0.5), Math.max(lowerBound + 15, mid));
+  } else {
+    desiredElo = Math.min(targetElo, last.oppElo) - step;
+  }
+  return { mode: 'probe', dir: -1, desiredElo, step, flips };
+}
+
+/**
+ * 自适应选择下一场定级/校准/加赛对手：
+ * - 局数 < 10 且非 forceClose：采用二分搜索式方向探测（先打高一截，赢打高、输打低、胜负反转即折半收缩）
+ * - 局数 >= 10 或 forceClose：优先选择 ELO 相近、RD 较低（可靠锚点）的对手
+ * - 两种模式均避免连续重复打同一对手，并鼓励与不同对手交手以提升全局拟合连通性
+ */
+export function pickNextPlacementOpponent(targetBot, candidates, playedIds = new Set(), opts = {}) {
   const pool = candidates.filter((c) => c.id !== targetBot.id && c.status === 'ready');
   if (pool.length === 0) return null;
-  const unplayed = pool.filter((c) => !playedIds.has(c.id));
-  const list = unplayed.length > 0 ? unplayed : pool;
 
+  const matches = Array.isArray(opts.matches) ? opts.matches : [];
+  const minGames = opts.probeGamesThreshold ?? CALIBRATION_MIN_GAMES;
+  const { history, playedCounts } = extractBotHistory(targetBot, candidates, matches, playedIds);
+  const gamesCount = Math.max(targetBot.games || 0, history.length);
   const targetElo = targetBot.elo ?? DEFAULT_ELO;
-  let best = list[0];
+
+  const useProbe = !opts.forceClose && gamesCount < minGames;
+  const plan = useProbe
+    ? computeProbeTarget(targetBot, history)
+    : { mode: 'steady', dir: 0, desiredElo: targetElo, step: 0, flips: 0 };
+
+  const lastOppId = history.length >= 1 ? history[history.length - 1].oppId : null;
+  const prevOppId = history.length >= 2 ? history[history.length - 2].oppId : null;
+
+  const hasDesiredSide = plan.dir !== 0 && pool.some((c) => (
+    plan.dir > 0 ? (c.elo ?? DEFAULT_ELO) > targetElo : (c.elo ?? DEFAULT_ELO) < targetElo
+  ));
+
+  let best = pool[0];
   let bestCost = Infinity;
-  for (const c of list) {
-    const diff = Math.abs((c.elo ?? DEFAULT_ELO) - targetElo);
+  for (const c of pool) {
+    const cElo = c.elo ?? DEFAULT_ELO;
+    const diff = Math.abs(cElo - plan.desiredElo);
     const rdPenalty = (c.rd ?? DEFAULT_RD) * 0.25;
-    const cost = diff + rdPenalty;
+    const repeatCount = playedCounts.get(c.id) || 0;
+    const repeatPenalty = repeatCount * (useProbe ? 140 : 95);
+    const recentPenalty = c.id === lastOppId ? 260 : (c.id === prevOppId ? 110 : 0);
+    let dirPenalty = 0;
+    if (hasDesiredSide) {
+      const onRightSide = plan.dir > 0 ? cElo > targetElo : cElo < targetElo;
+      if (!onRightSide) dirPenalty = 120;
+    }
+    const cost = diff + rdPenalty + repeatPenalty + recentPenalty + dirPenalty;
     if (cost < bestCost) {
       bestCost = cost;
       best = c;
     }
   }
   return best;
+}
+
+/**
+ * 计算空闲校准队列优先级（分值越高越先安排补赛）：
+ * - 玩家上传程序优先级最高，其次内置 solo 选手，再次官方陪练锚点
+ * - 仍处于定级态（provisional）、局数少于 10、RD 高于 75 的选手获得额外权重
+ * - 结合距离上次对局时长做防饥饿加权，避免单只选手长期独占空闲窗口
+ */
+export function computeCalibrationPriority(bot, lastMatchAt = 0, now = Date.now()) {
+  const rd = bot.rd ?? DEFAULT_RD;
+  const games = bot.games || 0;
+  let score = 0;
+  if (bot.tier === 'user') score += 120;
+  else if (bot.tier === 'solo') score += 15;
+
+  if (rd > 130 || games < 4) score += 55;
+  if (games < CALIBRATION_MIN_GAMES) score += (CALIBRATION_MIN_GAMES - games) * 16;
+  if (rd > CALIBRATION_TARGET_RD) score += (rd - CALIBRATION_TARGET_RD) * 1.4;
+
+  const refTs = lastMatchAt || bot.updatedAt || bot.createdAt || now;
+  const idleMinutes = Math.max(0, (now - refTs) / 60000);
+  score += Math.min(40, idleMinutes * 0.5);
+  return Math.round(score * 10) / 10;
 }
 
 /**

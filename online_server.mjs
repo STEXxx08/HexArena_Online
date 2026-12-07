@@ -44,6 +44,7 @@ const BP_REVEAL_MS = parseInt(process.env.HEX_BP_REVEAL_MS || '1200', 10);
 const PLACEMENT_GAMES = parseInt(process.env.HEX_PLACEMENT_GAMES || '6', 10);
 const MATCH_STEPS = parseInt(process.env.HEX_MATCH_STEPS || '3000', 10);
 const ALLOWED_ORIGIN = process.env.HEX_ALLOWED_ORIGIN || '*';
+const ADMIN_TOKEN = (process.env.HEX_ADMIN_TOKEN || '').trim();
 
 const BIN_DIR = path.resolve(process.env.HEX_BIN_DIR || path.join(HERE, 'bin'));
 const DATA_DIR = path.resolve(process.env.HEX_DATA_DIR || path.join(HERE, 'data'));
@@ -332,6 +333,10 @@ function processMatchQueue() {
       if (qr) broadcastRoom(qr);
     }
     broadcastLobby();
+  }
+  const load = getActiveLoad();
+  if (load.activePlayers === 0 && load.activeBots === 0) {
+    compilerQueue.notifyIdle();
   }
 }
 
@@ -1116,13 +1121,30 @@ function readJsonBody(req, maxBytes = 320 * 1024) {
   });
 }
 
+function isAdminAuthorized(req) {
+  if (ADMIN_TOKEN) {
+    const auth = req.headers.authorization || '';
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const headerTok = String(req.headers['x-admin-token'] || '').trim();
+    const candidate = bearer || headerTok;
+    if (!candidate) return false;
+    const a = Buffer.from(candidate, 'utf8');
+    const b = Buffer.from(ADMIN_TOKEN, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  // 未配置 HEX_ADMIN_TOKEN 时，仅允许本机直连（拒绝经 Nginx 反代的外网请求）
+  if (req.headers['x-forwarded-for'] || req.headers['x-real-ip']) return false;
+  const addr = req.socket?.remoteAddress || '';
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
 function writeJson(req, res, status, obj, extraHeaders = {}) {
   const origin = ALLOWED_ORIGIN === '*' ? (req.headers.origin || '*') : ALLOWED_ORIGIN;
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Token',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     ...extraHeaders,
   });
@@ -1320,6 +1342,34 @@ const server = http.createServer(async (req, res) => {
       if (bot.ownerId !== player.id) return writeJson(req, res, 403, { ok: false, error: '只能删除自己上传的程序' });
       compilerQueue.deleteBot(bot.id);
       writeJson(req, res, 200, { ok: true });
+      return;
+    }
+
+    // --- 运维管理入口：指定选手加赛与队列/优先级状态查看 ---
+    if (req.method === 'POST' && p === '/api/admin/extra-match') {
+      if (!isAdminAuthorized(req)) {
+        return writeJson(req, res, 403, { ok: false, error: '无管理权限（仅允许本机直连或携带有效 HEX_ADMIN_TOKEN）' });
+      }
+      const body = await readJsonBody(req, 16384);
+      const resEnqueue = compilerQueue.enqueueExtraMatch({
+        botId: body.botId,
+        opponentId: body.opponentId,
+        games: body.games,
+        rated: body.rated,
+        steps: body.steps,
+      });
+      if (!resEnqueue.ok) {
+        return writeJson(req, res, 400, resEnqueue);
+      }
+      writeJson(req, res, 202, resEnqueue);
+      return;
+    }
+
+    if (req.method === 'GET' && p === '/api/admin/queue') {
+      if (!isAdminAuthorized(req)) {
+        return writeJson(req, res, 403, { ok: false, error: '无管理权限（仅允许本机直连或携带有效 HEX_ADMIN_TOKEN）' });
+      }
+      writeJson(req, res, 200, { ok: true, ...compilerQueue.getQueueStatus() });
       return;
     }
 
