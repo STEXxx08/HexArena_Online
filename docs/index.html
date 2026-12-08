@@ -587,6 +587,10 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   margin-top: 10px; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px;
   background: rgba(10, 17, 30, 0.72); padding: 8px 10px;
 }
+.chat-heading { font-size: 11.5px; font-weight: 800; color: var(--gold); margin-bottom: 4px; }
+.chat-channels:not([hidden]) { display: flex; gap: 6px; margin-bottom: 6px; }
+.chat-channels .btn { padding: 4px 10px; font-size: 11.5px; }
+.chat-channels .btn[aria-pressed="true"] { border-color: #38bdf8; color: #bae6fd; background: rgba(56, 189, 248, 0.18); }
 .chat-list {
   height: 92px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;
   font-size: 12px; color: #e2e8f0; margin-bottom: 6px; padding-right: 4px;
@@ -1413,7 +1417,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
     <div class="quota-bar">
       <div class="quota-chip" id="olQuotaPlayers"><span>对局中真人</span><b>— / —</b></div>
       <div class="quota-chip" id="olQuotaBots"><span>对局中 AI</span><b>— / —</b></div>
-      <div class="quota-chip" id="olQuotaOnline"><span>大厅在线</span><b>—</b></div>
+      <div class="quota-chip" id="olQuotaOnline"><span>联机在线</span><b>—</b></div>
       <div class="quota-chip" id="olQuotaRooms"><span>活跃房间</span><b>— / —</b></div>
     </div>
     <div style="font-size:11.5px;color:#64748b;margin-bottom:8px;">提示：创建/加入房间与查看列表不占对局配额；仅“开始对战”时检查实时真人与 AI 上限，单房间最多允许 4 个 Bot。</div>
@@ -1479,12 +1483,27 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
         </div>
       </div>
 
-      <div class="chat-box">
-        <div style="font-size:11.5px;font-weight:800;color:var(--gold);margin-bottom:4px;">💬 大厅聊天</div>
-        <div class="chat-list" id="olLobbyChatList"></div>
-        <div class="chat-input-row">
-          <input id="olLobbyChatInput" type="text" maxlength="120" placeholder="在大厅发消息（回车发送）...">
-          <button class="btn" id="btnOlLobbyChatSend" type="button" style="padding:4px 10px;">发送</button>
+      <div id="olLobbyChatMount">
+        <div class="chat-box" id="olChatBox">
+          <div class="chat-heading" id="olLobbyChatHeading">💬 大厅聊天</div>
+          <div class="chat-channels" id="olChatChannels" role="group" aria-label="聊天频道" hidden>
+            <button class="btn" id="btnOlChatRoom" type="button" aria-controls="olRoomChatPanel" aria-pressed="false">房间聊天</button>
+            <button class="btn" id="btnOlChatLobby" type="button" aria-controls="olLobbyChatPanel" aria-pressed="true">大厅聊天</button>
+          </div>
+          <div id="olLobbyChatPanel">
+            <div class="chat-list" id="olLobbyChatList"></div>
+            <div class="chat-input-row">
+              <input id="olLobbyChatInput" type="text" maxlength="120" aria-label="大厅消息" placeholder="在大厅发消息（回车发送）...">
+              <button class="btn" id="btnOlLobbyChatSend" type="button" style="padding:4px 10px;">发送</button>
+            </div>
+          </div>
+          <div id="olRoomChatPanel" hidden>
+            <div class="chat-list" id="olRoomChatList"></div>
+            <div class="chat-input-row">
+              <input id="olRoomChatInput" type="text" maxlength="120" aria-label="房间消息" placeholder="与房内玩家交流（回车发送）...">
+              <button class="btn" id="btnOlRoomChatSend" type="button" style="padding:4px 10px;">发送</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -1561,14 +1580,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
           <label class="cfield">大招<select id="olUlt"><option value="0" selected>致命激光</option><option value="1">死亡宣告</option><option value="2">鬼魅一击</option><option value="3">神秘祝福</option></select></label>
         </div>
       </div>
-      <div class="chat-box">
-        <div style="font-size:11.5px;font-weight:800;color:var(--gold);margin-bottom:4px;">💬 房间聊天</div>
-        <div class="chat-list" id="olRoomChatList"></div>
-        <div class="chat-input-row">
-          <input id="olRoomChatInput" type="text" maxlength="120" placeholder="与房内玩家交流（回车发送）...">
-          <button class="btn" id="btnOlRoomChatSend" type="button" style="padding:4px 10px;">发送</button>
-        </div>
-      </div>
+      <div id="olRoomChatMount"></div>
 
       <label class="cfield-check" style="margin-top:8px;">
         <input type="checkbox" id="olRecordReplay">
@@ -2097,6 +2109,6 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 </div>
 
 <div id="drop">松开鼠标加载回放文件</div>
-<script type="module" src="./stage/stage.js?v=20261207.8"></script>
+<script type="module" src="./stage/stage.js?v=20261208.1"></script>
 </body>
 </html>

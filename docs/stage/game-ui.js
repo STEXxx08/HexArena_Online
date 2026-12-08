@@ -970,6 +970,16 @@ function initOnlineLobbyUI(hooks) {
     for (const m of messages || []) appendChatLine(listEl, m);
   }
 
+  function showChatChannel(scope) {
+    const roomSelected = scope === 'room';
+    $('olRoomChatPanel').hidden = !roomSelected;
+    $('olLobbyChatPanel').hidden = roomSelected;
+    $('btnOlChatRoom').setAttribute('aria-pressed', String(roomSelected));
+    $('btnOlChatLobby').setAttribute('aria-pressed', String(!roomSelected));
+    const list = $(roomSelected ? 'olRoomChatList' : 'olLobbyChatList');
+    list.scrollTop = list.scrollHeight;
+  }
+
   function populateRoomBotSelectors() {
     const list = getRoomBotChoices();
     const sel = $('olRoomBotId');
@@ -993,11 +1003,15 @@ function initOnlineLobbyUI(hooks) {
     el.style.color = isErr ? '#fca5a5' : '#94a3b8';
   }
 
+  function renderOnlineCount(count) {
+    const el = $('olQuotaOnline');
+    if (el) el.querySelector('b').textContent = `${count} 人`;
+  }
+
   function renderQuota(q) {
     if (!q) return;
     const pEl = $('olQuotaPlayers');
     const bEl = $('olQuotaBots');
-    const oEl = $('olQuotaOnline');
     const rEl = $('olQuotaRooms');
     if (pEl) {
       pEl.querySelector('b').textContent = `${q.activePlayers} / ${q.maxActivePlayers}`;
@@ -1007,7 +1021,7 @@ function initOnlineLobbyUI(hooks) {
       bEl.querySelector('b').textContent = `${q.activeBots} / ${q.maxActiveBots}`;
       bEl.classList.toggle('warn', q.activeBots >= q.maxActiveBots);
     }
-    if (oEl) oEl.querySelector('b').textContent = `${q.onlineUsers} 人`;
+    renderOnlineCount(q.onlineUsers);
     if (rEl) {
       const playing = q.playingRooms ?? 0;
       const waiting = q.waitingRooms ?? Math.max(0, (q.roomsCount || 0) - playing);
@@ -1289,9 +1303,18 @@ function initOnlineLobbyUI(hooks) {
   }
 
   function renderRoom(room) {
+    const roomChanged = currentRoom?.id !== room?.id;
     currentRoom = room;
     $('olLobbyView').style.display = room ? 'none' : '';
     $('olRoomView').style.display = room ? '' : 'none';
+    if (roomChanged) {
+      $('olRoomChatList').replaceChildren();
+      $('olRoomChatInput').value = '';
+      $(room ? 'olRoomChatMount' : 'olLobbyChatMount').append($('olChatBox'));
+      $('olChatChannels').hidden = !room;
+      $('olLobbyChatHeading').hidden = Boolean(room);
+      showChatChannel(room ? 'room' : 'lobby');
+    }
     if (kickCountdownTimer) { clearInterval(kickCountdownTimer); kickCountdownTimer = null; }
     if (!room) {
       if ($('olIdleWarnBar')) $('olIdleWarnBar').style.display = 'none';
@@ -1393,6 +1416,7 @@ function initOnlineLobbyUI(hooks) {
       client.close();
       client = null;
     }
+    renderRoom(null);
     sessionReplaced = false;
     populateRoomBotSelectors();
     const cfg = await loadSiteConfig();
@@ -1425,6 +1449,7 @@ function initOnlineLobbyUI(hooks) {
         renderQuota(d.quota);
         renderRooms(d.rooms);
       },
+      onOnlineCount: renderOnlineCount,
       onChat: (d) => {
         if (d.scope === 'room') appendChatLine($('olRoomChatList'), d.message);
         else appendChatLine($('olLobbyChatList'), d.message);
@@ -1437,6 +1462,7 @@ function initOnlineLobbyUI(hooks) {
         renderQuota(d.quota);
         renderRoom(d.room);
       },
+      onRoomLeft: () => renderRoom(null),
       onIdleWarning: (d) => {
         let sec = d.secondsLeft || 60;
         $('olIdleWarnBar').style.display = 'flex';
@@ -1582,7 +1608,7 @@ function initOnlineLobbyUI(hooks) {
     };
     $(btnId)?.addEventListener('click', send);
     $(inputId)?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
         send();
       }
@@ -1590,6 +1616,8 @@ function initOnlineLobbyUI(hooks) {
   }
   bindChatSender('olLobbyChatInput', 'btnOlLobbyChatSend', 'lobby');
   bindChatSender('olRoomChatInput', 'btnOlRoomChatSend', 'room');
+  $('btnOlChatRoom')?.addEventListener('click', () => showChatChannel('room'));
+  $('btnOlChatLobby')?.addEventListener('click', () => showChatChannel('lobby'));
   $('btnToggleCustomUrl')?.addEventListener('click', () => {
     const row = $('olCustomUrlRow');
     row.style.display = row.style.display === 'none' ? 'flex' : 'none';

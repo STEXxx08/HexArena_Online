@@ -21,12 +21,12 @@ import {
 } from './voxel-characters.js';
 import {
   createLiveTransport, OnlineRoomClient, downloadReplayFile, readLocalBotFile,
-} from './live-transport.js?v=20261207.8';
+} from './live-transport.js?v=20261208.1';
 import {
   closeBpModal, getCharSpecById, getKeybinds, hideMatchEndOverlay, initGameUI,
   isKeyFor, isMoveKey, isRemappingKey, openBpSwap, openBpVote, setScreen,
   showMatchEndOverlay, toggleInGameRoster, updateHeroActionBar,
-} from './game-ui.js?v=20261207.8';
+} from './game-ui.js?v=20261208.1';
 import { loadAllLocalBots, loadPlayerState } from './player-store.js?v=20261207.8';
 
 let liveTransport = null;

@@ -104,6 +104,7 @@ function getQuota() {
     playingRooms,
     waitingRooms,
     maxRooms: MAX_ROOMS,
+    // 玩家在大厅、房间和对局中共用一个连接。
     onlineUsers: players.size,
     queueDepth: compilerQueue.depth,
     matchQueueLength: matchQueue.length,
@@ -127,6 +128,15 @@ function normalizeMatchSteps(v) {
 
 function sendJson(ws, obj) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+}
+
+function logEvent(event, fields, room) {
+  console.log(JSON.stringify({
+    time: new Date().toISOString(),
+    event,
+    ...(room && { roomId: room.id, roomName: room.name }),
+    ...fields,
+  }));
 }
 
 function countRoomBots(room) {
@@ -218,6 +228,13 @@ function broadcastLobby() {
   }
 }
 
+function broadcastRoomOnlineCount() {
+  const payload = { type: 'online_count', onlineUsers: players.size };
+  for (const p of players.values()) {
+    if (p.roomId) sendJson(p.ws, payload);
+  }
+}
+
 function broadcastRoom(r) {
   const quota = getQuota();
   for (let slot = 0; slot < 6; slot++) {
@@ -303,6 +320,7 @@ function canFitRoomLoad(room) {
 
 function startRoomMatchNow(room) {
   runSingleMatch(room).catch((err) => {
+    logEvent('match_failed', { error: err?.message || String(err) }, room);
     room.inGame = false;
     room.phase = 'lobby';
     room.series = null;
@@ -359,15 +377,18 @@ function processMatchQueue() {
   }
 }
 
-function removePlayerFromRoom(conn) {
+function removePlayerFromRoom(conn, reason) {
   if (!conn.roomId) return;
   const r = rooms.get(conn.roomId);
   conn.roomId = null;
   if (!r) return;
   const wasQueued = r.phase === 'queued';
   const wasSeriesGap = r.phase === 'series_gap';
-  for (let s = 0; s < 6; s++) {
-    if (r.seats[s]?.connId === conn.id) r.seats[s] = null;
+  const slot = r.seats.findIndex((s) => s?.connId === conn.id);
+  if (slot >= 0) {
+    const seat = r.seats[slot];
+    r.seats[slot] = null;
+    logEvent('room_left', { connId: conn.id, playerId: conn.playerId, playerName: seat.name, reason }, r);
   }
   const remaining = r.seats.filter((s) => s && s.type === 'human');
   if (remaining.length === 0) {
@@ -377,6 +398,7 @@ function removePlayerFromRoom(conn) {
     const qi = matchQueue.indexOf(r.id);
     if (qi >= 0) matchQueue.splice(qi, 1);
     rooms.delete(r.id);
+    logEvent('room_closed', { reason: 'empty' }, r);
     processMatchQueue();
   } else {
     if (r.hostConnId === conn.id) {
@@ -439,6 +461,7 @@ const idleCheckTimer = setInterval(() => {
       const qi = matchQueue.indexOf(r.id);
       if (qi >= 0) matchQueue.splice(qi, 1);
       rooms.delete(r.id);
+      logEvent('room_closed', { reason: 'idle' }, r);
       changed = true;
     }
   }
@@ -458,6 +481,7 @@ const autoKickTimer = setInterval(() => {
       if (!seat || seat.type !== 'human' || seat.connId === r.hostConnId || seat.ready) continue;
       if (seat.unreadyDeadline > 0 && now >= seat.unreadyDeadline) {
         r.seats[s] = null;
+        logEvent('room_left', { connId: seat.connId, playerId: seat.playerId, playerName: seat.name, reason: 'unready_timeout' }, r);
         const conn = players.get(seat.connId);
         if (conn) {
           conn.roomId = null;
@@ -770,6 +794,12 @@ async function runSingleMatch(room) {
 
     room.phase = 'playing';
     room.matchStartedAt = Date.now();
+    logEvent('match_started', {
+      round: room.series?.gameIndex ?? 1,
+      seriesMode: room.seriesMode,
+      humanCount: countRoomHumans(room),
+      botCount: countRoomBots(room),
+    }, room);
     broadcastLobby();
     const baseStart = draftRes.start;
     const charIds = room.seats.map((s) => s?.charId || 'auto');
@@ -867,6 +897,14 @@ async function runSingleMatch(room) {
       } catch (_) {}
     }
   } finally {
+    if (room.phase === 'playing') {
+      logEvent('match_ended', {
+        round: room.series?.gameIndex ?? 1,
+        completed: matchCompletedNormally,
+        scoreA: finalScoreA,
+        scoreB: finalScoreB,
+      }, room);
+    }
     for (const bot of room.bots) {
       try { bot?.close(); } catch (_) {}
     }
@@ -1459,6 +1497,7 @@ wss.on('connection', (ws, req) => {
     lastChatAt: 0,
   };
   players.set(cid, conn);
+  logEvent('connection_opened', { connId: cid });
   ws.on('pong', () => { conn.alive = true; });
 
   sendJson(ws, {
@@ -1469,12 +1508,14 @@ wss.on('connection', (ws, req) => {
     lobbyChat: lobbyChatHistory,
   });
   broadcastLobby();
+  broadcastRoomOnlineCount();
 
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw.toString('utf8')); } catch (_) { return; }
 
     if (msg.type === 'hello') {
+      const previousPlayerId = conn.playerId;
       let player = msg.token ? db.findPlayerByToken(msg.token) : null;
       let issuedToken = msg.token || null;
       if (!player) {
@@ -1493,10 +1534,13 @@ wss.on('connection', (ws, req) => {
       conn.playerId = player.id;
       conn.name = player.name;
       conn.charId = player.charId;
+      if (conn.playerId !== previousPlayerId) {
+        logEvent('player_connected', { connId: cid, playerId: conn.playerId, playerName: conn.name });
+      }
       if (!DEBUG_ALLOW_MULTI && conn.playerId) {
         for (const other of Array.from(players.values())) {
           if (other.id !== cid && other.playerId === conn.playerId) {
-            removePlayerFromRoom(other);
+            removePlayerFromRoom(other, 'session_replaced');
             sendJson(other.ws, {
               type: 'session_replaced',
               reason: '你的账号已在另一个网页窗口进入在线大厅，当前窗口已自动退出在线对战并回到主界面。',
@@ -1537,8 +1581,9 @@ wss.on('connection', (ws, req) => {
       } else {
         lobbyChatHistory.push(entry);
         if (lobbyChatHistory.length > 50) lobbyChatHistory.shift();
+        const payload = { type: 'chat', scope: 'lobby', message: entry };
         for (const p of players.values()) {
-          if (!p.roomId) sendJson(p.ws, { type: 'chat', scope: 'lobby', message: entry });
+          sendJson(p.ws, payload);
         }
       }
       return;
@@ -1550,7 +1595,7 @@ wss.on('connection', (ws, req) => {
     }
 
     if (msg.type === 'create_room') {
-      removePlayerFromRoom(conn);
+      removePlayerFromRoom(conn, 'create_room');
       if (rooms.size >= MAX_ROOMS) {
         sendJson(ws, { type: 'error', message: `服务器等待房间数已达上限 (${rooms.size}/${MAX_ROOMS})，请稍后或加入现有房间。` });
         return;
@@ -1600,6 +1645,7 @@ wss.on('connection', (ws, req) => {
 
       rooms.set(rid, room);
       conn.roomId = rid;
+      logEvent('room_created', { connId: cid, playerId: conn.playerId, playerName: pName }, room);
       broadcastRoom(room);
       sendJson(ws, { type: 'chat_history', scope: 'room', messages: room.chatHistory });
       broadcastLobby();
@@ -1618,7 +1664,7 @@ wss.on('connection', (ws, req) => {
       const emptyIdx = room.seats.findIndex((s) => s === null);
       if (emptyIdx < 0) { sendJson(ws, { type: 'error', message: '房间席位已满。' }); return; }
 
-      removePlayerFromRoom(conn);
+      removePlayerFromRoom(conn, 'switch_room');
       const prof = msg.profile || {};
       const plObj = conn.playerId ? db.players.get(conn.playerId) : null;
       room.seats[emptyIdx] = {
@@ -1634,6 +1680,7 @@ wss.on('connection', (ws, req) => {
         teamTag: emptyIdx < 3 ? 'X' : 'Y',
       };
       conn.roomId = room.id;
+      logEvent('room_joined', { connId: cid, playerId: conn.playerId, playerName: room.seats[emptyIdx].name }, room);
       touchRoom(room);
       syncAutoKickTimers(room);
       broadcastRoom(room);
@@ -1642,19 +1689,9 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
-    if (msg.type === 'leave_room') {
-      removePlayerFromRoom(conn);
-      return;
-    }
-
-    if (msg.type === 'leave_match') {
-      const room = conn.roomId ? rooms.get(conn.roomId) : null;
-      if (room && room.hostConnId === cid && room.inGame) {
-        // 房主主动中止对局返回房间或离开
-        removePlayerFromRoom(conn);
-      } else {
-        removePlayerFromRoom(conn);
-      }
+    if (msg.type === 'leave_room' || msg.type === 'leave_match') {
+      removePlayerFromRoom(conn, msg.type);
+      sendJson(ws, { type: 'room_left' });
       return;
     }
 
@@ -1762,6 +1799,12 @@ wss.on('connection', (ws, req) => {
       const targetSeat = room.seats[target];
       if (!targetSeat || targetSeat.type !== 'human' || targetSeat.connId === room.hostConnId) return;
       room.seats[target] = null;
+      logEvent('room_left', {
+        connId: targetSeat.connId,
+        playerId: targetSeat.playerId,
+        playerName: targetSeat.name,
+        reason: 'host_kick',
+      }, room);
       const targetConn = players.get(targetSeat.connId);
       if (targetConn) {
         targetConn.roomId = null;
@@ -1878,10 +1921,12 @@ wss.on('connection', (ws, req) => {
     }
   });
 
-  ws.on('close', () => {
-    removePlayerFromRoom(conn);
+  ws.on('close', (code) => {
+    logEvent('connection_closed', { connId: cid, playerId: conn.playerId, playerName: conn.name, code });
+    removePlayerFromRoom(conn, 'disconnect');
     players.delete(cid);
     broadcastLobby();
+    broadcastRoomOnlineCount();
   });
 });
 
