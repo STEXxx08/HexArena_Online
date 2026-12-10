@@ -1,0 +1,44 @@
+{
+  "busyAt": 6,
+  "idlePresets": ["coop3v3", "coop_2v3_1bot"],
+  "defaults": {
+    "idleMatchMs": 300000,
+    "createRoomMs": 30000,
+    "joinRoomMs": 15000,
+    "joinBusyRoomMs": 60000
+  },
+  "players": [
+    {
+      "id": "a-mao",
+      "name": "阿猫",
+      "program": "../bin/player-bots/amiao",
+      "opponents": { "type": "bottom", "count": 5 }
+    },
+    {
+      "id": "a-gou",
+      "name": "阿狗",
+      "program": "../bin/player-bots/agou",
+      "opponents": { "type": "bottom", "count": 5 }
+    },
+    {
+      "id": "astra",
+      "name": "Astra",
+      "program": "../bin/player-bots/astra",
+      "reserve": true,
+      "opponents": { "type": "top", "count": 5 }
+    },
+    {
+      "id": "solar",
+      "name": "Solar",
+      "program": "../bin/player-bots/solar",
+      "opponents": { "type": "random" }
+    },
+    {
+      "id": "cat",
+      "name": "Cat",
+      "program": "../bin/player-bots/cat",
+      "reserve": true,
+      "opponents": { "type": "random" }
+    }
+  ]
+}

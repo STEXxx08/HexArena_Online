@@ -1,5 +1,9 @@
 {
   "type": "module",
+  "scripts": {
+    "start": "node online_server.mjs",
+    "start:player-bots": "node online_server.mjs --player-bots=config/player-bots.json"
+  },
   "dependencies": {
     "ws": "^8.23.1"
   }

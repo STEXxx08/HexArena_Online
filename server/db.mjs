@@ -199,14 +199,15 @@ export class ArenaDB {
   }
 
   // ------------------------------------------------------------ 玩家身份与 ELO（真人PvP / 人机PvE分离）
-  createPlayer({ name = 'Player', charId = 'auto' } = {}) {
-    const rawToken = crypto.randomBytes(16).toString('hex');
-    const tokenHash = hashToken(rawToken);
+  createPlayer({ name = 'Player', charId = 'auto', playerBotId } = {}) {
+    const rawToken = playerBotId ? null : crypto.randomBytes(16).toString('hex');
+    const tokenHash = rawToken ? hashToken(rawToken) : null;
     const id = `p_${crypto.randomBytes(4).toString('hex')}`;
     const cleanName = String(name || 'Player').trim().slice(0, 16) || 'Player';
     const player = this.ensurePlayerFields({
       id,
       tokenHash,
+      ...(playerBotId && { playerBotId }),
       name: cleanName,
       charId: String(charId || 'auto').slice(0, 40),
       elo: DEFAULT_ELO,
@@ -221,9 +222,19 @@ export class ArenaDB {
       updatedAt: Date.now(),
     });
     this.players.set(id, player);
-    this.tokenIndex.set(tokenHash, id);
+    if (tokenHash) this.tokenIndex.set(tokenHash, id);
     this.scheduleSave();
     return { player, token: rawToken };
+  }
+
+  getOrCreatePlayerBot({ id, name, charId }) {
+    const player = Array.from(this.players.values()).find((p) => p.playerBotId === id);
+    if (!player) return this.createPlayer({ name, charId, playerBotId: id }).player;
+    if (player.name !== name || player.charId !== charId) {
+      Object.assign(player, { name, charId, updatedAt: Date.now() });
+      this.scheduleSave();
+    }
+    return player;
   }
 
   findPlayerByToken(token) {
