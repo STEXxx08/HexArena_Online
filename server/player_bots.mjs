@@ -154,6 +154,9 @@ export function loadPlayerBots(configFile) {
     players,
     idlePresets,
     busyAt: readInteger(config.busyAt, 6, 1, 'busyAt'),
+    reserveBusyAt: config.reserveBusyAt === undefined
+      ? null
+      : readInteger(config.reserveBusyAt, 16, 1, 'reserveBusyAt'),
     tickMs: readInteger(config.tickMs, 500, 50, 'tickMs'),
   };
 }
@@ -236,12 +239,25 @@ function roomHasRealPlayer(room) {
   return room.seats.some((seat) => seat?.type === 'human' && !seat.playerBot);
 }
 
+function countRoomPlayerBots(room) {
+  return room.seats.filter((seat) => seat?.playerBot).length;
+}
+
 function isRoomWindingDown(room) {
-  return Boolean(isWaiting(room) && room.lastMatchEndedAt > 0 && !roomHasRealPlayer(room));
+  if (!isWaiting(room) || !(room.lastMatchEndedAt > 0) || roomHasRealPlayer(room)) return false;
+  // 非 AI 创建且上一局有真人参与的对局，若真人打完离开后房内还剩至少 2 个玩家 Bot，
+  // 则留房继续等补位再开一把；下一把若全由玩家 Bot 开打（lastMatchHadReal=false），打完后再自然散场。
+  if (!room.playerBotRoom && room.lastMatchHadReal && countRoomPlayerBots(room) >= 2) {
+    return false;
+  }
+  return true;
 }
 
 // 公共房间动作与浏览器共享同一套消息处理器。
-export function startPlayerBots(config, { db, players, rooms, connect, canStartPractice, logEvent }) {
+export function startPlayerBots(
+  config,
+  { db, players, rooms, connect, canStartPractice, logEvent, maxActivePlayers = 20 }
+) {
   const connections = config.players.map(connect);
   const kickedRooms = new Map(); // connId -> Set<roomId>
   for (const conn of connections) {
@@ -267,16 +283,26 @@ export function startPlayerBots(config, { db, players, rooms, connect, canStartP
   function availableBots(realCount) {
     const reserve = connections.filter((conn) => conn.playerBot.reserve);
     const optional = connections.filter((conn) => !conn.playerBot.reserve);
-    const withdraw = Math.max(0, realCount - config.busyAt);
-    const kept = optional.slice(0, Math.max(0, optional.length - withdraw));
-    for (const conn of optional.slice(kept.length)) {
+    const withdrawOptional = Math.max(0, realCount - config.busyAt);
+    const keptOptional = optional.slice(0, Math.max(0, optional.length - withdrawOptional));
+
+    // 当在线真人人数接近对局玩家上限时，连默认保留的补位 Bot (reserve) 也按逆序陆续退场，把名额让给真人
+    const reserveThreshold = config.reserveBusyAt ?? Math.max(config.busyAt, maxActivePlayers - reserve.length - 2);
+    const withdrawReserve = Math.max(0, realCount - reserveThreshold);
+    const keptReserve = reserve.slice(0, Math.max(0, reserve.length - withdrawReserve));
+
+    const withdrawn = [
+      ...optional.slice(keptOptional.length),
+      ...reserve.slice(keptReserve.length),
+    ];
+    for (const conn of withdrawn) {
       if (isWaiting(rooms.get(conn.roomId))) {
         readyPlans.delete(conn.id);
         leavePlans.delete(conn.id);
         conn.dispatch({ type: 'leave_room' });
       }
     }
-    return [...reserve, ...kept];
+    return [...keptReserve, ...keptOptional];
   }
 
   function createRoom(host, preset, practice) {

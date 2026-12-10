@@ -90,8 +90,8 @@ function getActiveLoad() {
     if (!r.inGame) continue;
     for (const s of r.seats) {
       if (!s) continue;
-      if (isRealPlayerSeat(s)) activePlayers++;
-      else activeBots++;
+      if (s.type === 'human') activePlayers++;
+      if (s.type === 'bot' || s.playerBot) activeBots++;
     }
   }
   return { activePlayers, activeBots };
@@ -338,8 +338,8 @@ function syncAutoKickTimers(room) {
 }
 
 function canFitRoomLoad(room) {
-  const humansNeeded = room.seats.filter(isRealPlayerSeat).length;
-  const botsNeeded = room.seats.filter(Boolean).length - humansNeeded;
+  const humansNeeded = countRoomHumans(room);
+  const botsNeeded = room.seats.filter((s) => s && (s.type === 'bot' || s.playerBot)).length;
   const load = getActiveLoad();
   return load.activePlayers + humansNeeded <= MAX_ACTIVE_PLAYERS &&
          load.activeBots + botsNeeded <= MAX_ACTIVE_BOTS;
@@ -1183,6 +1183,7 @@ async function runSingleMatch(room) {
       room.phase = 'lobby';
       room.matchStartedAt = 0;
       room.lastMatchEndedAt = Date.now();
+      room.lastMatchHadReal = hadRealPlayers;
       room.series = null;
       room.seriesNextReady = null;
       room.seriesGapDeadline = 0;
@@ -1232,8 +1233,8 @@ function scheduleNextSeriesGame(room) {
 
 function launchRoomMatchWithQuotaCheck(room) {
   if (!rooms.has(room.id) || room.inGame || room.phase === 'queued') return;
-  const humansNeeded = room.seats.filter(isRealPlayerSeat).length;
-  const botsNeeded = room.seats.filter(Boolean).length - humansNeeded;
+  const humansNeeded = countRoomHumans(room);
+  const botsNeeded = room.seats.filter((s) => s && (s.type === 'bot' || s.playerBot)).length;
 
   if (countRoomBots(room) > MAX_BOTS_PER_ROOM) {
     broadcastToRoom(room, { type: 'error', message: `单房间最多允许 ${MAX_BOTS_PER_ROOM} 个 AI Bot。` });
@@ -1765,6 +1766,7 @@ function attachPlayerConnection(ws, playerBot) {
         seriesTimer: null,
         lastActivityAt: Date.now(),
         lastMatchEndedAt: 0,
+        lastMatchHadReal: false,
         idleWarnSentAt: 0,
       };
       const preset = msg.preset || (msg.mode === 'pvp6' ? 'pvp6' : 'coop3v3');
@@ -2075,10 +2077,14 @@ server.listen(PORT, async () => {
     await probePlayerBotLoadouts(playerBotsConfig, ENGINE_BIN, { logEvent });
     startPlayerBots(playerBotsConfig, {
       db, players, rooms, logEvent,
+      maxActivePlayers: MAX_ACTIVE_PLAYERS,
       connect: (profile) => attachPlayerConnection(null, profile),
       canStartPractice: () => {
         const load = getActiveLoad();
-        return !matchQueue.length && rooms.size < MAX_ROOMS && load.activeBots + 6 <= MAX_ACTIVE_BOTS;
+        return !matchQueue.length &&
+               rooms.size < MAX_ROOMS &&
+               load.activePlayers + 3 <= MAX_ACTIVE_PLAYERS &&
+               load.activeBots + 6 <= MAX_ACTIVE_BOTS;
       },
     });
   }

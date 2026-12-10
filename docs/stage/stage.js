@@ -4896,6 +4896,7 @@ async function stopLiveMatch(notifyServer = true, opts = {}) {
       title,
       subtitle: activeOnlineClient ? '正在汇总本局战绩与 ELO 变化...' : '可查看下方战绩，或选择下一步操作',
       hasReplayText: Boolean(lastReplayExport.text),
+      showReturnRoom: false,
       hideRematch: Boolean(activeOnlineClient),
       rematchLabel: '🔁 再来一局',
     });
@@ -6748,12 +6749,15 @@ initGameUI({
       if (isBo3Gap) {
         parts.push(`BO3 比分 ${payload.series.winsX}:${payload.series.winsY} · 统计界面最多停留 ${Math.ceil((payload.series.nextGameInMs || 10000) / 1000)} 秒后换边开下一局（全员点击立刻开始）`);
       } else {
-        parts.push(lastReplayExport.text ? '本局已结束，可手动点击下载回放或返回主界面' : '本局已结束，返回主界面或查看战绩');
+        parts.push(lastReplayExport.text
+          ? '本局已结束，可返回房间继续、下载回放或离开房间返回主界面'
+          : '本局已结束，可返回房间继续、查看战绩或离开房间返回主界面');
       }
       showMatchEndOverlay({
         title,
         subtitle: parts.join(' · '),
         hasReplayText: Boolean(lastReplayExport.text),
+        showReturnRoom: !isBo3Gap && Boolean(activeOnlineClient),
         hideRematch: !isBo3Gap,
         bo3Intermission: isBo3Gap ? {
           nextGameInMs: payload.series.nextGameInMs || 10000,

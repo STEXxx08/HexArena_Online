@@ -424,6 +424,8 @@ function populateCharSelects() {
 
 // ------------------------------------------------------------ 结算界面控制
 let bo3GapState = null;
+let openOnlineRoomPanel = null;
+let leaveCurrentOnlineRoom = null;
 
 function renderBo3ButtonState() {
   const btn = $('btnEndRematch');
@@ -455,6 +457,9 @@ export function showMatchEndOverlay(info) {
 
   $('matchEndTitle').textContent = info.title || '对局结束';
   $('matchEndSub').textContent = info.subtitle || '可查看下方详细战绩数据';
+  if ($('btnEndReturnRoom')) {
+    $('btnEndReturnRoom').style.display = info.showReturnRoom ? '' : 'none';
+  }
   if ($('btnEndWatchReplay')) {
     $('btnEndWatchReplay').style.display = info.hasReplayText ? '' : 'none';
   }
@@ -1576,7 +1581,7 @@ function initOnlineLobbyUI(hooks) {
     client?.setRecordReplay(Boolean($('olRecordReplay')?.checked));
   });
 
-  $('btnEmptyOnline')?.addEventListener('click', () => {
+  function openOnlineRoomView() {
     modal.classList.add('on');
     syncPlayerBadge();
     loadBuiltinRoomBots().then(() => populateRoomBotSelectors()).catch(() => {});
@@ -1587,7 +1592,16 @@ function initOnlineLobbyUI(hooks) {
     } else {
       client.requestLobby();
     }
-  });
+  }
+  openOnlineRoomPanel = openOnlineRoomView;
+  leaveCurrentOnlineRoom = () => {
+    if (client && currentRoom) {
+      client.leaveRoom();
+      renderRoom(null);
+    }
+  };
+
+  $('btnEmptyOnline')?.addEventListener('click', openOnlineRoomView);
 
   function closeOnlineModal() {
     modal.classList.remove('on');
@@ -2487,8 +2501,14 @@ export function initGameUI(hooks) {
   });
   $('btnReplayBackHome')?.addEventListener('click', () => hooks.returnToHome());
 
+  $('btnEndReturnRoom')?.addEventListener('click', () => {
+    hideMatchEndOverlay();
+    hooks.returnToHome();
+    openOnlineRoomPanel?.();
+  });
   $('btnEndHome')?.addEventListener('click', () => {
     hideMatchEndOverlay();
+    leaveCurrentOnlineRoom?.();
     hooks.returnToHome();
   });
   $('btnEndRematch')?.addEventListener('click', () => {
