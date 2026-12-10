@@ -20,7 +20,13 @@ import { WebSocketServer } from 'ws';
 import { CompilerQueue } from './server/compiler_queue.mjs';
 import { ArenaDB, isBotEvaluating } from './server/db.mjs';
 import { EngineProc, buildNextSeriesHistory } from './server/engine_proc.mjs';
-import { loadPlayerBots, startPlayerBots } from './server/player_bots.mjs';
+import {
+  getPlayerBotLoadout,
+  loadPlayerBots,
+  normalizeLoadout,
+  probePlayerBotLoadouts,
+  startPlayerBots,
+} from './server/player_bots.mjs';
 import { encodeBinaryFrame } from './server/protocol.mjs';
 import { DEFAULT_ELO, DEFAULT_RD, DEFAULT_VOL, updateGlicko2 } from './server/rating.mjs';
 import { SandboxBot } from './server/sandbox_bot.mjs';
@@ -108,8 +114,9 @@ function getQuota() {
     playingRooms,
     waitingRooms,
     maxRooms: MAX_ROOMS,
-    // 玩家在大厅、房间和对局中共用一个连接。
+    // 玩家在大厅、房间和对局中共用一个连接（含官方玩家 Bot）。
     onlineUsers: countOnlinePlayers(),
+    realOnlineUsers: countRealOnlinePlayers(),
     queueDepth: compilerQueue.depth,
     matchQueueLength: matchQueue.length,
   };
@@ -156,6 +163,10 @@ function isRealPlayerSeat(seat) {
 }
 
 function countOnlinePlayers() {
+  return players.size;
+}
+
+function countRealOnlinePlayers() {
   return [...players.values()].filter((conn) => !conn.playerBot).length;
 }
 
@@ -223,7 +234,11 @@ function serializeRoomDetail(r, viewerSlot = -1) {
       charId: s.charId || 'auto',
       teamTag: s.teamTag || 'X',
       loadout: (s.type === 'human' && viewerTeam >= 0 && (slot < 3 ? 0 : 1) === viewerTeam)
-        ? (s.loadout || { body: 1, main: 2, sub: 0, move: 0, def: 0, ult: 0 })
+        ? normalizeLoadout(
+          s.playerBot
+            ? (s.loadout && Number.isFinite(Number(s.loadout.body)) ? s.loadout : getPlayerBotLoadout(s.playerBot, slot))
+            : s.loadout
+        )
         : null,
     } : null)),
   };
@@ -404,17 +419,12 @@ function removePlayerFromRoom(conn, reason) {
   }
   const remaining = r.seats.filter((s) => s && s.type === 'human');
   const remainingReal = remaining.filter(isRealPlayerSeat);
-  const lastRealLeft = !conn.playerBot && remainingReal.length === 0;
-  if (remaining.length === 0 || (lastRealLeft && (!r.playerBotRoom || r.inGame || wasQueued))) {
+  if (remaining.length === 0) {
     r.stopping = true;
     if (r.seriesTimer) { clearTimeout(r.seriesTimer); r.seriesTimer = null; }
     if (r.bpAbort) r.bpAbort();
     const qi = matchQueue.indexOf(r.id);
     if (qi >= 0) matchQueue.splice(qi, 1);
-    for (const seat of remaining) {
-      const botConn = players.get(seat.connId);
-      if (botConn) botConn.roomId = null;
-    }
     rooms.delete(r.id);
     logEvent('room_closed', { reason: 'empty' }, r);
     processMatchQueue();
@@ -434,7 +444,7 @@ function removePlayerFromRoom(conn, reason) {
       r.seriesGapDeadline = 0;
       for (const s of r.seats) {
         if (s?.type === 'human') {
-          s.ready = Boolean(s.playerBot) || s.connId === r.hostConnId;
+          s.ready = (s.connId === r.hostConnId);
           s.unreadyDeadline = 0;
         }
       }
@@ -595,26 +605,95 @@ async function runBpPhase(room, engine, bots, initLoadouts) {
   const votes = new Map(); // slot -> targetSlot (-1 = 不换, or teammate slot)
   let voteDoneResolve = null;
   const voteDonePromise = new Promise((r) => { voteDoneResolve = r; });
+  const bpTimers = new Set();
+
+  const clearBpTimers = () => {
+    for (const t of bpTimers) clearTimeout(t);
+    bpTimers.clear();
+  };
+
+  const getAllyPlayerBotSlots = (tm) => {
+    const out = [];
+    for (let i = tm * 3; i < tm * 3 + 3; i++) {
+      if (room.seats[i]?.playerBot) out.push(i);
+    }
+    return out;
+  };
+
+  const getTeamRealPreference = (tm) => {
+    const counts = new Map();
+    for (let i = tm * 3; i < tm * 3 + 3; i++) {
+      if (!isRealPlayerSeat(room.seats[i]) || !votes.has(i)) continue;
+      const tg = votes.get(i);
+      counts.set(tg, (counts.get(tg) || 0) + 1);
+    }
+    let best = -1;
+    let bestCnt = 0;
+    let tied = false;
+    for (const [tg, cnt] of counts.entries()) {
+      if (cnt > bestCnt) {
+        bestCnt = cnt;
+        best = tg;
+        tied = false;
+      } else if (cnt === bestCnt) {
+        tied = true;
+      }
+    }
+    return bestCnt > 0 && !tied ? best : -1;
+  };
+
+  const allVoteSlotsDone = () => {
+    const curHumans = [];
+    for (let i = 0; i < 6; i++) if (isRealPlayerSeat(room.seats[i])) curHumans.push(i);
+    if (curHumans.length === 0) return true;
+    if (!curHumans.every((i) => votes.has(i))) return false;
+    for (let tm = 0; tm < 2; tm++) {
+      const hasReal = curHumans.some((i) => (i < 3 ? 0 : 1) === tm);
+      if (!hasReal) continue;
+      for (const bs of getAllyPlayerBotSlots(tm)) {
+        if (!votes.has(bs)) return false;
+      }
+    }
+    return true;
+  };
+
+  const castVote = (voterSlot, targetSlot) => {
+    const tm = voterSlot < 3 ? 0 : 1;
+    const validTarget = targetSlot === -1 || (targetSlot >= tm * 3 && targetSlot < tm * 3 + 3);
+    if (!validTarget) return;
+    votes.set(voterSlot, targetSlot);
+    broadcastToRoom(room, {
+      type: 'bp_vote_update',
+      votes: Object.fromEntries(votes),
+    });
+    if (allVoteSlotsDone()) voteDoneResolve?.();
+  };
+
+  const scheduleTeamBotVotes = (tm, delayMin, delayMax) => {
+    const botSlots = getAllyPlayerBotSlots(tm);
+    for (const bs of botSlots) {
+      const delay = delayMin + Math.floor(Math.random() * Math.max(1, delayMax - delayMin + 1));
+      const t = setTimeout(() => {
+        bpTimers.delete(t);
+        if (room.stopping || room.bpState?.stage !== 'vote') return;
+        const pref = getTeamRealPreference(tm);
+        castVote(bs, pref);
+      }, delay);
+      bpTimers.add(t);
+    }
+  };
 
   room.bpState = {
     stage: 'vote',
     onVote: (voterSlot, targetSlot) => {
-      const tm = voterSlot < 3 ? 0 : 1;
-      const validTarget = targetSlot === -1 || (targetSlot >= tm * 3 && targetSlot < tm * 3 + 3);
-      if (!validTarget) return;
-      votes.set(voterSlot, targetSlot);
-      broadcastToRoom(room, {
-        type: 'bp_vote_update',
-        votes: Object.fromEntries(votes),
-      });
-      const curHumans = [];
-      for (let i = 0; i < 6; i++) if (isRealPlayerSeat(room.seats[i])) curHumans.push(i);
-      if (curHumans.length === 0 || curHumans.every((i) => votes.has(i))) voteDoneResolve?.();
+      castVote(voterSlot, targetSlot);
+      if (isRealPlayerSeat(room.seats[voterSlot])) {
+        const tm = voterSlot < 3 ? 0 : 1;
+        scheduleTeamBotVotes(tm, 400, 1100);
+      }
     },
     onHumanLeft: () => {
-      const curHumans = [];
-      for (let i = 0; i < 6; i++) if (isRealPlayerSeat(room.seats[i])) curHumans.push(i);
-      if (curHumans.length === 0 || curHumans.every((i) => votes.has(i))) voteDoneResolve?.();
+      if (allVoteSlotsDone()) voteDoneResolve?.();
     },
   };
 
@@ -626,17 +705,28 @@ async function runBpPhase(room, engine, bots, initLoadouts) {
     series: room.series || null,
   });
 
+  // 若真人较久未表态，同队玩家 Bot 在倒计时中段自然先投出“不换装”票（真人后续表态会触发跟投）
+  for (let tm = 0; tm < 2; tm++) {
+    if (humanSlots.some((s) => (s < 3 ? 0 : 1) === tm)) {
+      const idleMin = Math.min(3500, Math.max(1000, Math.floor(BP_VOTE_MS * 0.35)));
+      const idleMax = Math.min(5500, Math.max(idleMin, Math.floor(BP_VOTE_MS * 0.55)));
+      scheduleTeamBotVotes(tm, idleMin, idleMax);
+    }
+  }
+
   await Promise.race([voteDonePromise, delayAbortable(BP_VOTE_MS, room)]);
+  clearBpTimers();
   if (room.stopping) return null;
 
-  // 统计两队投票结果
+  // 统计两队投票结果（真人与同队玩家 Bot 共同计票）
   const teamSwapTarget = [-1, -1];
   for (let tm = 0; tm < 2; tm++) {
     const teamHumans = humanSlots.filter((s) => (s < 3 ? 0 : 1) === tm);
     if (teamHumans.length === 0) continue; // 纯 Bot 队交由 Bot 自己决定
+    const voters = [...teamHumans, ...getAllyPlayerBotSlots(tm).filter((bs) => votes.has(bs))];
     const counts = new Map();
-    for (const hs of teamHumans) {
-      const v = votes.has(hs) ? votes.get(hs) : -1;
+    for (const vs of voters) {
+      const v = votes.has(vs) ? votes.get(vs) : -1;
       counts.set(v, (counts.get(v) || 0) + 1);
     }
     let bestTarget = -1;
@@ -956,7 +1046,7 @@ async function runSingleMatch(room) {
       const isPurePvP = sideA.humans === 3 && sideB.humans === 3;
       const isPurePvE = (sideA.humans >= 1 && sideA.bots + sideA.humans === 3 && sideB.bots === 3) ||
                         (sideB.humans >= 1 && sideB.bots + sideB.humans === 3 && sideA.bots === 3);
-      const eloMode = playerBotCount ? null : (isPurePvP ? 'pvp' : (isPurePvE ? 'pve' : null));
+      const eloMode = isPurePvP ? 'pvp' : (isPurePvE ? 'pve' : null);
 
       const teamAvg = (startSlot, mode) => {
         let sumElo = 0, sumRd = 0;
@@ -1018,7 +1108,7 @@ async function runSingleMatch(room) {
         }
       }
 
-      if (hadRealPlayers) {
+      if (hadRealPlayers || eloMode) {
         db.humanMatches.push({
           t: Date.now(),
           mode: eloMode || 'casual',
@@ -1057,7 +1147,7 @@ async function runSingleMatch(room) {
       if (seat?.type === 'human') {
         if (seriesEnded) {
           // 整场对战结束后不可直接重开，非房主回到房间并重置为未准备
-          seat.ready = Boolean(seat.playerBot) || seat.connId === room.hostConnId;
+          seat.ready = (seat.connId === room.hostConnId);
           seat.unreadyDeadline = 0;
         }
         const conn = players.get(seat.connId);
@@ -1092,6 +1182,7 @@ async function runSingleMatch(room) {
       room.inGame = false;
       room.phase = 'lobby';
       room.matchStartedAt = 0;
+      room.lastMatchEndedAt = Date.now();
       room.series = null;
       room.seriesNextReady = null;
       room.seriesGapDeadline = 0;
@@ -1120,6 +1211,11 @@ function scheduleNextSeriesGame(room) {
     room.seats[0], room.seats[1], room.seats[2],
   ];
   room.seats = nextSeats;
+  for (let s = 0; s < 6; s++) {
+    if (room.seats[s]?.playerBot) {
+      room.seats[s].loadout = getPlayerBotLoadout(room.seats[s].playerBot, s);
+    }
+  }
   room.series.gameIndex += 1;
   room.inGame = true;
   room.phase = 'series_gap';
@@ -1646,7 +1742,7 @@ function attachPlayerConnection(ws, playerBot) {
         name: pName,
         elo: pElo,
         charId: pChar,
-        loadout: prof.loadout || {},
+        loadout: playerBot ? getPlayerBotLoadout(playerBot, 0) : normalizeLoadout(prof.loadout),
         ready: true,
         unreadyDeadline: 0,
         teamTag: 'X',
@@ -1668,6 +1764,7 @@ function attachPlayerConnection(ws, playerBot) {
         series: null,
         seriesTimer: null,
         lastActivityAt: Date.now(),
+        lastMatchEndedAt: 0,
         idleWarnSentAt: 0,
       };
       const preset = msg.preset || (msg.mode === 'pvp6' ? 'pvp6' : 'coop3v3');
@@ -1706,8 +1803,8 @@ function attachPlayerConnection(ws, playerBot) {
         name: String(prof.name || plObj?.name || conn.name || 'Player').trim().slice(0, 16) || 'Player',
         elo: Math.round(plObj?.pvpElo ?? plObj?.elo ?? DEFAULT_ELO),
         charId: prof.charId || plObj?.charId || 'auto',
-        loadout: prof.loadout || {},
-        ready: Boolean(playerBot),
+        loadout: playerBot ? getPlayerBotLoadout(playerBot, emptyIdx) : normalizeLoadout(prof.loadout),
+        ready: false,
         unreadyDeadline: 0,
         teamTag: emptyIdx < 3 ? 'X' : 'Y',
       };
@@ -1756,6 +1853,7 @@ function attachPlayerConnection(ws, playerBot) {
       if (target >= 0 && target < 6 && room.seats[target] === null) {
         const seat = room.seats[mySlot];
         seat.teamTag = target < 3 ? 'X' : 'Y';
+        if (seat.playerBot) seat.loadout = getPlayerBotLoadout(seat.playerBot, target);
         room.seats[target] = seat;
         room.seats[mySlot] = null;
         touchRoom(room);
@@ -1840,6 +1938,7 @@ function attachPlayerConnection(ws, playerBot) {
       const targetConn = players.get(targetSeat.connId);
       if (targetConn) {
         targetConn.roomId = null;
+        targetConn.onKickedFromRoom?.(room.id);
         sendJson(targetConn.ws, { type: 'room_kicked', reason: '你已被房主移出房间。' });
         sendJson(targetConn.ws, {
           type: 'lobby',
@@ -1923,7 +2022,7 @@ function attachPlayerConnection(ws, playerBot) {
       room.seriesGapDeadline = 0;
       for (const s of room.seats) {
         if (s?.type === 'human') {
-          s.ready = Boolean(s.playerBot) || s.connId === room.hostConnId;
+          s.ready = (s.connId === room.hostConnId);
           s.unreadyDeadline = 0;
         }
       }
@@ -1969,10 +2068,11 @@ function attachPlayerConnection(ws, playerBot) {
   return conn;
 }
 
-server.listen(PORT, () => {
+server.listen(PORT, async () => {
   console.log(`[HexArena Online] 原生权威服务启动成功 | 端口=${PORT} | 对局真人限额=${MAX_ACTIVE_PLAYERS} | 对局AI限额=${MAX_ACTIVE_BOTS} | 隐式等待房上限=${MAX_ROOMS} | 单账号防多开=${DEBUG_ALLOW_MULTI ? '关闭(调试)' : '开启'}`);
   console.log(`[HexArena Online] 引擎=${ENGINE_BIN} | 编译器=${compilerQueue.gxx || '无'} | em++=${compilerQueue.emxx || '未安装(可选)'}`);
   if (playerBotsConfig) {
+    await probePlayerBotLoadouts(playerBotsConfig, ENGINE_BIN, { logEvent });
     startPlayerBots(playerBotsConfig, {
       db, players, rooms, logEvent,
       connect: (profile) => attachPlayerConnection(null, profile),

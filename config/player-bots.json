@@ -5,7 +5,14 @@
     "idleMatchMs": 300000,
     "createRoomMs": 30000,
     "joinRoomMs": 15000,
-    "joinBusyRoomMs": 60000
+    "joinBusyRoomMs": 60000,
+    "lastSeatHoldMs": 45000,
+    "readyDelayMinMs": 2500,
+    "readyDelayMaxMs": 6500,
+    "startDelayMinMs": 1500,
+    "startDelayMaxMs": 3500,
+    "leaveAfterMatchMinMs": 3000,
+    "leaveAfterMatchMaxMs": 8000
   },
   "players": [
     {

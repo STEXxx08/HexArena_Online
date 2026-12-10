@@ -1,16 +1,34 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { EngineProc } from './engine_proc.mjs';
+import { SandboxBot } from './sandbox_bot.mjs';
 
 const PRESETS = new Map([
   ['coop3v3', 3],
   ['coop_2v3_1bot', 2],
 ]);
 
+export const DEFAULT_LOADOUT = Object.freeze({
+  body: 1,
+  main: 2,
+  sub: 0,
+  move: 0,
+  def: 0,
+  ult: 0,
+});
+
 const DEFAULTS = {
   idleMatchMs: 300000,
   createRoomMs: 30000,
   joinRoomMs: 15000,
   joinBusyRoomMs: 60000,
+  lastSeatHoldMs: 45000,
+  readyDelayMinMs: 2500,
+  readyDelayMaxMs: 6500,
+  startDelayMinMs: 1500,
+  startDelayMaxMs: 3500,
+  leaveAfterMatchMinMs: 3000,
+  leaveAfterMatchMaxMs: 8000,
 };
 
 function readInteger(value, fallback, min, label) {
@@ -32,6 +50,41 @@ function readOpponents(value, label) {
     return { type: 'ids', ids: rule.ids };
   }
   throw new Error(`${label} 必须是 random、top、bottom 或带 ids 的 ids 规则`);
+}
+
+export function normalizeLoadout(raw) {
+  if (!raw || typeof raw !== 'object' || !Number.isFinite(Number(raw.body))) {
+    return { ...DEFAULT_LOADOUT };
+  }
+  return {
+    body: Number(raw.body) | 0,
+    main: Number(raw.main ?? DEFAULT_LOADOUT.main) | 0,
+    sub: Number(raw.sub ?? DEFAULT_LOADOUT.sub) | 0,
+    move: Number(raw.move ?? DEFAULT_LOADOUT.move) | 0,
+    def: Number(raw.def ?? DEFAULT_LOADOUT.def) | 0,
+    ult: Number(raw.ult ?? DEFAULT_LOADOUT.ult) | 0,
+  };
+}
+
+export function parseLoadoutLine(line) {
+  const parts = String(line || '').trim().split(/\s+/);
+  if (parts.length < 6) return null;
+  const nums = parts.slice(0, 6).map((v) => Number(v));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 16)) return null;
+  return {
+    body: nums[0],
+    main: nums[1],
+    sub: nums[2],
+    move: nums[3],
+    def: nums[4],
+    ult: nums[5],
+  };
+}
+
+export function getPlayerBotLoadout(playerBot, slot = 0) {
+  const idx = ((Number(slot) || 0) % 3 + 3) % 3;
+  const raw = playerBot?.slotLoadouts?.[idx];
+  return normalizeLoadout(raw);
 }
 
 export function loadPlayerBots(configFile) {
@@ -72,23 +125,98 @@ export function loadPlayerBots(configFile) {
     for (const [key, fallback] of Object.entries(DEFAULTS)) {
       policy[key] = readInteger(profile[key] ?? config.defaults?.[key], fallback, 0, `${label}.${key}`);
     }
+    if (policy.readyDelayMaxMs < policy.readyDelayMinMs) {
+      policy.readyDelayMaxMs = policy.readyDelayMinMs;
+    }
+    if (policy.startDelayMaxMs < policy.startDelayMinMs) {
+      policy.startDelayMaxMs = policy.startDelayMinMs;
+    }
+    if (policy.leaveAfterMatchMaxMs < policy.leaveAfterMatchMinMs) {
+      policy.leaveAfterMatchMaxMs = policy.leaveAfterMatchMinMs;
+    }
+
     return {
-      id, name: name.trim(), binaryPath,
+      id,
+      name: name.trim(),
+      binaryPath,
       charId: typeof profile.charId === 'string' ? profile.charId.slice(0, 40) : 'auto',
       reserve: profile.reserve === true,
       opponents: readOpponents(profile.opponents, `${label}.opponents`),
+      slotLoadouts: [
+        { ...DEFAULT_LOADOUT },
+        { ...DEFAULT_LOADOUT },
+        { ...DEFAULT_LOADOUT },
+      ],
       ...policy,
     };
   });
   return {
-    players, idlePresets,
+    players,
+    idlePresets,
     busyAt: readInteger(config.busyAt, 6, 1, 'busyAt'),
     tickMs: readInteger(config.tickMs, 500, 50, 'tickMs'),
   };
 }
 
+/**
+ * 启动时探测各玩家 Bot 在队内 1/2/3 号位实际输出的初始配装，
+ * 以便在大厅等待房中直接向队友展示真实配装。
+ */
+export async function probePlayerBotLoadouts(config, engineBin, { logEvent } = {}) {
+  if (!config?.players?.length || !engineBin) return;
+  const engine = new EngineProc(engineBin);
+  try {
+    await engine.request({
+      cmd: 'create',
+      seed: '1',
+      steps: 3000,
+      humanMask: 0,
+      names: ['A1', 'A2', 'A3', 'B1', 'B2', 'B3'],
+    });
+    const headers = [];
+    for (let slot = 0; slot < 3; slot++) {
+      const hdr = await engine.request({ cmd: 'init_header', slot });
+      headers.push(hdr.text);
+    }
+    for (const profile of config.players) {
+      const probed = await Promise.all([0, 1, 2].map(async (slot) => {
+        const bot = new SandboxBot(profile.binaryPath, { nice: 10, maxTimeouts: 5 });
+        try {
+          bot.pushInput(headers[slot]);
+          const line = await bot.readOutputLine(2500, '');
+          return parseLoadoutLine(line) || { ...DEFAULT_LOADOUT };
+        } catch (_) {
+          return { ...DEFAULT_LOADOUT };
+        } finally {
+          try { bot.close(); } catch (_) {}
+        }
+      }));
+      profile.slotLoadouts = probed;
+    }
+  } catch (err) {
+    logEvent?.('player_bot_loadout_probe_failed', { error: err?.message || String(err) });
+  } finally {
+    try { engine.close(); } catch (_) {}
+  }
+}
+
 function randomItem(items) {
+  if (!items.length) return null;
   return items[Math.floor(Math.random() * items.length)];
+}
+
+function randomBetween(minMs, maxMs) {
+  const lo = Math.max(0, Number(minMs) || 0);
+  const hi = Math.max(lo, Number(maxMs) || lo);
+  if (hi <= lo) return lo;
+  return lo + Math.floor(Math.random() * (hi - lo + 1));
+}
+
+function jitterMs(baseMs, spread = 0.25) {
+  const base = Math.max(0, Number(baseMs) || 0);
+  if (base === 0) return 0;
+  const factor = 1 + (Math.random() * 2 - 1) * spread;
+  return Math.max(0, Math.round(base * factor));
 }
 
 function chooseOpponent(db, rule) {
@@ -101,23 +229,38 @@ function chooseOpponent(db, rule) {
 }
 
 function isWaiting(room) {
-  return room && !room.inGame && room.phase === 'lobby' && !room.series?.active;
+  return Boolean(room && !room.inGame && room.phase === 'lobby' && !room.series?.active);
 }
 
 function roomHasRealPlayer(room) {
   return room.seats.some((seat) => seat?.type === 'human' && !seat.playerBot);
 }
 
-function canJoinRoom(room) {
-  const emptySeats = room.seats.filter((seat) => !seat).length;
-  return emptySeats > 0 && (roomHasRealPlayer(room) || (room.playerBotRoom && emptySeats > 1));
+function isRoomWindingDown(room) {
+  return Boolean(isWaiting(room) && room.lastMatchEndedAt > 0 && !roomHasRealPlayer(room));
 }
 
 // 公共房间动作与浏览器共享同一套消息处理器。
 export function startPlayerBots(config, { db, players, rooms, connect, canStartPractice, logEvent }) {
   const connections = config.players.map(connect);
-  const vacancySince = new Map();
+  const kickedRooms = new Map(); // connId -> Set<roomId>
+  for (const conn of connections) {
+    conn.onKickedFromRoom = (roomId) => {
+      let set = kickedRooms.get(conn.id);
+      if (!set) {
+        set = new Set();
+        kickedRooms.set(conn.id, set);
+      }
+      set.add(String(roomId));
+    };
+  }
+
+  const readyPlans = new Map(); // connId -> { roomId, at }
+  const leavePlans = new Map(); // connId -> { roomId, at }
+  const startPlans = new Map(); // roomId -> { at, activityAt }
+  const joinPlans = new Map();  // roomId -> { at, emptySeats, holdLastSeat, busy }
   const failedStarts = new WeakMap();
+
   let idleSince = null;
   let lobbySince = null;
 
@@ -127,7 +270,11 @@ export function startPlayerBots(config, { db, players, rooms, connect, canStartP
     const withdraw = Math.max(0, realCount - config.busyAt);
     const kept = optional.slice(0, Math.max(0, optional.length - withdraw));
     for (const conn of optional.slice(kept.length)) {
-      if (isWaiting(rooms.get(conn.roomId))) conn.dispatch({ type: 'leave_room' });
+      if (isWaiting(rooms.get(conn.roomId))) {
+        readyPlans.delete(conn.id);
+        leavePlans.delete(conn.id);
+        conn.dispatch({ type: 'leave_room' });
+      }
     }
     return [...reserve, ...kept];
   }
@@ -138,7 +285,17 @@ export function startPlayerBots(config, { db, players, rooms, connect, canStartP
       logEvent('player_bot_no_opponent', { playerId: host.playerId, preset, practice });
       return null;
     }
-    host.dispatch({ type: 'create_room', preset, botId: opponent.id, practice });
+    host.dispatch({
+      type: 'create_room',
+      preset,
+      botId: opponent.id,
+      practice,
+      profile: {
+        name: host.name,
+        charId: host.charId,
+        loadout: getPlayerBotLoadout(host.playerBot, 0),
+      },
+    });
     const room = rooms.get(host.roomId);
     if (room) {
       logEvent('player_bot_room_created', { playerId: host.playerId, preset, opponentId: opponent.id, practice }, room);
@@ -147,87 +304,231 @@ export function startPlayerBots(config, { db, players, rooms, connect, canStartP
   }
 
   function joinRoom(conn, room) {
-    conn.dispatch({ type: 'join_room', roomId: room.id });
+    const emptyIdx = room.seats.findIndex((seat) => seat === null);
+    if (emptyIdx < 0) return false;
+    conn.dispatch({
+      type: 'join_room',
+      roomId: room.id,
+      profile: {
+        name: conn.name,
+        charId: conn.charId,
+        loadout: getPlayerBotLoadout(conn.playerBot, emptyIdx),
+      },
+    });
     return conn.roomId === room.id;
   }
 
   function startReadyRoom(room) {
     const host = players.get(room.hostConnId);
-    if (!host?.playerBot || !room.seats.every((seat) => seat?.ready)) return;
-    if (failedStarts.has(room) && failedStarts.get(room) === room.lastActivityAt) return;
+    if (!host?.playerBot || room.seats.some((seat) => seat === null)) return false;
+    if (!room.seats.every((seat) => seat?.ready)) return false;
+    if (failedStarts.has(room) && failedStarts.get(room) === room.lastActivityAt) return false;
     host.dispatch({ type: 'start_match' });
-    if (isWaiting(room)) failedStarts.set(room, room.lastActivityAt);
-    else failedStarts.delete(room);
+    if (isWaiting(room)) {
+      failedStarts.set(room, room.lastActivityAt);
+      return false;
+    }
+    failedStarts.delete(room);
+    return true;
   }
 
-  function closeBotRoom(room) {
-    for (const conn of connections) {
-      if (conn.roomId === room.id) conn.dispatch({ type: 'leave_room' });
+  function cleanupStaleMaps() {
+    for (const roomId of joinPlans.keys()) {
+      if (!rooms.has(roomId)) joinPlans.delete(roomId);
+    }
+    for (const roomId of startPlans.keys()) {
+      if (!rooms.has(roomId)) startPlans.delete(roomId);
+    }
+    for (const set of kickedRooms.values()) {
+      for (const roomId of set) {
+        if (!rooms.has(roomId)) set.delete(roomId);
+      }
     }
   }
 
   function tick() {
     const now = Date.now();
+    cleanupStaleMaps();
+
     const realPlayers = [...players.values()].filter((conn) => !conn.playerBot);
-    const lobbyCount = realPlayers.filter((conn) => !conn.roomId).length;
+    const lobbyRealCount = realPlayers.filter((conn) => !conn.roomId).length;
     const realCount = realPlayers.length;
 
-    for (const room of rooms.values()) {
-      if (isWaiting(room) && room.playerBotRoom && (!realCount || room.playerBotPractice)) {
-        closeBotRoom(room);
+    const available = availableBots(realCount);
+
+    // 1. 处理已在等待房内的玩家 Bot：赛后散场离开、拟人延迟准备、房主延迟开局
+    for (const conn of connections) {
+      const room = conn.roomId ? rooms.get(conn.roomId) : null;
+      if (!isWaiting(room)) {
+        readyPlans.delete(conn.id);
+        leavePlans.delete(conn.id);
+        continue;
+      }
+
+      if (isRoomWindingDown(room)) {
+        // 刚打完一局且房内已无真人：模拟停留几秒看结算后陆续离开，房间自然空掉解散
+        readyPlans.delete(conn.id);
+        let plan = leavePlans.get(conn.id);
+        if (!plan || plan.roomId !== room.id) {
+          plan = {
+            roomId: room.id,
+            at: now + randomBetween(conn.playerBot.leaveAfterMatchMinMs, conn.playerBot.leaveAfterMatchMaxMs),
+          };
+          leavePlans.set(conn.id, plan);
+        }
+        if (now >= plan.at) {
+          leavePlans.delete(conn.id);
+          conn.dispatch({ type: 'leave_room' });
+        }
+        continue;
+      }
+
+      // 房内有真人或是新开等待房：取消任何赛后离房计划
+      leavePlans.delete(conn.id);
+
+      const seat = room.seats.find((s) => s?.connId === conn.id);
+      if (!seat || seat.connId === room.hostConnId || seat.ready) {
+        readyPlans.delete(conn.id);
+        continue;
+      }
+
+      let rPlan = readyPlans.get(conn.id);
+      if (!rPlan || rPlan.roomId !== room.id) {
+        const delay = randomBetween(conn.playerBot.readyDelayMinMs, conn.playerBot.readyDelayMaxMs);
+        let at = now + delay;
+        if (seat.unreadyDeadline > 0) {
+          at = Math.min(at, Math.max(now, seat.unreadyDeadline - 2000));
+        }
+        rPlan = { roomId: room.id, at };
+        readyPlans.set(conn.id, rPlan);
+      } else if (seat.unreadyDeadline > 0 && rPlan.at > seat.unreadyDeadline - 2000) {
+        rPlan.at = Math.max(now, seat.unreadyDeadline - 2000);
+      }
+      if (now >= rPlan.at) {
+        readyPlans.delete(conn.id);
+        conn.dispatch({ type: 'toggle_ready' });
       }
     }
 
-    const available = availableBots(realCount);
-    if (!realCount) {
+    // 房主为玩家 Bot 且满员全员准备时，短暂停顿后开局
+    for (const room of rooms.values()) {
+      if (!isWaiting(room) || isRoomWindingDown(room)) {
+        startPlans.delete(room.id);
+        continue;
+      }
+      const host = players.get(room.hostConnId);
+      const canStart = Boolean(
+        host?.playerBot &&
+        room.seats.every((seat) => seat !== null && seat.ready)
+      );
+      if (!canStart) {
+        startPlans.delete(room.id);
+        continue;
+      }
+      let sPlan = startPlans.get(room.id);
+      if (!sPlan || sPlan.activityAt !== room.lastActivityAt) {
+        sPlan = {
+          activityAt: room.lastActivityAt,
+          at: now + randomBetween(host.playerBot.startDelayMinMs, host.playerBot.startDelayMaxMs),
+        };
+        startPlans.set(room.id, sPlan);
+      }
+      if (now >= sPlan.at) {
+        startPlans.delete(room.id);
+        startReadyRoom(room);
+      }
+    }
+
+    // 2. 对所有正在等人的等待房执行统一补位（不管房主是真人还是玩家 Bot、也不管真人是否断连）
+    const busy = lobbyRealCount >= 2 || realCount >= config.busyAt;
+    const activeJoinRoomIds = new Set();
+    for (const room of rooms.values()) {
+      if (!isWaiting(room) || isRoomWindingDown(room)) continue;
+      const emptySeats = room.seats.filter((seat) => seat === null).length;
+      if (emptySeats <= 0) continue;
+
+      activeJoinRoomIds.add(room.id);
+      const hasReal = roomHasRealPlayer(room);
+      // 仅当有真人在线且房间内暂无真人、且只剩最后 1 个空位时，先多留一段时间给真人加入；
+      // 若超过 lastSeatHoldMs 真人仍未进来，或真人已下线，就正常补满最后一位开打。
+      const holdLastSeat = !hasReal && emptySeats === 1 && realCount > 0;
+
+      let jPlan = joinPlans.get(room.id);
+      const eligible = available.filter((conn) =>
+        !conn.roomId && !kickedRooms.get(conn.id)?.has(room.id)
+      );
+      if (!eligible.length) {
+        joinPlans.delete(room.id);
+        continue;
+      }
+
+      const sampleBot = eligible[0].playerBot;
+      const normalBase = busy ? sampleBot.joinBusyRoomMs : sampleBot.joinRoomMs;
+      const targetBase = holdLastSeat ? Math.max(normalBase, sampleBot.lastSeatHoldMs) : normalBase;
+
+      if (!jPlan || jPlan.emptySeats !== emptySeats || jPlan.busy !== busy) {
+        jPlan = {
+          emptySeats,
+          holdLastSeat,
+          busy,
+          at: now + jitterMs(targetBase),
+        };
+        joinPlans.set(room.id, jPlan);
+      } else if (jPlan.holdLastSeat && !holdLastSeat) {
+        // 真人刚刚断连或已有人进入，不再额外死等 lastSeatHoldMs，按正常补位节奏尽快补满
+        jPlan.holdLastSeat = false;
+        jPlan.at = Math.min(jPlan.at, now + jitterMs(normalBase));
+      } else if (!jPlan.holdLastSeat && holdLastSeat) {
+        jPlan.holdLastSeat = true;
+        jPlan.at = Math.max(jPlan.at, now + jitterMs(targetBase));
+      }
+
+      if (now >= jPlan.at) {
+        const chosen = randomItem(eligible);
+        if (chosen && joinRoom(chosen, room)) {
+          joinPlans.delete(room.id);
+        }
+      }
+    }
+    for (const roomId of joinPlans.keys()) {
+      if (!activeJoinRoomIds.has(roomId)) joinPlans.delete(roomId);
+    }
+
+    // 3. 建房逻辑：统一走正常创建等待房 → 由步骤 2 陆续补位 → 准备 → 开打
+    const hasOpenWaitingRoom = [...rooms.values()].some((room) =>
+      isWaiting(room) && !isRoomWindingDown(room)
+    );
+
+    if (realCount === 0) {
       lobbySince = null;
-      vacancySince.clear();
+      // 只要场上还有任意活跃房间（等待补位或对局中），就等它打完散场后再重新算无人间隔
+      if (rooms.size > 0) {
+        idleSince = null;
+        return;
+      }
       idleSince ??= now;
       const free = available.filter((conn) => !conn.roomId);
       const presets = config.idlePresets.filter((preset) => PRESETS.get(preset) <= free.length);
       const hosts = free.filter((conn) => now - idleSince >= conn.playerBot.idleMatchMs);
-      if (!presets.length || !hosts.length || !canStartPractice() ||
-          [...rooms.values()].some((room) => room.playerBotPractice)) return;
+      if (!presets.length || !hosts.length || !canStartPractice()) return;
+
       const preset = randomItem(presets);
       const host = randomItem(hosts);
-      const room = createRoom(host, preset, true);
-      // 对手缺失时等下一次周期，避免反复建房。
       idleSince = now;
-      if (!room) return;
-      const teammates = free.filter((conn) => conn !== host).slice(0, PRESETS.get(preset) - 1);
-      for (const conn of teammates) joinRoom(conn, room);
-      startReadyRoom(room);
-      if (isWaiting(room)) closeBotRoom(room);
+      createRoom(host, preset, true);
       return;
     }
 
     idleSince = null;
-    const candidates = [...rooms.values()].filter((room) => isWaiting(room) && canJoinRoom(room));
-    const openIds = new Set(candidates.map((room) => room.id));
-    for (const id of vacancySince.keys()) {
-      if (!openIds.has(id)) vacancySince.delete(id);
+    if (lobbyRealCount < 1 || lobbyRealCount > 2) {
+      lobbySince = null;
+      return;
     }
-
-    const busy = lobbyCount >= 2 || realCount >= config.busyAt;
-    for (const room of candidates) {
-      const since = vacancySince.get(room.id) ?? now;
-      vacancySince.set(room.id, since);
-      const eligible = available.filter((conn) => !conn.roomId && now - since >=
-        (busy ? conn.playerBot.joinBusyRoomMs : conn.playerBot.joinRoomMs));
-      const conn = randomItem(eligible);
-      if (conn && joinRoom(conn, room)) vacancySince.set(room.id, now);
-    }
-
-    for (const room of rooms.values()) {
-      if (isWaiting(room) && roomHasRealPlayer(room)) startReadyRoom(room);
-    }
-
-    if (lobbyCount < 1 || lobbyCount > 2) {
+    if (hasOpenWaitingRoom) {
       lobbySince = null;
       return;
     }
     lobbySince ??= now;
-    if ([...rooms.values()].some((room) => isWaiting(room) && players.get(room.hostConnId)?.playerBot)) return;
     const hosts = available.filter((conn) => !conn.roomId && now - lobbySince >= conn.playerBot.createRoomMs);
     const host = randomItem(hosts);
     if (!host) return;
@@ -238,5 +539,8 @@ export function startPlayerBots(config, { db, players, rooms, connect, canStartP
   const timer = setInterval(tick, config.tickMs);
   timer.unref();
   logEvent('player_bots_started', { names: connections.map((conn) => conn.name) });
+  return {
+    stop: () => clearInterval(timer),
+    connections,
+  };
 }
-
