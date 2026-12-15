@@ -33,6 +33,7 @@ export class ArenaDB {
     this.players = new Map();
     this.tokenIndex = new Map(); // tokenHash -> playerId
     this.bots = new Map();
+    this.botSeason = null;
     this.botMatches = [];
     this.humanMatches = [];
     this.dirtyForRefit = false;
@@ -56,6 +57,7 @@ export class ArenaDB {
         for (const b of raw.bots || []) {
           this.bots.set(b.id, b);
         }
+        this.botSeason = raw.botSeason || null;
         this.botMatches = Array.isArray(raw.botMatches) ? raw.botMatches : [];
         this.humanMatches = Array.isArray(raw.humanMatches) ? raw.humanMatches : [];
         this.dirtyForRefit = Boolean(raw.dirtyForRefit);
@@ -93,7 +95,12 @@ export class ArenaDB {
     const wasmSet = new Set(wasmBots.map((b) => b.id));
     const mergedList = nativeBots.length > 0 ? nativeBots : wasmBots;
 
+    this.lineups = new Map();
     for (const item of mergedList) {
+      if (item.team) {
+        const ids = mergedList.filter(b => b.team === item.team).sort((a,b) => a.seat - b.seat).map(b => b.id);
+        this.lineups.set(item.id, { name: item.team, ids });
+      }
       const id = item.id;
       const binFile = path.join(this.binDir, 'bots', item.binary || `${id}${exeSuffix}`);
       const hasNative = fs.existsSync(binFile);
@@ -121,8 +128,8 @@ export class ArenaDB {
           status: hasNative ? 'ready' : 'unavailable',
           error: hasNative ? '' : '缺少原生可执行文件',
           progress: { stage: 'ready', done: 6, total: 6 },
-          elo: seedElo,
-          rd: 110,
+          elo: this.botSeason ? DEFAULT_ELO : seedElo,
+          rd: this.botSeason ? DEFAULT_RD : 110,
           vol: DEFAULT_VOL,
           games: 0,
           wins: 0,
@@ -157,6 +164,7 @@ export class ArenaDB {
       const payload = {
         version: 2,
         savedAt: Date.now(),
+        botSeason: this.botSeason,
         dirtyForRefit: this.dirtyForRefit,
         players: Array.from(this.players.values()),
         bots: Array.from(this.bots.values()),
@@ -319,11 +327,25 @@ export class ArenaDB {
     };
   }
 
-  getBotLeaderboard() {
+  rankedId(id) {
+    return this.lineups?.get(id)?.ids[0] ?? id;
+  }
+
+  rankedPaths(id, binary) {
+    const lineup = this.lineups?.get(id);
+    if (!lineup) return [binary, binary, binary];
+    const paths = lineup.ids.map(member => this.resolveBotBinary(member));
+    if (paths.length !== 3 || paths.some(p => !p)) throw new Error('阵容不完整：' + lineup.name);
+    return paths;
+  }
+
+  getBotLeaderboard({ includeUnplayed = false } = {}) {
     return Array.from(this.bots.values())
-      .filter((b) => b.status === 'ready')
+      .filter(b => b.status === 'ready' && this.rankedId(b.id) === b.id &&
+        (includeUnplayed || !this.botSeason || b.games > 0))
       .sort((a, b) => (b.elo ?? 0) - (a.elo ?? 0))
-      .map((b, idx) => ({ rank: idx + 1, ...this.publicBot(b, { includeSubmission: false }) }));
+      .map((b, idx) => ({ rank: idx + 1, ...this.publicBot(b, { includeSubmission: false }),
+        name: this.lineups?.get(b.id)?.name || b.name }));
   }
 
   getPlayerLeaderboard(mode = 'pvp') {

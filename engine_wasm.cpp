@@ -13,7 +13,7 @@
 //     -sEXPORTED_RUNTIME_METHODS='["UTF8ToString","stringToUTF8","lengthBytesUTF8"]' \
 //     -sEXPORTED_FUNCTIONS='["_malloc","_free","_ha_create","_ha_destroy","_ha_set_record_replay","_ha_get_init_header","_ha_set_init_loadout","_ha_get_draft_loadouts","_ha_set_draft_msg","_ha_get_draft_msgs","_ha_set_req_loadout","_ha_finalize_draft","_ha_get_final_loadouts","_ha_get_start_json","_ha_get_bot_obs","_ha_set_bot_action","_ha_step_tick","_ha_get_stats_json","_ha_export_replay","_ha_is_over"]'
 
-#include "hexarena.hpp"
+#include "maps.hpp"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
@@ -39,7 +39,7 @@ namespace {
 int unit_flags(const Unit& u) {
     int fl = 0;
     if (u.stun_t > 0) fl |= 1 << 0;
-    if (u.windup_t > 0) fl |= 1 << 1;
+    if (u.public_windup_t() > 0) fl |= 1 << 1;
     if (u.recovery_t > 0) fl |= 1 << 2;
     if (u.dash_t > 0) fl |= 1 << 3;
     if (u.deflect_t > 0) fl |= 1 << 4;
@@ -49,11 +49,11 @@ int unit_flags(const Unit& u) {
     if (u.bless_lock_t > 0) fl |= 1 << 8;
     if (u.growth_t > 0) fl |= 1 << 9;
     if (u.phantom_t > 0) fl |= 1 << 10;
-    if (u.haste_t > 0 || u.spawn_haste_t > 0) fl |= 1 << 11;
+    if (Game::effective_speed_cmp(u) > 0) fl |= 1 << 11;
     if (u.overload_t > 0) fl |= 1 << 12;
     if (u.double_ready_t > 0 || u.double_fire_cd > 0 || (u.windup_kind == 3 && u.windup_empowered)) fl |= 1 << 13;
     if (u.empower_blade_t > 0 || (u.windup_kind == 1 && u.windup_empowered)) fl |= 1 << 14;
-    if (u.slow_t > 0) fl |= 1 << 15;
+    if (Game::effective_speed_cmp(u) < 0) fl |= 1 << 15;
     if (u.grievous_t > 0) fl |= 1 << 16;
     return fl;
 }
@@ -74,8 +74,8 @@ std::string state_line(const Game& g) {
             " | %lld %lld %lld %lld %lld %lld %lld %d %lld %d %lld %lld %lld %lld %d %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld",
             u.x, u.y, u.dir, u.hp, u.max_hp, u.shield, u.sp, u.alive ? 1 : 0, u.respawn_t,
             unit_flags(u), u.laser_t, u.laser_dir, u.bounty, u.deflect_dir,
-            u.windup_kind, u.windup_t, u.recovery_t,
-            u.cd_main, u.cd_sub, u.cd_skill, u.cd_move, u.cd_def, u.windup_arg0,
+            u.public_windup_kind(), u.public_windup_t(), u.recovery_t,
+            u.cd_main, u.cd_sub, u.cd_skill, u.cd_move, u.cd_def, u.public_windup_dir(),
             u.kills, u.deaths, u.assists);
         out.append(ub, size_t(un));
     }
@@ -149,11 +149,12 @@ Action world_to_raw_action(const Game& g, int slot, const Action& world_a) {
 }
 
 bool can_human_cast_now(const Game& g, int slot, const Action& raw_a) {
-    if (!raw_a.ok || raw_a.kind < ACT_PRIMARY || raw_a.kind > ACT_ULT) return false;
+    if (!raw_a.ok || raw_a.kind < ACT_PRIMARY || raw_a.kind > ACT_CANCEL_LASER) return false;
     const Unit& u = g.units[slot];
     if (!u.alive || u.stun_t > 0 || u.dash_t > 0) return false;
 
-    if (raw_a.kind == ACT_ULT && u.laser_t > 0) return true;
+    if (raw_a.kind == ACT_CANCEL_LASER) return u.windup_kind == 6;
+    if (raw_a.kind == ACT_ULT && (u.laser_t > 0 || u.windup_kind == 6)) return true;
     if (raw_a.kind == ACT_PRIMARY &&
         (u.windup_kind == 1 || u.windup_kind == 3 || (u.lo.main_w == WEP_SNIPER && u.double_fire_cd > 0))) {
         return true;
@@ -304,13 +305,15 @@ std::unique_ptr<MatchSession> g_sess;
 // ------------------------------------------------------------------ 导出给 JS Web Worker 的 C API
 
 // 1) 创建对局：human_slot = -1 表示全 AI 模式，0..5 表示人类席位；names_pipe 为 "A1|A2|A3|B1|B2|B3"
-HA_API int ha_create(int seed_lo, int seed_hi, int steps, int human_slot, const char* names_pipe) {
+HA_API int ha_create(int seed_lo, int seed_hi, int steps, int human_slot, const char* names_pipe, int map_index) {
     g_sess = std::make_unique<MatchSession>();
     g_sess->seed = (u64(uint32_t(seed_hi)) << 32) | u64(uint32_t(seed_lo));
     if (g_sess->seed == 0) g_sess->seed = 1;
     g_sess->human_slot = (human_slot >= 0 && human_slot < 6) ? human_slot : -1;
 
     Config cfg;
+    if (map_index < 0 || map_index > 2) return 0;
+    select_map(cfg, map_index == 1 ? "riverside" : map_index == 2 ? "crosshair" : "default");
     cfg.steps = std::max<i64>(100, std::min<i64>(7200, steps));
     g_sess->game = std::make_unique<Game>(cfg, g_sess->seed, true);
     if (g_sess->human_slot >= 0) {
@@ -482,8 +485,8 @@ HA_API const char* ha_step_tick(
             }
         }
         if (aim_on != 0 && hu.alive && hu.stun_t == 0 && hu.dash_t == 0) {
-            if (hu.laser_t > 0) {
-                if (human_world.kind != ACT_ULT) {
+            if (hu.laser_t > 0 || hu.windup_kind == 6) {
+                if (human_world.kind != ACT_ULT && human_world.kind != ACT_CANCEL_LASER) {
                     acts[hs] = world_to_raw_action(g, hs, Action{ACT_ULT, aim_dir, 0, 0, 0, true});
                 }
             } else if (hu.windup_t > 0 && (hu.windup_kind == 3 || hu.windup_kind == 4)) {

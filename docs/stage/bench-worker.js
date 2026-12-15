@@ -1,6 +1,6 @@
 // bench-worker.js —— 浏览器端零服务器负载本地快速 Glicko-2 评测 Worker
 
-import createHexArenaEngine from '../wasm/hexarena_engine.js';
+import createHexArenaEngine from '../wasm/hexarena_engine.js?v=20261215.4';
 
 const DEFAULT_ELO = 1500;
 const DEFAULT_RD = 350;
@@ -108,21 +108,21 @@ async function loadFactory(botCfg) {
   const rel = String(botCfg.module || `wasm/bots/${botCfg.id}.js`).replace(/^\.\.\//, '').replace(/^\.\//, '');
   const url = new URL(rel, SITE_ROOT).href;
   if (factoryCache.has(url)) return factoryCache.get(url);
-  const mod = await import(url);
+  const mod = await import(url + '?v=20261215.4');
   const fn = mod.default || mod.createHexArenaBot;
   factoryCache.set(url, fn);
   return fn;
 }
 
 async function runOneMatch(userFactory, oppFactory, asBlue, seed, steps) {
-  if (!engine) engine = await createHexArenaEngine();
-  callStrArg(engine, engine._ha_create, seed >>> 0, 0, steps, -1, 'U1|U2|U3|O1|O2|O3');
+  if (!engine) engine = await createHexArenaEngine({ locateFile: (p, dir) => dir + p + '?v=20261215.4' });
+  callStrArg(engine, engine._ha_create, seed >>> 0, 0, steps, -1, 'U1|U2|U3|O1|O2|O3', 0);
 
   const bots = await Promise.all(
     Array.from({ length: 6 }, async (_, p) => {
       const isUser = asBlue ? p < 3 : p >= 3;
       const fn = isUser ? userFactory : oppFactory;
-      const inst = await fn({ printErr: () => {} });
+      const inst = await fn({ locateFile: (p, dir) => dir + p + '?v=20261215.4', printErr: () => {} });
       inst.pushInput(retStr(engine, engine._ha_get_init_header(p)));
       return inst;
     })

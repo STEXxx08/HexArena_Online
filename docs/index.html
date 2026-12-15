@@ -175,7 +175,7 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 #topbar .side { display: flex; align-items: center; gap: 10px; padding: 0 16px; min-width: 168px; }
 #topbar .side.R { flex-direction: row-reverse; }
 #topbar .chip { width: 7px; height: 30px; border-radius: 4px; }
-#topbar .tname { font-size: 17px; font-weight: 800; }
+#topbar .tname { max-width: 12em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 17px; font-weight: 800; }
 #topbar .scorebox {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
   background: #f8fafc; color: #0b1020; padding: 3px 16px; min-width: 132px;
@@ -1221,6 +1221,8 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       <button class="btn" id="cmCloseTop" type="button">关闭</button>
     </div>
     <div class="cgrid">
+      <label class="cfield">地图<select id="cmMap"><option value="default">Default · 原图</option><option value="riverside">Riverside · 河岸</option><option value="crosshair">Crosshair · 十字</option></select></label>
+      <label class="cfield">己方队名<input id="cmTeamName" maxlength="12" placeholder="留空使用默认队名"></label>
       <label class="cfield">你的席位
         <select id="cmSeat">
           <option value="0" selected>蓝方 A1 (0号位)</option>
@@ -1297,9 +1299,14 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
         </span>
       </div>
       <div id="customBotHint" style="font-size:11.5px;color:#94a3b8;margin-bottom:6px;">支持载入 build_wasm.py --single-file 编译出的单文件 .js 程序。</div>
+      <div class="cgrid">
+        <label class="cfield">蓝方整队<select id="cmLineupA"></select></label>
+        <label class="cfield">红方整队<select id="cmLineupB"></select></label>
+      </div>
+      <small>勾选整队参加后可选完整 AI 队伍，或同步替换同侧 AI。完整队伍需三个空闲 AI 席位。日冕、月蚀仅作对手。</small>
       <div class="cgrid team-replace-row">
-        <label class="cfield-check team-a"><input type="checkbox" id="cmReplaceTeamA"> 蓝方全队同步替换 AI</label>
-        <label class="cfield-check team-b"><input type="checkbox" id="cmReplaceTeamB"> 红方全队同步替换 AI</label>
+        <label class="cfield-check team-a"><input type="checkbox" id="cmReplaceTeamA"> 蓝方整队参加</label>
+        <label class="cfield-check team-b"><input type="checkbox" id="cmReplaceTeamB"> 红方整队参加</label>
       </div>
       <div class="cgrid3">
         <label class="cfield">蓝方 A1 AI<select class="cmBot" data-slot="0"></select></label>
@@ -1427,6 +1434,8 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       <div class="csec" style="margin-top:6px;">
         <div class="csec-title">创建新房间</div>
         <div class="cgrid3">
+          <label class="cfield">地图<select id="olRoomMap"><option value="default">Default · 原图</option><option value="riverside">Riverside · 河岸</option><option value="crosshair">Crosshair · 十字</option></select></label>
+          <label class="cfield">己方队名<input id="olRoomTeamName" maxlength="12" placeholder="留空使用默认队名"></label>
           <label class="cfield">房间名称
             <input id="olRoomTitle" type="text" value="欢乐竞技房" maxlength="20">
           </label>
@@ -1437,7 +1446,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
               <option value="pvp6">6人纯真人互打 (0 Bot)</option>
             </select>
           </label>
-          <label class="cfield">默认搭载 AI（含榜单收藏）
+          <label class="cfield"><span><input type="checkbox" id="olRoomWhole"> 整队参加（AI 对手）</span>
             <select id="olRoomBotId"></select>
           </label>
           <label class="cfield">赛制
@@ -1535,9 +1544,12 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
         <button class="btn danger" id="btnOlLeave" type="button">离开房间</button>
       </div>
 
-      <!-- 房主快捷设置栏 -->
+      <div id="olRename" style="display:flex;gap:8px;align-items:end;margin-bottom:8px">
+        <label class="cfield">己方队名<input id="olInRoomTeamName" maxlength="12" placeholder="留空使用默认队名"></label>
+        <button type="button" class="btn" id="olRenameBtn">更新己方队名</button>
+      </div>
       <div id="olHostControls" style="display:none;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;border-radius:9px;background:rgba(255,255,255,0.04);margin-bottom:6px;font-size:12px;">
-        <span>房主配置：</span>
+        <span>房主配置：</span><label class="cfield">地图<select id="olInRoomMap"><option value="default">Default · 原图</option><option value="riverside">Riverside · 河岸</option><option value="crosshair">Crosshair · 十字</option></select></label><label><input type="checkbox" id="olPresetWhole"> 整队参加</label><label>AI 对手 <select id="olPresetBot"></select></label>
         <select id="olInRoomSeries" style="padding:4px 7px;font-size:12px;">
           <option value="bo1">单局 (BO1)</option>
           <option value="bo3">系列赛 (BO3 · 换边)</option>
@@ -1557,12 +1569,12 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       <!-- 红蓝左右分栏 -->
       <div class="room-teams">
         <div class="team-col">
-          <div class="team-col-hdr A"><span>蓝方 A 队</span><small>左侧阵营</small></div>
+          <div class="team-col-hdr A"><span id="olSideA">蓝方 A 队</span><small>左侧阵营</small></div>
           <div id="olTeamACol" class="team-col"></div>
         </div>
         <div class="room-vs">VS</div>
         <div class="team-col">
-          <div class="team-col-hdr B"><span>红方 B 队</span><small>右侧阵营</small></div>
+          <div class="team-col-hdr B"><span id="olSideB">红方 B 队</span><small>右侧阵营</small></div>
           <div id="olTeamBCol" class="team-col"></div>
         </div>
       </div>
@@ -1795,7 +1807,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
     <div class="st-head">
       <div>
         <h3 style="display:inline-block" id="tutorialTitle">📖 玩法教程与完整规则</h3>
-        <span class="st-sub">HexArena 3v3 · v3.3 规则速查 · 20 刻 = 1 秒</span>
+        <span class="st-sub">HexArena 3v3 · v3.4 规则速查 · 20 刻 = 1 秒</span>
       </div>
       <button class="btn" id="btnTutorialClose" type="button">关闭</button>
     </div>
@@ -1842,17 +1854,17 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
           <div class="tut-box">
             <div class="tut-box-hdr"><span class="bdg bdg-info">对局与积分</span>胜负判定与占点速率</div>
             <p>3v3 实时对抗，单局 <b>2.5 分钟</b>（<span class="num-hi">3000 刻</span>，<b>20 刻 = 1 秒</b>），总积分高者胜。支持 BO1 单局与 BO3 换边系列赛。</p>
-            <p>每次击杀敌方基础 <span class="num-hi">+10 分</span>；占领中央圆形区域时，按净多人数持续加分：净多 <b>1 / 2 / 3</b> 人分别为每 <b>1.5s / 1.0s / 0.8s</b> 加 1 分。</p>
+            <p>每次击杀敌方基础 <span class="num-hi">+10 分</span>；占领地图上的圆形区域时，按净多人数持续加分：净多 <b>1 / 2 / 3</b> 人分别为每 <b>1.5s / 1.0s / 0.8s</b> 加 1 分。</p>
           </div>
           <div class="tut-box">
             <div class="tut-box-hdr"><span class="bdg bdg-gold">赏金与防滚雪球</span>连杀赏金、复活加速与团灭补偿</div>
             <p>角色每击杀 1 人赏金 <b>+3 分</b>，在占领区内每存活 <b>6 秒</b> 赏金 <b>+1 分</b>（上限 <span class="num-hi">+15 分</span>），阵亡时击杀方额外获得其赏金。</p>
-            <p>阵亡 <b>5 秒</b>（100 刻）后在出生点随机位置复活，并获得 <b>4 秒 +50% 出征加速</b>（执行攻击/施法或受控即提前结束）；己方三人同时阵亡（团灭）时全队每人额外 <b>+20 SP</b>。</p>
+            <p>阵亡 <b>5 秒</b>（100 刻）后在出生点随机位置复活，并获得 <b>4 秒 +50% 出征加速</b>（执行攻击/施法或受控即提前结束）；己方三人同时阵亡（团灭）时全队每人额外 <b>+15 SP</b>。</p>
           </div>
           <div class="tut-box">
             <div class="tut-box-hdr"><span class="bdg bdg-ok">地图与道具</span>出生点庇护与河道刷新</div>
-            <p>正六边形对称地图，出生点内拥有 <b>50% 减伤</b>与每秒 <b>30% 最大血量</b>回复。</p>
-            <p>河道外侧每 <b>30 秒</b>刷新道具：<span class="bdg bdg-ok">生命道具</span> 开局 30s 初刷，拾取者回满血 + 2s 无敌，队友回 30% 最大血量；<span class="bdg bdg-info">充能道具</span> 开局 15s 初刷，拾取者 +30 SP + 4s 不可阻挡，队友 +10 SP。</p>
+            <p>Default 为原图，Riverside 的占领区偏左，Crosshair 中央有柱体和十字掩体。出生点内拥有 <b>50% 减伤</b>与每秒 <b>30% 最大血量</b>回复。</p>
+            <p>每 <b>30 秒</b>刷新道具：<span class="bdg bdg-ok">生命道具</span> 开局 30s 初刷，拾取者回满血 + 2s 无敌，队友回 30% 最大血量；<span class="bdg bdg-info">充能道具</span> 开局 15s 初刷，拾取者 +30 SP + 4s 不可阻挡，队友 +10 SP。</p>
           </div>
           <div class="tut-box">
             <div class="tut-box-hdr"><span class="bdg bdg-bad">朝向与响应</span>背刺判定与人机延迟</div>
@@ -1919,25 +1931,25 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
                 <td><b>能量弹</b></td>
                 <td class="st-kda">10 伤 · 0.9s<br><span class="st-cc-sub">射程 500 格</span></td>
                 <td>命中减速 <b>20%</b>（1.2s）；目标有盾时，护盾与本体各承伤 <b>50%</b>。</td>
-                <td><span class="bdg bdg-info">过载武器 · 12s</span> 4s 内主普攻 CD 缩至 <b>0.5s</b>，减速升至 <b>30%</b>。</td>
+                <td><span class="bdg bdg-info">过载武器 · 12s</span> 4s 内主普攻伤害升至 14，CD 缩至 <b>0.6s</b>，减速升至 <b>30%</b>。</td>
               </tr>
               <tr>
                 <td><b>狙击枪</b></td>
                 <td class="st-kda">21→35 伤 · 2.5s<br><span class="st-cc-sub">射程 480→800 格</span></td>
-                <td>前摇 16 刻，第 8~16 刻可提前击发；弹速 <b>30→50</b>，命中附带 <b>1.8~3.0s 40% 减疗重伤</b>。</td>
-                <td><span class="bdg bdg-bad">双重射击 · 8s</span> 4s 内下一次主狙击发后 <b>6 刻窗口</b>内再射一发穿透 <b>35 伤满重伤</b>狙击弹。</td>
+                <td>前摇 16 刻，每刻最多转 10°，第 8~15 刻可提前击发，第 16 刻自动击发，主动取消后摇 2 刻；弹速 <b>30→50</b>，命中附带 <b>1.6~4.0s 40% 减疗重伤</b>。</td>
+                <td><span class="bdg bdg-bad">双重射击 · 10s</span> 4s 内下一次主狙射击开启 6 刻二枪准备。第 4~5 刻可提前击发，穿透伤害逐次衰减，威力受首枪蓄力影响。</td>
               </tr>
               <tr>
                 <td><b>刀</b></td>
                 <td class="st-kda">35 伤 · 1.8s<br><span class="st-cc-sub">60 格 · 150° 扇形</span></td>
                 <td>前摇 <b>4 刻</b>，对前方 60 格 150° 扇形造成 35 点近战伤害。</td>
-                <td><span class="bdg bdg-warn">强力击 · 8s</span> 3s 内下次普攻 <b>35 基础伤 + 20 吸血伤</b>，附带 1 刻眩晕、2s 30% 减速并消除范围内敌方普通子弹。</td>
+                <td><span class="bdg bdg-warn">强力击 · 8s</span> 强化期移速 +25%，3s 内下次主攻 <b>35 基础伤 + 20 吸血伤</b>，附带 1 刻眩晕、2s 30% 减速并消除范围内敌方普通子弹。</td>
               </tr>
               <tr>
                 <td><b>法杖</b></td>
                 <td class="st-kda">8+8% 治疗 · 2.5s<br><span class="st-cc-sub">射程 400 格</span></td>
                 <td>为自身或 400 格内友方回复 <b>8 + 8% 最大血量</b>。</td>
-                <td><span class="bdg bdg-ok">魔能陷阱 · 10s</span> 600 格内 <b>0.5s 延迟</b>后眩晕 <b>32 格半径</b>所有角色 <b>2s</b>。</td>
+                <td><span class="bdg bdg-ok">魔能陷阱 · 10s</span> 600 格内 <b>0.5s 延迟</b>后眩晕 <b>32 格半径</b>内敌人 <b>2s</b>。范围内友军解除重伤，回复 10 + 5% 最大血量，移速 +30% 持续 2s。</td>
               </tr>
             </tbody>
           </table>
@@ -1957,7 +1969,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
                 <td><span class="bdg bdg-info">位移</span></td>
                 <td><b>冲刺</b></td>
                 <td class="st-kda">12s CD</td>
-                <td>4 刻位移 <b>60 格</b>，可跨水体，期间及结束后 <b>0.5s 免减速</b>（开启瞬间清除减速）。</td>
+                <td>3 刻位移 <b>60 格</b>，可跨水体，期间及结束后 <b>0.5s 免减速</b>（开启瞬间清除减速）。</td>
               </tr>
               <tr>
                 <td><span class="bdg bdg-info">位移</span></td>
@@ -1968,32 +1980,32 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
               <tr>
                 <td><span class="bdg bdg-info">位移</span></td>
                 <td><b>疾行</b></td>
-                <td class="st-kda">18s CD</td>
+                <td class="st-kda">21s CD</td>
                 <td><b>5s</b> 内移动速度 <b>+50%</b>（开启瞬间清除减速）。</td>
               </tr>
               <tr class="team-sep">
                 <td><span class="bdg bdg-ok">防御</span></td>
                 <td><b>偏转力场</b></td>
                 <td class="st-kda">16s CD</td>
-                <td>展开 <b>0.6s</b> 正面 150° 护盾，移速 -50%，格挡 <b>80% 伤害</b>并反弹常规弹道；正面挡伤结束返还 <b>4s CD</b>；不免疫鬼魅眩晕。</td>
+                <td>延迟 1 刻后展开 <b>0.7s</b> 正面 150° 护盾，移速 -50%，格挡 <b>80% 伤害</b>并反弹常规弹道；正面挡伤结束返还 <b>4s CD</b>；不免疫鬼魅眩晕。</td>
               </tr>
               <tr>
                 <td><span class="bdg bdg-ok">防御</span></td>
                 <td><b>应急护盾</b></td>
                 <td class="st-kda">24s CD</td>
-                <td>为 <b>160 格</b>内友方/自身套 <b>35 点临时盾</b>持续 <b>2.9s</b>，护盾期间免疫背刺。</td>
+                <td>为 <b>160 格</b>内友方/自身延迟 0.6s 施加 <b>35 点临时盾</b>持续 <b>4s</b>，护盾期间免疫背刺。</td>
               </tr>
               <tr>
                 <td><span class="bdg bdg-ok">防御</span></td>
                 <td><b>野蛮生长</b></td>
-                <td class="st-kda">27s CD</td>
-                <td><b>5s</b> 平滑回血：脱战未伤人时 <b>16 血/s</b>，否则 <b>10 血/s</b>。</td>
+                <td class="st-kda">30s CD</td>
+                <td><b>5s</b> 平滑回血：前 3s 本体未扣血且未主动攻击时 <b>16 血/s</b>，否则 <b>10 血/s</b>。</td>
               </tr>
               <tr class="team-sep">
                 <td><span class="bdg bdg-gold">大招</span></td>
                 <td><b>致命激光</b></td>
                 <td class="st-kda">100 SP</td>
-                <td><b>1s</b> 蓄力后发射 <b>3s</b> 1400 格穿墙激光，每刻 <b>10 伤</b>并消弹，可慢速转向。</td>
+                <td><b>1s</b> 蓄力后发射 <b>3s</b> 1400 格穿墙激光，每刻 <b>10 伤</b>并消弹。准备及发射期间每刻可转 0.2°，准备时再次按大招键取消并返还 60 SP。光束为友军加速、充盾，强化己方能量弹。</td>
               </tr>
               <tr>
                 <td><span class="bdg bdg-gold">大招</span></td>
@@ -2005,7 +2017,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
                 <td><span class="bdg bdg-gold">大招</span></td>
                 <td><b>鬼魅一击</b></td>
                 <td class="st-kda">100 SP</td>
-                <td><b>0.75s</b> 前摇闪现至 <b>600 格</b>内目标身后眩晕 <b>2s</b>（无视偏转），获 <b>3s 移速 +50% 与 100% 吸血</b>。</td>
+                <td><b>0.8s</b> 前摇闪现至 <b>600 格</b>内目标身后眩晕 <b>2s</b>（无视偏转），获 <b>至多 4s 移速 +50% 与 50% 吸血</b>，目标死亡提前结束，增益期间击杀奖励为 20 SP。</td>
               </tr>
               <tr>
                 <td><span class="bdg bdg-gold">大招</span></td>
@@ -2110,6 +2122,6 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 </div>
 
 <div id="drop">松开鼠标加载回放文件</div>
-<script type="module" src="./stage/stage.js?v=20261208.1"></script>
+<script type="module" src="./stage/stage.js?v=20261215.5"></script>
 </body>
 </html>

@@ -2,103 +2,315 @@
   "bots": [
     {
       "id": "rookie",
-      "name": "rookie",
+      "name": "rookie (入门陪练)",
+      "tier": "sparring",
       "module": "./wasm/bots/rookie.js"
     },
     {
       "id": "baseline",
-      "name": "baseline",
+      "name": "baseline (平衡基准)",
+      "tier": "sparring",
       "module": "./wasm/bots/baseline.js"
     },
     {
       "id": "mid_balanced",
-      "name": "mid_balanced",
+      "name": "mid_balanced (中档平衡)",
+      "tier": "sparring",
       "module": "./wasm/bots/mid_balanced.js"
     },
     {
       "id": "mid_extreme_top",
-      "name": "mid_extreme_top",
+      "name": "mid_extreme_top (中档冲锋)",
+      "tier": "sparring",
       "module": "./wasm/bots/mid_extreme_top.js"
     },
     {
       "id": "strong_balanced",
-      "name": "strong_balanced",
+      "name": "strong_balanced (强档均衡)",
+      "tier": "sparring",
       "module": "./wasm/bots/strong_balanced.js"
     },
     {
       "id": "strong_melee",
-      "name": "strong_melee",
+      "name": "strong_melee (强档双刀冲阵)",
+      "tier": "sparring",
       "module": "./wasm/bots/strong_melee.js"
     },
     {
       "id": "strong_ranged",
-      "name": "strong_ranged",
+      "name": "strong_ranged (强档远程炮台)",
+      "tier": "sparring",
       "module": "./wasm/bots/strong_ranged.js"
     },
     {
       "id": "strong_sniper",
-      "name": "strong_sniper",
+      "name": "strong_sniper (强档狙击压制)",
+      "tier": "sparring",
       "module": "./wasm/bots/strong_sniper.js"
     },
     {
       "id": "6_1-Terra",
       "name": "6.1-Terra",
+      "tier": "solo",
       "module": "./wasm/bots/6_1-Terra.js"
     },
     {
       "id": "6_2-Astra",
       "name": "6.2-Astra",
+      "tier": "solo",
       "module": "./wasm/bots/6_2-Astra.js"
     },
     {
       "id": "6_2-Sol",
       "name": "6.2-Sol",
+      "tier": "solo",
       "module": "./wasm/bots/6_2-Sol.js"
     },
     {
       "id": "Carbon",
       "name": "Carbon",
+      "tier": "solo",
       "module": "./wasm/bots/Carbon.js"
     },
     {
       "id": "Deepseek",
       "name": "Deepseek",
+      "tier": "solo",
       "module": "./wasm/bots/Deepseek.js"
     },
     {
       "id": "GLM-5_3",
       "name": "GLM-5.3",
+      "tier": "solo",
       "module": "./wasm/bots/GLM-5_3.js"
     },
     {
       "id": "Hydrogen",
       "name": "Hydrogen",
+      "tier": "solo",
       "module": "./wasm/bots/Hydrogen.js"
     },
     {
       "id": "Neon",
       "name": "Neon",
+      "tier": "solo",
       "module": "./wasm/bots/Neon.js"
     },
     {
       "id": "Opus-5_5",
       "name": "Opus-5.5",
+      "tier": "solo",
       "module": "./wasm/bots/Opus-5_5.js"
     },
     {
       "id": "Qwen-4-Max",
       "name": "Qwen-4-Max",
+      "tier": "solo",
       "module": "./wasm/bots/Qwen-4-Max.js"
     },
     {
       "id": "Step-5",
       "name": "Step-5",
+      "tier": "solo",
       "module": "./wasm/bots/Step-5.js"
     },
     {
       "id": "bot_0e00b819",
       "name": "豆包",
+      "tier": "solo",
       "module": "./wasm/bots/bot_0e00b819.js"
+    },
+    {
+      "id": "team_panfeng_0",
+      "name": "磐锋·6.1-Terra",
+      "tier": "team",
+      "module": "./wasm/bots/team_panfeng_0.js",
+      "team": "磐锋",
+      "seat": 0
+    },
+    {
+      "id": "team_panfeng_1",
+      "name": "磐锋·6.2-Sol",
+      "tier": "team",
+      "module": "./wasm/bots/team_panfeng_1.js",
+      "team": "磐锋",
+      "seat": 1
+    },
+    {
+      "id": "team_panfeng_2",
+      "name": "磐锋·GLM-5.3",
+      "tier": "team",
+      "module": "./wasm/bots/team_panfeng_2.js",
+      "team": "磐锋",
+      "seat": 2
+    },
+    {
+      "id": "team_aegis_0",
+      "name": "Aegis·Neon",
+      "tier": "team",
+      "module": "./wasm/bots/team_aegis_0.js",
+      "team": "Aegis",
+      "seat": 0
+    },
+    {
+      "id": "team_aegis_1",
+      "name": "Aegis·Step-5",
+      "tier": "team",
+      "module": "./wasm/bots/team_aegis_1.js",
+      "team": "Aegis",
+      "seat": 1
+    },
+    {
+      "id": "team_aegis_2",
+      "name": "Aegis·GLM-5.3",
+      "tier": "team",
+      "module": "./wasm/bots/team_aegis_2.js",
+      "team": "Aegis",
+      "seat": 2
+    },
+    {
+      "id": "team_hesun_0",
+      "name": "河隼·Hydrogen",
+      "tier": "team",
+      "module": "./wasm/bots/team_hesun_0.js",
+      "team": "河隼",
+      "seat": 0
+    },
+    {
+      "id": "team_hesun_1",
+      "name": "河隼·6.2-Sol",
+      "tier": "team",
+      "module": "./wasm/bots/team_hesun_1.js",
+      "team": "河隼",
+      "seat": 1
+    },
+    {
+      "id": "team_hesun_2",
+      "name": "河隼·Deepseek",
+      "tier": "team",
+      "module": "./wasm/bots/team_hesun_2.js",
+      "team": "河隼",
+      "seat": 2
+    },
+    {
+      "id": "team_atlas_0",
+      "name": "Atlas·Hydrogen",
+      "tier": "team",
+      "module": "./wasm/bots/team_atlas_0.js",
+      "team": "Atlas",
+      "seat": 0
+    },
+    {
+      "id": "team_atlas_1",
+      "name": "Atlas·6.1-Terra",
+      "tier": "team",
+      "module": "./wasm/bots/team_atlas_1.js",
+      "team": "Atlas",
+      "seat": 1
+    },
+    {
+      "id": "team_atlas_2",
+      "name": "Atlas·Step-5",
+      "tier": "team",
+      "module": "./wasm/bots/team_atlas_2.js",
+      "team": "Atlas",
+      "seat": 2
+    },
+    {
+      "id": "team_nova_0",
+      "name": "Nova·Neon",
+      "tier": "team",
+      "module": "./wasm/bots/team_nova_0.js",
+      "team": "Nova",
+      "seat": 0
+    },
+    {
+      "id": "team_nova_1",
+      "name": "Nova·Deepseek",
+      "tier": "team",
+      "module": "./wasm/bots/team_nova_1.js",
+      "team": "Nova",
+      "seat": 1
+    },
+    {
+      "id": "team_nova_2",
+      "name": "Nova·Qwen-4-Max",
+      "tier": "team",
+      "module": "./wasm/bots/team_nova_2.js",
+      "team": "Nova",
+      "seat": 2
+    },
+    {
+      "id": "team_dragon_0",
+      "name": "龙·Qwen-4-Max",
+      "tier": "team",
+      "module": "./wasm/bots/team_dragon_0.js",
+      "team": "龙",
+      "seat": 0
+    },
+    {
+      "id": "team_dragon_1",
+      "name": "龙·豆包",
+      "tier": "team",
+      "module": "./wasm/bots/team_dragon_1.js",
+      "team": "龙",
+      "seat": 1
+    },
+    {
+      "id": "team_dragon_2",
+      "name": "龙·baseline",
+      "tier": "team",
+      "module": "./wasm/bots/team_dragon_2.js",
+      "team": "龙",
+      "seat": 2
+    },
+    {
+      "id": "corona_0",
+      "name": "日冕·曜",
+      "tier": "guest",
+      "module": "./wasm/bots/corona_0.js",
+      "team": "日冕",
+      "seat": 0
+    },
+    {
+      "id": "corona_1",
+      "name": "日冕·灼",
+      "tier": "guest",
+      "module": "./wasm/bots/corona_1.js",
+      "team": "日冕",
+      "seat": 1
+    },
+    {
+      "id": "corona_2",
+      "name": "日冕·芒",
+      "tier": "guest",
+      "module": "./wasm/bots/corona_2.js",
+      "team": "日冕",
+      "seat": 2
+    },
+    {
+      "id": "eclipse_0",
+      "name": "月蚀·望",
+      "tier": "guest",
+      "module": "./wasm/bots/eclipse_0.js",
+      "team": "月蚀",
+      "seat": 0
+    },
+    {
+      "id": "eclipse_1",
+      "name": "月蚀·弦",
+      "tier": "guest",
+      "module": "./wasm/bots/eclipse_1.js",
+      "team": "月蚀",
+      "seat": 1
+    },
+    {
+      "id": "eclipse_2",
+      "name": "月蚀·晦",
+      "tier": "guest",
+      "module": "./wasm/bots/eclipse_2.js",
+      "team": "月蚀",
+      "seat": 2
     }
   ]
 }

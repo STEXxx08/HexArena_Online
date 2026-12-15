@@ -5,7 +5,7 @@
 //   - 完整 3 阶段 BP 握手（含真人队伍投票换装）
 //   - 高速无内存膨胀推帧（不缓存 2MB 回放字符串，赛后回放由客户端拼装）
 
-#include "hexarena.hpp"
+#include "maps.hpp"
 
 #include <algorithm>
 #include <array>
@@ -264,7 +264,7 @@ std::string loadout_to_json(const Loadout& lo) {
 int unit_flags(const Unit& u) {
     int fl = 0;
     if (u.stun_t > 0) fl |= 1 << 0;
-    if (u.windup_t > 0) fl |= 1 << 1;
+    if (u.public_windup_t() > 0) fl |= 1 << 1;
     if (u.recovery_t > 0) fl |= 1 << 2;
     if (u.dash_t > 0) fl |= 1 << 3;
     if (u.deflect_t > 0) fl |= 1 << 4;
@@ -274,11 +274,11 @@ int unit_flags(const Unit& u) {
     if (u.bless_lock_t > 0) fl |= 1 << 8;
     if (u.growth_t > 0) fl |= 1 << 9;
     if (u.phantom_t > 0) fl |= 1 << 10;
-    if (u.haste_t > 0 || u.spawn_haste_t > 0) fl |= 1 << 11;
+    if (Game::effective_speed_cmp(u) > 0) fl |= 1 << 11;
     if (u.overload_t > 0) fl |= 1 << 12;
     if (u.double_ready_t > 0 || u.double_fire_cd > 0 || (u.windup_kind == 3 && u.windup_empowered)) fl |= 1 << 13;
     if (u.empower_blade_t > 0 || (u.windup_kind == 1 && u.windup_empowered)) fl |= 1 << 14;
-    if (u.slow_t > 0) fl |= 1 << 15;
+    if (Game::effective_speed_cmp(u) < 0) fl |= 1 << 15;
     if (u.grievous_t > 0) fl |= 1 << 16;
     return fl;
 }
@@ -299,8 +299,8 @@ std::string state_line(const Game& g) {
             " | %lld %lld %lld %lld %lld %lld %lld %d %lld %d %lld %lld %lld %lld %d %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld",
             u.x, u.y, u.dir, u.hp, u.max_hp, u.shield, u.sp, u.alive ? 1 : 0, u.respawn_t,
             unit_flags(u), u.laser_t, u.laser_dir, u.bounty, u.deflect_dir,
-            u.windup_kind, u.windup_t, u.recovery_t,
-            u.cd_main, u.cd_sub, u.cd_skill, u.cd_move, u.cd_def, u.windup_arg0,
+            u.public_windup_kind(), u.public_windup_t(), u.recovery_t,
+            u.cd_main, u.cd_sub, u.cd_skill, u.cd_move, u.cd_def, u.public_windup_dir(),
             u.kills, u.deaths, u.assists);
         out.append(ub, size_t(un));
     }
@@ -374,11 +374,12 @@ Action world_to_raw_action(const Game& g, int slot, const Action& world_a) {
 }
 
 bool can_human_cast_now(const Game& g, int slot, const Action& raw_a) {
-    if (!raw_a.ok || raw_a.kind < ACT_PRIMARY || raw_a.kind > ACT_ULT) return false;
+    if (!raw_a.ok || raw_a.kind < ACT_PRIMARY || raw_a.kind > ACT_CANCEL_LASER) return false;
     const Unit& u = g.units[slot];
     if (!u.alive || u.stun_t > 0 || u.dash_t > 0) return false;
 
-    if (raw_a.kind == ACT_ULT && u.laser_t > 0) return true;
+    if (raw_a.kind == ACT_CANCEL_LASER) return u.windup_kind == 6;
+    if (raw_a.kind == ACT_ULT && (u.laser_t > 0 || u.windup_kind == 6)) return true;
     if (raw_a.kind == ACT_PRIMARY &&
         (u.windup_kind == 1 || u.windup_kind == 3 || (u.lo.main_w == WEP_SNIPER && u.double_fire_cd > 0))) {
         return true;
@@ -431,8 +432,8 @@ Action build_human_raw_action(
         }
     }
     if (aim_on != 0 && hu.alive && hu.stun_t == 0 && hu.dash_t == 0) {
-        if (hu.laser_t > 0) {
-            if (human_world.kind != ACT_ULT) {
+        if (hu.laser_t > 0 || hu.windup_kind == 6) {
+            if (human_world.kind != ACT_ULT && human_world.kind != ACT_CANCEL_LASER) {
                 act = world_to_raw_action(g, hs, Action{ACT_ULT, aim_dir, 0, 0, 0, true});
             }
         } else if (hu.windup_t > 0 && (hu.windup_kind == 3 || hu.windup_kind == 4)) {
@@ -528,6 +529,8 @@ std::string handle_cmd(const JVal& req) {
         g_sess->human_mask = int(req.as_int("humanMask", 0)) & 63;
 
         Config cfg;
+        if (!select_map(cfg, req.as_str("mapId", "default")))
+            return "{\"ok\":false,\"error\":\"bad_map\"}";
         cfg.steps = std::max<i64>(100, std::min<i64>(7200, req.as_int("steps", 3000)));
         g_sess->game = std::make_unique<Game>(cfg, seed, true);
         for (int p = 0; p < 6; ++p) {

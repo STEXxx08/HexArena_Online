@@ -10,6 +10,7 @@
  *   5. 支持玩家上传 .cpp 打榜（安全检查 + 原生编译 + 冒烟测试 + Glicko-2 快速定级 + 低负载 Bradley-Terry 全局拟合）。
  */
 
+import { teamOnly, guest, locked, side, teamName, validMap, memberName, lineupName, lineupMember } from './docs/stage/roster.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -179,6 +180,16 @@ function broadcastToRoom(room, obj) {
   }
 }
 
+const roster = JSON.parse(fs.readFileSync(path.join(HERE, 'docs/wasm/bots_manifest.json'), 'utf8')).bots;
+
+function roomTeams(room) {
+  return [0, 3].map((start, i) => {
+    const seats = side(room.seats, start);
+    return seats.some(s => s?.type === 'human') ? room.teamNames[i]
+      : lineupName(seats.map(s => s?.botId), roster);
+  });
+}
+
 function serializeRoomSummary(r) {
   const mapSeat = (s) => (s ? { name: s.name, type: s.type } : null);
   const teamA = r.seats.slice(0, 3).map(mapSeat).filter(Boolean);
@@ -186,6 +197,9 @@ function serializeRoomSummary(r) {
   return {
     id: r.id,
     name: r.name,
+    mapId: r.mapId,
+    teamNames: roomTeams(r),
+    joinable: r.seats.some((s, i) => !s && !locked(r.seats, i)),
     seriesMode: r.seriesMode,
     enableBp: r.enableBp,
     steps: r.steps || MATCH_STEPS,
@@ -211,6 +225,9 @@ function serializeRoomDetail(r, viewerSlot = -1) {
   return {
     id: r.id,
     name: r.name,
+    mapId: r.mapId,
+    teamNames: roomTeams(r),
+    joinable: r.seats.some((s, i) => !s && !locked(r.seats, i)),
     seriesMode: r.seriesMode,
     enableBp: r.enableBp,
     steps: r.steps || MATCH_STEPS,
@@ -291,34 +308,47 @@ function makeBotSeat(botId, teamTag) {
   return {
     type: 'bot',
     botId: b.id,
-    name: b.name,
-    elo: Math.round(b.elo ?? DEFAULT_ELO),
+    name: memberName(roster.find(item => item.id === b.id) || b),
+    elo: Math.round(db.bots.get(db.rankedId(b.id))?.elo ?? DEFAULT_ELO),
     ready: true,
     charId: 'auto',
     teamTag,
   };
 }
 
-function applyRoomPreset(room, preset, botId = 'baseline') {
+function buildLineup(room, start, id) {
+  if (!roster.some(b => b.id === id && b.team && b.seat === 0)) return null;
+  if (side(room.seats, start).some(s => s?.type === 'human')) return null;
+  const seats = [0, 1, 2].map(i => makeBotSeat(lineupMember(roster, id, i), start ? 'Y' : 'X'));
+  return seats.every(Boolean) ? seats : null;
+}
+
+function applyRoomPreset(room, preset, botId = 'baseline', wholeTeam = false) {
+  if (teamOnly(botId) && !wholeTeam) return false;
+  const lineup = wholeTeam ? buildLineup(room, 3, botId) : null;
+  if (wholeTeam && (!lineup || preset === 'pvp6' || MAX_BOTS_PER_ROOM < 3)) return false;
   const chosenBotId = db.resolveBotBinary(botId) ? botId : 'baseline';
+  if (preset !== 'pvp6' && guest(chosenBotId) && side(room.seats, 3).some(s => s?.type === 'human')) return false;
   // 先清空现有 bot，保留真人
   for (let s = 0; s < 6; s++) {
     if (room.seats[s]?.type === 'bot') room.seats[s] = null;
   }
-  if (preset === 'pvp6') return;
+  if (preset === 'pvp6') return true;
 
   const targetSlots = preset === 'coop_2v3_1bot' ? [2, 3, 4, 5] : [3, 4, 5];
   let bots = countRoomBots(room);
   for (const s of targetSlots) {
     if (bots >= MAX_BOTS_PER_ROOM) break;
     if (room.seats[s] === null) {
-      const seat = makeBotSeat(chosenBotId, s < 3 ? 'X' : 'Y');
+      const id = s < 3 && (wholeTeam || guest(chosenBotId)) ? 'baseline' : lineupMember(roster, chosenBotId, s);
+      const seat = lineup && s >= 3 ? lineup[s - 3] : makeBotSeat(id, s < 3 ? 'X' : 'Y');
       if (seat) {
         room.seats[s] = seat;
         bots++;
       }
     }
   }
+  return true;
 }
 
 function syncAutoKickTimers(room) {
@@ -846,13 +876,13 @@ async function runSingleMatch(room) {
     const names = [];
     for (let s = 0; s < 6; s++) {
       const seat = room.seats[s];
-      names.push(seat ? seat.name.replace(/\s+/g, '_') : `Empty${s + 1}`);
+      names.push(seat ? seat.name.replace(/[\r\n|]/g, '_') : `Empty${s + 1}`);
       if (isRealPlayerSeat(seat)) humanMask |= (1 << s);
     }
 
     const seed = Math.floor(Math.random() * 1000000) + 1;
     const steps = room.steps || MATCH_STEPS;
-    const createCmd = { cmd: 'create', seed: String(seed), steps, humanMask, names };
+    const createCmd = { cmd: 'create', mapId: room.mapId, seed: String(seed), steps, humanMask, names };
     if (room.series?.active && room.series.lastRoundResult) {
       createCmd.seriesHistory = buildNextSeriesHistory(
         room.series.lastRoundResult,
@@ -924,6 +954,8 @@ async function runSingleMatch(room) {
           sendJson(conn.ws, {
             type: 'match_start',
             ...baseStart,
+            teamNames: roomTeams(room),
+            mapId: room.mapId,
             humanSlot: s,
             steps,
             charIds,
@@ -1057,7 +1089,7 @@ async function runSingleMatch(room) {
             sumElo += (mode === 'pve' ? pl.pveElo : pl.pvpElo) ?? DEFAULT_ELO;
             sumRd += (mode === 'pve' ? pl.pveRd : pl.pvpRd) ?? DEFAULT_RD;
           } else if (seat?.type === 'bot' && db.bots.has(seat.botId)) {
-            const bt = db.bots.get(seat.botId);
+            const bt = db.bots.get(db.rankedId(seat.botId));
             sumElo += bt.elo ?? DEFAULT_ELO;
             sumRd += bt.rd ?? DEFAULT_RD;
           } else {
@@ -1212,6 +1244,7 @@ function scheduleNextSeriesGame(room) {
     room.seats[0], room.seats[1], room.seats[2],
   ];
   room.seats = nextSeats;
+  room.teamNames.reverse();
   for (let s = 0; s < 6; s++) {
     if (room.seats[s]?.playerBot) {
       room.seats[s].loadout = getPlayerBotLoadout(room.seats[s].playerBot, s);
@@ -1374,6 +1407,9 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         service: 'hexarena-online',
         nativeEngine: true,
+        rulesVersion: '3.4',
+        botSeason: db.botSeason?.id || null,
+        builtinsReady: roster.filter(b => db.resolveBotBinary(b.id)).length,
         hasEmcc: Boolean(compilerQueue.emxx),
         quota: getQuota(),
       });
@@ -1752,6 +1788,8 @@ function attachPlayerConnection(ws, playerBot) {
       const room = {
         id: rid,
         name: String(msg.name || `房间 #${rid}`).trim().slice(0, 20) || `房间 #${rid}`,
+        mapId: validMap(msg.mapId) ? msg.mapId : 'default',
+        teamNames: [teamName(msg.teamName), ''],
         seriesMode: msg.seriesMode === 'bo3' ? 'bo3' : 'bo1',
         enableBp: msg.enableBp !== false,
         steps: normalizeMatchSteps(msg.steps),
@@ -1770,7 +1808,9 @@ function attachPlayerConnection(ws, playerBot) {
         idleWarnSentAt: 0,
       };
       const preset = msg.preset || (msg.mode === 'pvp6' ? 'pvp6' : 'coop3v3');
-      applyRoomPreset(room, preset, msg.botId || 'baseline');
+      if (!applyRoomPreset(room, preset, msg.botId || 'baseline', msg.wholeTeam === true)) {
+        return sendJson(ws, { type: 'error', message: '请勾选整队参加并选择可用的完整队伍。' });
+      }
       syncAutoKickTimers(room);
 
       rooms.set(rid, room);
@@ -1791,8 +1831,8 @@ function attachPlayerConnection(ws, playerBot) {
         sendJson(ws, { type: 'error', message: room.phase === 'queued' ? '该房间正在排队开局中，暂不可加入。' : '该房间正在对战中。' });
         return;
       }
-      const emptyIdx = room.seats.findIndex((s) => s === null);
-      if (emptyIdx < 0) { sendJson(ws, { type: 'error', message: '房间席位已满。' }); return; }
+      const emptyIdx = room.seats.findIndex((s, i) => !s && !locked(room.seats, i));
+      if (emptyIdx < 0) { sendJson(ws, { type: 'error', message: '没有可加入的席位，日冕、月蚀所在队仅限 AI。' }); return; }
 
       removePlayerFromRoom(conn, 'switch_room');
       const prof = msg.profile || {};
@@ -1852,12 +1892,15 @@ function attachPlayerConnection(ws, playerBot) {
 
     if (msg.type === 'select_seat' && !room.inGame && room.phase === 'lobby' && !room.series?.active) {
       const target = Number(msg.slot);
-      if (target >= 0 && target < 6 && room.seats[target] === null) {
+      if (!Number.isInteger(target) || target < 0 || target >= 6) return;
+      if (locked(room.seats, target)) return sendJson(ws, { type: 'error', message: '日冕、月蚀仅可作为对手。' });
+      if (room.seats[target] === null) {
         const seat = room.seats[mySlot];
         seat.teamTag = target < 3 ? 'X' : 'Y';
         if (seat.playerBot) seat.loadout = getPlayerBotLoadout(seat.playerBot, target);
         room.seats[target] = seat;
         room.seats[mySlot] = null;
+        broadcastLobby();
         touchRoom(room);
         syncAutoKickTimers(room);
         broadcastRoom(room);
@@ -1865,16 +1908,23 @@ function attachPlayerConnection(ws, playerBot) {
     } else if (msg.type === 'set_seat_bot' && !room.inGame && room.phase === 'lobby' && !room.series?.active) {
       if (room.hostConnId !== cid) return;
       const target = Number(msg.slot);
-      if (target < 0 || target >= 6) return;
+      if (!Number.isInteger(target) || target < 0 || target >= 6) return;
       if (room.seats[target]?.type === 'human') return;
 
+      if (teamOnly(msg.botId) || (msg.botId && teamOnly(room.seats[target]?.botId))) {
+        return sendJson(ws, { type: 'error', message: '团队赛队伍和月蚀只能整队参加。' });
+      }
       if (!msg.botId) {
-        room.seats[target] = null;
+        if (teamOnly(room.seats[target]?.botId)) room.seats.fill(null, target < 3 ? 0 : 3, target < 3 ? 3 : 6);
+        else room.seats[target] = null;
       } else {
         const currentBots = countRoomBots(room) - (room.seats[target]?.type === 'bot' ? 1 : 0);
         if (currentBots + 1 > MAX_BOTS_PER_ROOM) {
           sendJson(ws, { type: 'error', message: `单房间最多只能配置 ${MAX_BOTS_PER_ROOM} 个 AI Bot（若需单人打 5 AI 请使用“离线游玩”）。` });
           return;
+        }
+        if (guest(msg.botId) && side(room.seats, target).some(s => s?.type === 'human')) {
+          return sendJson(ws, { type: 'error', message: '已有玩家的队伍不能添加日冕或月蚀成员。' });
         }
         const botSeat = makeBotSeat(String(msg.botId), target < 3 ? 'X' : 'Y');
         if (!botSeat) {
@@ -1887,15 +1937,35 @@ function attachPlayerConnection(ws, playerBot) {
       syncAutoKickTimers(room);
       broadcastRoom(room);
       broadcastLobby();
-    } else if (msg.type === 'apply_preset' && !room.inGame && room.phase === 'lobby' && !room.series?.active) {
+    } else if (msg.type === 'set_lineup' && !room.inGame && room.phase === 'lobby' && !room.series?.active) {
       if (room.hostConnId !== cid) return;
-      applyRoomPreset(room, msg.preset, msg.botId || 'baseline');
+      const start = mySlot < 3 ? 3 : 0;
+      const lineup = buildLineup(room, start, msg.botId);
+      if (!lineup || side(room.seats, mySlot).filter(s => s?.type === 'bot').length + 3 > MAX_BOTS_PER_ROOM) {
+        return sendJson(ws, { type: 'error', message: '整队需要对方三席均无玩家，且房间 AI 不超过上限。' });
+      }
+      room.seats.splice(start, 3, ...lineup);
       touchRoom(room);
       syncAutoKickTimers(room);
       broadcastRoom(room);
       broadcastLobby();
+    } else if (msg.type === 'apply_preset' && !room.inGame && room.phase === 'lobby' && !room.series?.active) {
+      if (room.hostConnId !== cid) return;
+      if (!applyRoomPreset(room, msg.preset, msg.botId || 'baseline', msg.wholeTeam === true)) {
+        return sendJson(ws, { type: 'error', message: '请勾选整队参加，并确认红方三席均无玩家。' });
+      }
+      touchRoom(room);
+      syncAutoKickTimers(room);
+      broadcastRoom(room);
+      broadcastLobby();
+    } else if (msg.type === 'set_team_name' && !room.inGame && room.phase === 'lobby' && !room.series?.active) {
+      room.teamNames[Math.floor(mySlot / 3)] = teamName(msg.name);
+      touchRoom(room);
+      broadcastRoom(room);
+      broadcastLobby();
     } else if (msg.type === 'set_room_options' && !room.inGame && room.phase === 'lobby' && !room.series?.active) {
       if (room.hostConnId !== cid) return;
+      if (validMap(msg.mapId)) room.mapId = msg.mapId;
       if (msg.seriesMode === 'bo1' || msg.seriesMode === 'bo3') room.seriesMode = msg.seriesMode;
       if (typeof msg.enableBp === 'boolean') room.enableBp = msg.enableBp;
       if (msg.steps !== undefined) room.steps = normalizeMatchSteps(msg.steps);
@@ -1927,7 +1997,7 @@ function attachPlayerConnection(ws, playerBot) {
         return;
       }
       const target = Number(msg.slot);
-      if (target < 0 || target >= 6) return;
+      if (!Number.isInteger(target) || target < 0 || target >= 6) return;
       const targetSeat = room.seats[target];
       if (!targetSeat || targetSeat.type !== 'human' || targetSeat.connId === room.hostConnId) return;
       room.seats[target] = null;
@@ -2070,7 +2140,7 @@ function attachPlayerConnection(ws, playerBot) {
   return conn;
 }
 
-server.listen(PORT, async () => {
+server.listen(PORT, process.env.HEX_HOST || undefined, async () => {
   console.log(`[HexArena Online] 原生权威服务启动成功 | 端口=${PORT} | 对局真人限额=${MAX_ACTIVE_PLAYERS} | 对局AI限额=${MAX_ACTIVE_BOTS} | 隐式等待房上限=${MAX_ROOMS} | 单账号防多开=${DEBUG_ALLOW_MULTI ? '关闭(调试)' : '开启'}`);
   console.log(`[HexArena Online] 引擎=${ENGINE_BIN} | 编译器=${compilerQueue.gxx || '无'} | em++=${compilerQueue.emxx || '未安装(可选)'}`);
   if (playerBotsConfig) {

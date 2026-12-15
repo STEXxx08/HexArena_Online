@@ -1,3 +1,4 @@
+import { locked, teamOnly } from '../docs/stage/roster.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EngineProc } from './engine_proc.mjs';
@@ -223,7 +224,7 @@ function jitterMs(baseMs, spread = 0.25) {
 }
 
 function chooseOpponent(db, rule) {
-  const ranked = db.getBotLeaderboard();
+  const ranked = db.getBotLeaderboard({ includeUnplayed: true });
   let candidates = ranked;
   if (rule.type === 'top') candidates = ranked.slice(0, rule.count);
   if (rule.type === 'bottom') candidates = ranked.slice(-rule.count);
@@ -314,6 +315,7 @@ export function startPlayerBots(
     host.dispatch({
       type: 'create_room',
       preset,
+      wholeTeam: teamOnly(opponent.id),
       botId: opponent.id,
       practice,
       profile: {
@@ -470,7 +472,7 @@ export function startPlayerBots(
     const activeJoinRoomIds = new Set();
     for (const room of rooms.values()) {
       if (!isWaiting(room) || isRoomWindingDown(room)) continue;
-      const emptySeats = room.seats.filter((seat) => seat === null).length;
+      const emptySeats = room.seats.filter((seat, i) => seat === null && !locked(room.seats, i)).length;
       if (emptySeats <= 0) continue;
 
       activeJoinRoomIds.add(room.id);

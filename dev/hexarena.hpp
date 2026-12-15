@@ -33,7 +33,7 @@ namespace hexarena {
 using i64 = long long;
 using u64 = unsigned long long;
 
-constexpr const char* ENGINE_VERSION = "hexarena3v3-v2";
+constexpr const char* ENGINE_VERSION = "hexarena3v3-v2-phased1"; // textual wire header stays HEXARENA3V3 2
 constexpr i64 GRID = 100;             // 1 格 = 100 毫格
 constexpr i64 UNIT = 100;             // 1 HP / 1 SP = 100 厘单位
 constexpr i64 DEG = 1000;             // 1 度 = 1000 毫度
@@ -42,9 +42,26 @@ constexpr i64 TRIG_SCALE = 10000;     // sin/cos 定点放大倍数
 constexpr i64 ACTION_ABS_MAX = 1000000000LL;
 constexpr int INPUT_DELAY = 3;        // 固定 3 刻输入延迟
 constexpr i64 ENERGY_BOLT_DAMAGE = 10 * UNIT;
+constexpr i64 OVERLOADED_ENERGY_DAMAGE = 14 * UNIT;
+constexpr int P2_DASH_TICKS = 3;
+constexpr i64 P2_DASH_SPEED = 20 * GRID;
+constexpr int P2_HASTE_CD = 420;
+constexpr int P2_GROWTH_CD = 600;
+constexpr int P2_DEFLECT_DELAY = 1;
+constexpr int P2_PHANTOM_WINDUP = 16;
+constexpr int P2_LASER_HASTE_LINGER = 60;
+constexpr i64 LASER_STEER_MDEG = 200; // 准备、发射皆为每刻 0.2 度
+constexpr int PROJ_OVERLOADED_ENERGY = 4;
+constexpr int WINDUP_DOUBLE_SNIPER = 9;
+constexpr i64 SNIPER_DOUBLE_SKILL_CD = 200;
+constexpr i64 P3_DOUBLE_ABORT_REFUND = 40;
+constexpr i64 P3_GROWTH_OOC_TICKS = 60;
+constexpr i64 P3_EMERGENCY_SHIELD_TICKS = 80;
+constexpr i64 P3_DEFLECT_ACTIVE_TICKS = 14;
+constexpr i64 SNIPER_CANCEL_RECOVERY = 2;
 constexpr i64 ENERGY_BOLT_RADIUS = 5 * GRID;
 constexpr i64 ENERGY_BOLT_PRIMARY_CD = 18;
-constexpr i64 ENERGY_BOLT_OVERLOAD_CD = 10;
+constexpr i64 ENERGY_BOLT_OVERLOAD_CD = 12;
 constexpr i64 ENERGY_OVERLOAD_TICKS = 80;
 
 // ------------------------------------------------------------------ 整数数学与三角
@@ -200,7 +217,8 @@ enum ActionKind : int {
     ACT_SKILL = 4,       // 主武器小技能：魔能陷阱 arg0=x, arg1=y（视角坐标）
     ACT_MOVE_SKILL = 5,  // 位移技能：冲刺 arg0=dir_mdeg
     ACT_DEF_SKILL = 6,   // 防御技能：偏转 arg0=dir_mdeg；应急护盾 arg0=友方视角槽位 0..2
-    ACT_ULT = 7          // 大招 / 激光转向：激光转向 arg0=目标 dir_mdeg；死亡宣告/鬼魅 arg0=敌方视角槽位 3..5；祝福 arg0=友方视角槽位 0..2
+    ACT_ULT = 7,         // 大招 / 激光转向：激光转向 arg0=目标 dir_mdeg；死亡宣告/鬼魅 arg0=敌方视角槽位 3..5；祝福 arg0=友方视角槽位 0..2
+    ACT_CANCEL_LASER = 8  // 致命激光前摇专用取消：三个参数均为 0
 };
 
 enum CmdOutcome { CMD_EXECUTED = 0, CMD_CANCELED = 1, CMD_WHIFFED = 2, CMD_REJECTED = 3 };
@@ -364,8 +382,12 @@ struct Unit {
     i64 recovery_t = 0;
     i64 slow_pct = 0;
     i64 slow_t = 0;
+    i64 blade_slow_t = 0;
     i64 spawn_haste_t = 0;
     i64 haste_t = 0;
+    i64 trap_haste_t = 0;
+    bool laser_haste = false;
+    i64 laser_haste_until = -1;
     i64 stealth_t = 0;
     i64 invuln_t = 0;
     i64 unstop_t = 0;
@@ -388,7 +410,7 @@ struct Unit {
     // 小技能 / 防御技能状态
     i64 overload_t = 0;
     i64 double_ready_t = 0;    // 开启双重射击后等待第一枪的时间窗 (80 刻)
-    i64 double_fire_cd = 0;    // 第一枪发出后倒计时 6 刻（0.3 秒；第 4..6 刻支持 arg1==1 提前发射第二枪）
+    i64 double_fire_cd = 0;    // 第一枪发出后倒计时 6 刻（第 4..5 刻可提前发射）
     i64 double_charge_k = 0;   // 第一枪的蓄力档位（0..8）
     bool double_armed = false; // 窗口内是否已提交过 ACT_PRIMARY 瞄准
     i64 double_aim_dir = 0;    // 最新瞄准方向
@@ -404,6 +426,8 @@ struct Unit {
     i64 shield_pending_t = 0;
     int shield_pending_target = -1;
     int shield_owner = -1;
+    bool shield_from_laser = false;
+    bool laser_shield_half_tick = false;
 
     i64 growth_t = 0;
     i64 last_body_dmg_t = -1000;
@@ -416,10 +440,12 @@ struct Unit {
     // 鬼魅一击增益
     i64 phantom_t = 0;
     int phantom_target = -1;
+    i64 phantom_sp_grace_until = -1;
 
     // 击杀与助攻追踪（5秒 = 100刻内造成伤害或控制）
     int last_attacker = -1;
     i64 last_attack_t = -1000;
+    i64 kill_sp_reward = 5 * UNIT;
     std::array<i64, 6> last_contrib_t{-10000, -10000, -10000, -10000, -10000, -10000};
 
     // 通信与输入延迟队列
@@ -430,13 +456,18 @@ struct Unit {
     };
     std::array<DelayedAction, INPUT_DELAY> delay_q{};
     int delay_head = 0;
+
+    bool preparing_second_shot() const { return windup_t == 0 && double_fire_cd > 0; }
+    int public_windup_kind() const { return preparing_second_shot() ? WINDUP_DOUBLE_SNIPER : windup_kind; }
+    i64 public_windup_t() const { return preparing_second_shot() ? double_fire_cd : windup_t; }
+    i64 public_windup_dir() const { return preparing_second_shot() ? double_aim_dir : windup_arg0; }
 };
 
 struct Projectile {
     int id = 0;
     int owner = 0;
     int team = 0;
-    int kind = 0;  // 0=能量弹, 1=狙击弹, 2=穿透狙击(双重第二枪), 3=死亡宣告
+    int kind = 0;  // 0=能量弹, 1=狙击弹, 2=穿透狙击, 3=死亡宣告, 4=过载能量弹
     i64 x = 0, y = 0;
     i64 prev_x = 0, prev_y = 0;
     i64 vx = 0, vy = 0;
@@ -452,12 +483,19 @@ struct Projectile {
     int bounces = 0;
     int target_slot = -1;       // 死亡宣告追踪目标
     i64 slow_pct = 20;          // 能量弹命中减速百分比（过载 30%）
-    i64 grievous_t = 0;         // 狙击弹命中重伤时长（36..60 刻，双重二枪固定 60 刻）
+    i64 grievous_t = 0;         // 狙击弹命中重伤时长（32..80 刻）
     std::array<bool, 6> hit_unit{};
     std::array<bool, 6> hit_deflect{};
     unsigned near_units = 0, contacted_units = 0, evaded_units = 0;
     bool from_windup = false;
     bool successful_hit = false;
+
+    bool is_energy() const { return kind == 0 || kind == PROJ_OVERLOADED_ENERGY; }
+    void overload_energy() {
+        kind = PROJ_OVERLOADED_ENERGY;
+        dmg = base_dmg = OVERLOADED_ENERGY_DAMAGE;
+        slow_pct = 30;
+    }
 };
 
 struct Trap {
@@ -490,7 +528,7 @@ enum EventType {
     EV_SKILL = 11,    // a=caster, b=main_w(0/1/2/3), c=arg0, d=arg1
     EV_MOVE_S = 12,   // a=caster, b=move_s(0/1/2), c=dir
     EV_DEF_S = 13,    // a=caster, b=def_s(0/1/2), c=target_or_dir
-    EV_SHOT = 14,     // a=caster, b=kind(0/1/2), c=dir, d=is_main(1/0)
+    EV_SHOT = 14,     // a=caster, b=projectile kind, c=dir, d=is_main(1/0)
     EV_WINDUP = 15,   // a=caster, b=windup_kind, c=arg0, d=arg1
     EV_CRIT = 16,     // a=attacker, b=victim, c=actual_dealt, d=0
     EV_DAMAGE = 17,   // a=attacker, b=victim, c=HP + shield lost, d=HP after damage
@@ -841,14 +879,15 @@ struct Game {
         return false;
     }
 
-    void step_dash_move(Unit& u) const {
+    struct PhasePoint { i64 x=0,y=0; };
+    using PhasePoints=std::array<PhasePoint,6>;
+    void step_dash_move(Unit& u,PhasePoint* requested=nullptr) const {
         const i64 prev_x = u.x, prev_y = u.y;
         u.dash_prev_x = prev_x;
         u.dash_prev_y = prev_y;
         u.dash_step_tick = t;
-        u.x += u.dash_dx;
-        u.y += u.dash_dy;
-        clamp_to_arena(u, true);
+        if(requested)*requested={u.dash_dx,u.dash_dy};
+        move_terrain(u,u.x+u.dash_dx,u.y+u.dash_dy,true);
         --u.dash_t;
 
         if (in_any_water(u.x, u.y, u.radius)) {
@@ -871,45 +910,8 @@ struct Game {
 
         if (u.dash_t == 0) {
             u.dash_slow_immune_t = 11;  // 结束后保留 10 刻 (0.5 秒) 免疫减速
-            u.slow_t = 0;
-            u.slow_pct = 0;
-            if (in_any_water(u.x, u.y, u.radius)) {
-                Unit best_u = u;
-                clamp_to_arena(best_u, false);
-                i64 best_d2 = (best_u.x - u.x) * (best_u.x - u.x) + (best_u.y - u.y) * (best_u.y - u.y);
-                for (const Rect& wt : cfg.waters) {
-                    if (!in_rect(u.x, u.y, wt, u.radius - 1)) continue;
-                    const i64 cands[4][2] = {
-                        {wt.x0 - u.radius, u.y},
-                        {wt.x1 + u.radius, u.y},
-                        {u.x, wt.y0 - u.radius},
-                        {u.x, wt.y1 + u.radius},
-                    };
-                    for (int k = 0; k < 4; ++k) {
-                        Unit cu = u;
-                        cu.x = cands[k][0];
-                        cu.y = cands[k][1];
-                        clamp_to_arena(cu, false);
-                        if (in_any_water(cu.x, cu.y, u.radius)) continue;
-                        const i64 cd2 = (cu.x - u.x) * (cu.x - u.x) + (cu.y - u.y) * (cu.y - u.y);
-                        if (cd2 < best_d2) {
-                            best_d2 = cd2;
-                            best_u = cu;
-                        }
-                    }
-                }
-                const i64 edx = u.x - u.dash_water_entry_x;
-                const i64 edy = u.y - u.dash_water_entry_y;
-                const i64 d_entry2 = edx * edx + edy * edy;
-                if (u.dash_in_water && d_entry2 <= 16 * best_d2) {
-                    u.x = u.dash_water_entry_x;
-                    u.y = u.dash_water_entry_y;
-                } else {
-                    u.x = best_u.x;
-                    u.y = best_u.y;
-                }
-                clamp_to_arena(u, false);
-            }
+            clear_slow(u);
+            if(in_any_water(u.x,u.y,u.radius))phase_finish_dash_on_land(u,{prev_x,prev_y});
             u.dash_in_water = false;
         }
     }
@@ -1048,8 +1050,8 @@ struct Game {
                 uo.shield = u.shield;
                 uo.sp = u.sp;
                 uo.stun_t = u.stun_t;
-                uo.windup_t = u.windup_t;
-                uo.windup_kind = u.windup_kind;
+                uo.windup_t = u.public_windup_t();
+                uo.windup_kind = u.public_windup_kind();
                 uo.recovery_t = u.recovery_t;
                 uo.dash_t = u.dash_t;
                 uo.laser_t = u.laser_t;
@@ -1069,7 +1071,7 @@ struct Game {
                     uo.msg = u.msg;
                 }
                 if (i == 0) {
-                    uo.slow_t = u.slow_t;
+                    uo.slow_t = imax(u.slow_t, u.blade_slow_t);
                     uo.spawn_haste_t = u.spawn_haste_t;
                     uo.overload_t = u.overload_t;
                     uo.empower_blade_t = u.empower_blade_t;
@@ -1084,7 +1086,7 @@ struct Game {
                 uo.grievous_t = u.grievous_t;
                 uo.bounty = u.bounty;
                 uo.deflect_dir = (u.deflect_t > 0) ? (my_team == 0 ? u.deflect_dir : mirror_mdeg(u.deflect_dir)) : 0;
-                if (u.windup_t > 0) {
+                if (uo.windup_t > 0) {
                     if (u.windup_kind == 5) {
                         uo.windup_arg0 = u.windup_arg0;
                         uo.windup_arg1 = my_team == 0 ? u.windup_arg1 : -u.windup_arg1;
@@ -1092,7 +1094,8 @@ struct Game {
                         uo.windup_arg0 = (u.windup_arg0 >= 0 && u.windup_arg0 < 6) ? abs_to_vis[u.windup_arg0] : -1;
                         uo.windup_arg1 = 0;
                     } else {
-                        uo.windup_arg0 = my_team == 0 ? u.windup_arg0 : mirror_mdeg(u.windup_arg0);
+                        const i64 aim = u.public_windup_dir();
+                        uo.windup_arg0 = my_team == 0 ? aim : mirror_mdeg(aim);
                         uo.windup_arg1 = 0;
                     }
                 } else {
@@ -1212,16 +1215,424 @@ struct Game {
         emit_cmd(cmd, CMD_REJECTED, reason);
     }
 
+    // Resolve body constraints from independent endpoint proposals. No arbitrary direction from a team ID or slot.
+    PhasePoints phase_positions() const {
+        PhasePoints a{}; for (int p=0;p<6;++p) a[p]={units[p].x,units[p].y}; return a;
+    }
+    static i64 phase_sq(PhasePoint a,PhasePoint b){const i64 dx=a.x-b.x,dy=a.y-b.y;return dx*dx+dy*dy;}
+    static PhasePoint phase_lerp(PhasePoint a,PhasePoint b,i64 k,i64 scale) {
+        return {a.x+tdiv((b.x-a.x)*k,scale),a.y+tdiv((b.y-a.y)*k,scale)};
+    }
+    PhasePoint phase_terrain(PhasePoint from,PhasePoint to,i64 radius,bool dash) const {
+        if(from.x==to.x && from.y==to.y)return from;
+        auto legal=[&](PhasePoint q){return point_legal_for_unit(q.x,q.y,radius,dash);};
+        if (!legal(from)) {
+            // Imported/respawn state or the last stride of a dash starting inside water.
+            // Use the already legal proposed exit; don't force a water exit by selecting a world axis.
+            return legal(to)?to:from;
+        }
+        auto pass=[&](PhasePoint q){return legal(q)&&
+            !NavGrid::segment_hits_obstacle(cfg,from.x,from.y,q.x,q.y,radius-1,!dash);};
+        if(pass(to))return to;
+        auto clip=[&](PhasePoint dest){
+            i64 a=0,b=1024;
+            while(a<b){i64 mid=(a+b+1)/2;if(pass(phase_lerp(from,dest,mid,1024)))a=mid;else b=mid-1;}
+            return phase_lerp(from,dest,a,1024);
+        };
+        const PhasePoint straight=clip(to);
+        // Slide along a wall if one axis makes strictly better intended progress. Equal alternatives
+        // retain the straight prefix instead of preferring a global axis around a symmetric corner.
+        const auto side_x=clip({to.x,from.y}), side_y=clip({from.x,to.y});
+        auto value=[&](PhasePoint q){return (q.x-from.x)*(to.x-from.x)+(q.y-from.y)*(to.y-from.y);};
+        const i64 v=value(straight),vx=value(side_x),vy=value(side_y);
+        return vx>v&&vx>vy?side_x:vy>v&&vy>vx?side_y:straight;
+    }
+    void move_terrain(Unit& u,i64 x,i64 y,bool dash) const {
+        const auto q=phase_terrain({u.x,u.y},{x,y},u.radius,dash);
+        u.x=q.x;u.y=q.y;
+    }
+    void phase_finish_dash_on_land(Unit& u,PhasePoint prev) const {
+        const PhasePoint wet{u.x,u.y},entry{u.dash_water_entry_x,u.dash_water_entry_y};
+        auto legal=[&](PhasePoint p){return point_legal_for_unit(p.x,p.y,u.radius,false);};
+        bool have=false,tied=false;PhasePoint best{};std::array<i64,3> key{};
+        auto candidate=[&](PhasePoint q){
+            if(!legal(q))return;
+            const std::array<i64,3> k{phase_sq(wet,q),phase_sq(prev,q),
+                (q.x-wet.x)*u.dash_dx+(q.y-wet.y)*u.dash_dy};
+            if(!have||k<key){have=true;tied=false;best=q;key=k;}
+            else if(k==key&&(best.x!=q.x||best.y!=q.y))tied=true;
+        };
+        for(const auto& w:cfg.waters)if(in_rect(wet.x,wet.y,w,u.radius-1)){
+            candidate({w.x0-u.radius,wet.y});candidate({w.x1+u.radius,wet.y});
+            candidate({wet.x,w.y0-u.radius});candidate({wet.x,w.y1+u.radius});
+        }
+        // Same preference as the original dash for the entrance when it is reasonably near.
+        if(u.dash_in_water&&legal(entry)&&(!have||tied||phase_sq(wet,entry)<=16*key[0]))best=entry;
+        else if(!have||tied){
+            if(!legal(prev))return; // impossible imported map/pose: no invented side; retain the constrained pose
+            best=prev;
+        }
+        u.x=best.x;u.y=best.y;
+    }
+    void phase_body_contacts(const PhasePoints& start,const std::array<bool,6>& jump={},const PhasePoints* approaches=nullptr) {
+        auto q=phase_positions();
+        auto active=[&](int i){return units[i].alive;};
+        auto rsum=[&](int a,int b){return units[a].radius+units[b].radius;};
+        auto intersects=[&](int a,int b){
+            const i64 r=rsum(a,b);return active(a)&&active(b)&&phase_sq(q[a],q[b])<r*r;
+        };
+
+        // A dash may NOT tunnel through another body merely because its end is past it.
+        // Teleport proposals deliberately do NOT sweep the route from old to new location.
+        for(int pass=0;pass<8;++pass) {
+            std::array<i64,6> cap{};cap.fill(1024);
+            for(int a=0;a<6;++a)for(int b=a+1;b<6;++b){
+                if(!active(a)||!active(b)||jump[a]||jump[b])continue;
+                const i64 r=rsum(a,b),r2=r*r;
+                const PhasePoint d0{start[b].x-start[a].x,start[b].y-start[a].y};
+                const PhasePoint d1{q[b].x-q[a].x,q[b].y-q[a].y};
+                const i64 hi2=phase_sq(d1,{}),lo2=phase_sq(d0,{});
+                if(lo2<r2 || hi2==0 || (hi2<r2 && d0.x*d1.x+d0.y*d1.y>=0))continue;
+                const i64 dx=d1.x-d0.x,dy=d1.y-d0.y,den=dx*dx+dy*dy;
+                if(!den)continue;
+                const i64 dot=-(d0.x*dx+d0.y*dy);
+                if(dot<=0)continue;
+                const i64 at=iclamp(tdiv(dot*1024,den),0LL,1024LL);
+                if(phase_sq(phase_lerp(d0,d1,at,1024),{})>=r2)continue;
+                i64 lo=0,hi=at;
+                // Search up to closest approach, so first contact wins, not the interval after passing through.
+                while(lo<hi){const i64 mid=(lo+hi+1)/2;
+                    const auto qa=phase_lerp(start[a],q[a],mid,1024);
+                    const auto qb=phase_lerp(start[b],q[b],mid,1024);
+                    if(phase_sq(qa,qb)>=r2)lo=mid;else hi=mid-1;
+                }
+                const i64 safe=imax(0,lo-1);cap[a]=imin(cap[a],safe);cap[b]=imin(cap[b],safe);
+            }
+            bool change=false;
+            for(int p=0;p<6;++p)if(cap[p]<1024){
+                const auto r=phase_lerp(start[p],q[p],cap[p],1024);
+                if(!point_legal_for_unit(r.x,r.y,units[p].radius,units[p].dash_t>0))continue;
+                change|=r.x!=q[p].x||r.y!=q[p].y;q[p]=r;
+            }
+            if(!change)break;
+        }
+
+        // Jacobi relaxation: all displacements computed first from the same positions, then applied.
+        // Largest separations first would reintroduce ordering on exact ties.
+        for(int pass=0;pass<32;++pass){
+            PhasePoints nudge{};std::array<int,6> contacts{};
+            for(int a=0;a<6;++a)for(int b=a+1;b<6;++b){
+                if(!intersects(a,b))continue;
+                i64 dx=q[b].x-q[a].x,dy=q[b].y-q[a].y,d=isqrt(dx*dx+dy*dy);
+                const i64 pen=rsum(a,b)-d;
+                if(!d){dx=start[b].x-start[a].x;dy=start[b].y-start[a].y;d=isqrt(dx*dx+dy*dy);}
+                if(!d&&approaches){
+                    dx=(*approaches)[b].x-(*approaches)[a].x;dy=(*approaches)[b].y-(*approaches)[a].y;d=isqrt(dx*dx+dy*dy);
+                }
+                if(!d)continue; // identical position and approach: no physically distinguished direction
+                const i64 s=pen/2+2;
+                const PhasePoint off{tdiv(dx*s,d),tdiv(dy*s,d)};
+                nudge[a].x-=off.x;nudge[a].y-=off.y;nudge[b].x+=off.x;nudge[b].y+=off.y;
+                ++contacts[a];++contacts[b];
+            }
+            bool change=false;
+            for(int p=0;p<6;++p)if(contacts[p]){
+                // Average simultaneous impulses; no single pair can take a second turn at pushing.
+                const i64 div=contacts[p];
+                const auto n=phase_terrain(q[p],{q[p].x+tdiv(nudge[p].x,div),q[p].y+tdiv(nudge[p].y,div)},
+                                         units[p].radius,units[p].dash_t>0);
+                change|=n.x!=q[p].x||n.y!=q[p].y;q[p]=n;
+            }
+            if(!change)break;
+        }
+        // A wall or dense cluster can prevent convergence. Retreat all contra-positioned members
+        // to their pre-move legal positions together, expanding the retreat set if it creates contact.
+        // Truly coincident history+intent remains tied; it never becomes a seat-dependent displacement.
+        std::array<bool,6> rewind{};
+        for(int iter=0;iter<6;++iter){
+            bool changed=false;
+            for(int a=0;a<6;++a)for(int b=a+1;b<6;++b){
+                if(!intersects(a,b))continue;
+                if(phase_sq(start[a],start[b])<rsum(a,b)*rsum(a,b) && q[a].x==start[a].x && q[a].y==start[a].y &&
+                   q[b].x==start[b].x && q[b].y==start[b].y)continue;
+                for(int p:{a,b})if(!rewind[p]&&point_legal_for_unit(start[p].x,start[p].y,units[p].radius,units[p].dash_t>0)){
+                    rewind[p]=true;changed=true;
+                }
+            }
+            if(!changed)break;
+            for(int p=0;p<6;++p)if(rewind[p])q[p]=start[p];
+        }
+        for(int p=0;p<6;++p)if(active(p)){
+            Unit& u=units[p];u.x=q[p].x;u.y=q[p].y;
+            if(u.dash_t>0){
+                if(!in_any_water(u.x,u.y,u.radius))u.dash_in_water=false;
+                else if(!u.dash_in_water){
+                    // A body correction, not the intended dash endpoint, put this player into water.
+                    u.dash_in_water=true;u.dash_water_entry_x=start[p].x;u.dash_water_entry_y=start[p].y;
+                }
+            }
+        }
+    }
+
+    // Phase-locked melee: read the same post-motion, post-defense geometry and mitigation for every swing.
+    struct BladeRelease { bool ready=false,power=false;i64 dir=0;unsigned near_mask=0;CmdTrace cmd{}; };
+    void phase_blades(std::array<BladeRelease,6>& blades) {
+        if(std::none_of(blades.begin(),blades.end(),[](const BladeRelease& b){return b.ready;}))return;
+        struct Hit { i64 amount=0;bool crit=false,control=false; };
+        Hit hits[6][6]{};
+        bool hit_any[6]{},ghost[6]{},ghost_sp[6]{},ended[6]{};
+        i64 blade_heal[6]{},phantom_heal[6]{};
+        for(int p=0;p<6;++p){
+            ghost[p]=units[p].phantom_t>0;
+            ghost_sp[p]=ghost[p]||t<=units[p].phantom_sp_grace_until;
+        }
+        for(int a=0;a<6;++a){
+            const auto& b=blades[a];auto& u=units[a];if(!b.ready)continue;
+            const i64 d=b.dir,ox=u.x+tdiv(u.radius*cos_mdeg(d),TRIG_SCALE),
+                               oy=u.y+tdiv(u.radius*sin_mdeg(d),TRIG_SCALE);
+            const i64 base=b.power?5500:3500;
+            if(log)events.push_back({EV_SLICE,t,a,d,b.power?1:0,0});
+            if(b.power)for(auto& pr:projs){
+                if(!pr.active||pr.team==u.team||pr.kind==3)continue;
+                const i64 dx=pr.x-ox,dy=pr.y-oy;
+                if(isqrt(dx*dx+dy*dy)<=6000+pr.radius-100&&iabs(angle_diff_mdeg(d,atan2_mdeg(dy,dx)))<=75000){
+                    projectile_near(pr,u);end_projectile(pr,"destroyed_by_blade");
+                }
+            }
+            for(int p=0;p<6;++p){
+                Unit& tg=units[p];if(!tg.alive||tg.team==u.team)continue;
+                const i64 dx=tg.x-ox,dy=tg.y-oy;
+                if(!in_blade_arc(dx,dy,d,tg.radius)){
+                    if((b.near_mask&(1u<<p))||in_blade_arc(dx,dy,d,tdiv(tg.radius*3,2))||
+                       (tg.dash_step_tick==t&&in_blade_arc(tg.dash_prev_x-ox,tg.dash_prev_y-oy,d,tg.radius)))
+                        credit_evade(tg,base,true);
+                    continue;
+                }
+                const i64 attack=(dx==0&&dy==0)?d:atan2_mdeg(dy,dx);
+                const bool deflect=hit_deflect_shield(tg,attack);
+                auto& h=hits[a][p];
+                h.control=b.power&&!deflect; // unchanged: invulnerability alone is not unstoppable
+                i64 v=in_own_spawn(tg)?tdiv(base,2):base;
+                h.crit=tg.shield<=0&&iabs(angle_diff_mdeg(tg.dir,attack))<=60000;
+                if(h.crit)v=tdiv(v*3,2);
+                if(deflect){v=tdiv(v,5);if(tg.invuln_t==0)tg.deflect_blocked=true;}
+                if(tg.invuln_t==0){h.amount=v;hit_any[a]=true;++u.proj_hits;}
+                if(deflect||tg.invuln_t>0)credit_evade(tg,base,true);
+            }
+        }
+        for(int p=0;p<6;++p){
+            auto& tg=units[p];i64 sum=0;
+            for(int a=0;a<6;++a)if(hits[a][p].amount>0)sum+=hits[a][p].amount;
+            if(!sum)continue;
+            const i64 old=tg.hp,shield=imin(tg.shield,sum),body=sum-shield;
+            const i64 floor=tg.bless_lock_t>0?100:0;
+            const i64 after=body?imax(floor,old-body):old;
+            const i64 hp=old-after;
+            tg.hp=after;tg.shield-=shield;
+            if(hp>0)tg.last_body_dmg_t=t;
+            if(shield>0&&tg.shield_owner>=0&&tg.shield_owner<6&&tg.shield_owner!=p&&units[tg.shield_owner].team==tg.team)
+                units[tg.shield_owner].ally_shield_absorbed+=shield;
+            if(!tg.shield){tg.shield_t=0;tg.shield_owner=-1;tg.shield_from_laser=false;}
+            if(tg.bless_lock_t>0&&body>hp&&tg.bless_owner>=0&&tg.bless_owner<6&&units[tg.bless_owner].team==tg.team){
+                auto& owner=units[tg.bless_owner];owner.bless_dmg_saved+=body-hp;
+                if(old-body<=0&&!tg.bless_saved){tg.bless_saved=true;++owner.bless_lethal_saves;}
+            }
+            tg.dmg_taken+=hp+shield;
+            int last=-1; i64 largest=0;
+            for(int a=0;a<6;++a){
+                const auto h=hits[a][p];if(!h.amount)continue;
+                // Equal raw impact yields equal credit, even when victim HP caps the hit.
+                // Victim HP/shield conserve the exact aggregate; at most 2 units of .01 rounding
+                // can remain unattributed for each pool in a three-source pileup.
+                const i64 dealt=tdiv((hp+shield)*h.amount,sum);
+                if(dealt>largest){largest=dealt;last=a;}
+                else if(dealt==largest&&dealt>0)last=-1;
+                if(!dealt)continue;
+                auto& atk=units[a];atk.dmg_dealt+=dealt;atk.dmg_by_source[SRC_BLADE]+=dealt;
+                if(in_zone(tg))atk.zone_suppress_dmg+=dealt;
+                record_contrib(a,tg);
+                if(blades[a].power)blade_heal[a]+=tdiv(dealt*20,55);
+                if(ghost[a])phantom_heal[a]+=tdiv(dealt,2);
+                if(log){events.push_back({EV_DAMAGE,t,a,p,dealt,tg.hp});
+                    if(h.crit)events.push_back({EV_CRIT,t,a,p,dealt,0});}
+            }
+            if(hp+shield>0&&old>0){
+                tg.last_attacker=last;tg.last_attack_t=t;
+                if(!tg.hp){
+                    ended[p]=true;
+                    tg.kill_sp_reward=last>=0&&ghost_sp[last]?20*UNIT:5*UNIT;
+                    if(last>=0&&in_zone(tg))++units[last].zone_suppress_kills;
+                }
+            }
+        }
+        // Both sides have taken their damage before either party regains HP.
+        // Keep strong-blade and Phantom life-steal as separate components to preserve grievous rounding.
+        for(int a=0;a<6;++a){
+            if(phantom_heal[a]>0)heal_unit(a,a,phantom_heal[a]);
+            if(blade_heal[a]>0)heal_unit(a,a,blade_heal[a]);
+        }
+        for(int a=0;a<6;++a){
+            auto& u=units[a];
+            if(ended[a]){u.phantom_t=0;u.phantom_sp_grace_until=-1;}
+            else if(u.phantom_t>0&&u.phantom_target>=0&&ended[u.phantom_target]){
+                u.phantom_sp_grace_until=t+1;u.phantom_t=0;
+            }
+        }
+        for(int p=0;p<6;++p){
+            int a0=-1,n=0;for(int a=0;a<6;++a)if(hits[a][p].control){++n;a0=a;}
+            if(!n)continue;
+            apply_stun(units[p],1,n==1?a0:-1,true);
+            apply_slow(units[p],30,40,n==1?a0:-1,true);
+            if(n>1)for(int a=0;a<6;++a)if(hits[a][p].control)record_contrib(a,units[p]);
+        }
+        for(int p=0;p<6;++p)if(blades[p].ready){
+            if(!hit_any[p])++units[p].skill_whiffs;
+            if(log)emit_cmd(blades[p].cmd,hit_any[p]?CMD_EXECUTED:CMD_WHIFFED,hit_any[p]?"ok":"whiff_no_hit");
+        }
+    }
+
+    // After normal movement, all due Phantoms plan from the same positions and directions.
+    // A blink does not collide along a swept travel path; only its landing must fit.
+    void phase_blinks(const std::array<bool,6>& finish, std::array<bool,6>& landed) {
+        bool any_due=false;
+        for(int p=0;p<6;++p)any_due|=finish[p]&&units[p].windup_kind==8;
+        if(!any_due)return;
+        const auto anchors=phase_positions();
+        PhasePoints wanted=anchors;
+        std::array<bool,6> jump{};
+        std::array<i64,6> target_dist{};
+        for(int p=0;p<6;++p){
+            const Unit& u=units[p];if(!finish[p]||u.windup_kind!=8)continue;
+            const int tg=int(u.windup_arg0);
+            if(tg<0||tg>=6||!units[tg].alive||units[tg].stealth_t>0)continue;
+            const auto& v=units[tg];const i64 back=norm_mdeg(v.dir+180000),base=u.radius+v.radius+200;
+            const auto anchor=anchors[tg];
+            auto candidate=[&](i64 r,i64 a){return PhasePoint{anchor.x+tdiv(r*cos_mdeg(a),TRIG_SCALE),
+                                                              anchor.y+tdiv(r*sin_mdeg(a),TRIG_SCALE)};};
+            auto legal=[&](PhasePoint q){return point_legal_for_unit(q.x,q.y,u.radius,false);};
+            for(int r=0;r<3&&!jump[p];++r){
+                const auto d=candidate(base+r*600,back);
+                if(legal(d)){wanted[p]=d;jump[p]=true;break;}
+                for(int a=1;a<=6;++a){
+                    const auto l=candidate(base+r*600,norm_mdeg(back+a*30000));
+                    const auto rr=candidate(base+r*600,norm_mdeg(back-a*30000));
+                    const bool vl=legal(l),vr=legal(rr);
+                    if(vl!=vr){wanted[p]=vl?l:rr;jump[p]=true;break;}
+                    if(!vl)continue;
+                    // Choose the landing requiring less travel. Still tied? Seek another angle/ring;
+                    // a perfectly symmetric cliff cannot prefer clockwise/world X.
+                    const auto dl=phase_sq(l,anchors[p]),dr=phase_sq(rr,anchors[p]);
+                    if(dl!=dr){wanted[p]=dl<dr?l:rr;jump[p]=true;break;}
+                }
+            }
+            target_dist[p]=base+4400;
+        }
+        for(int round=0;round<=6;++round){
+            bool any=false;
+            for(int p=0;p<6;++p)if(units[p].alive){
+                any|=jump[p];const auto q=jump[p]?wanted[p]:anchors[p];units[p].x=q.x;units[p].y=q.y;
+            }
+            if(!any)break;
+            phase_body_contacts(anchors,jump);
+            bool retry=false;const auto q=phase_positions();
+            for(int p=0;p<6;++p)if(jump[p]){
+                const int tg=int(units[p].windup_arg0);
+                const i64 dist=target_dist[p];
+                bool overlap=false;
+                for(int j=0;j<6;++j)if(j!=p&&units[j].alive){
+                    const i64 r=units[j].radius+units[p].radius;
+                    overlap|=phase_sq(q[j],q[p])<r*r;
+                }
+                if(overlap||phase_sq(q[p],anchors[tg])>dist*dist||
+                   (q[p].x==anchors[p].x&&q[p].y==anchors[p].y&&phase_sq(q[p],wanted[p])>100*100)){
+                    jump[p]=false;retry=true;
+                }
+            }
+            if(!retry)break;
+        }
+        for(int p=0;p<6;++p)landed[p]=jump[p];
+        for(int p=0;p<6;++p)if(landed[p]){
+            Unit& u=units[p];const Unit& tg=units[int(u.windup_arg0)];
+            u.dir=atan2_mdeg(tg.y-u.y,tg.x-u.x);
+        }
+    }
+    // Read a same-phase targeting conflict without awarding first slot by accident. Only these
+    // three ultimates acquire target-local locks; equal nearest claimants all keep their SP.
+    int phase_ult_target(const Unit& u,const Action& a) const {
+        if(a.kind!=ACT_ULT||u.sp<cfg.sp_max)return -1;
+        int tg=int(a.arg0);
+        if(u.lo.ult_s==ULT_BLESS){
+            if(tg<0||tg>=6||!units[tg].alive||units[tg].team!=u.team||
+              phase_sq({u.x,u.y},{units[tg].x,units[tg].y})>BLESS_TARGET_RANGE*BLESS_TARGET_RANGE)tg=u.slot;
+        }else if(u.lo.ult_s==ULT_DEATH||u.lo.ult_s==ULT_PHANTOM){
+            const i64 r=u.lo.ult_s==ULT_DEATH?80000:60000;
+            if(tg<0||tg>=6||!units[tg].alive||units[tg].team==u.team||units[tg].stealth_t>0||
+               phase_sq({u.x,u.y},{units[tg].x,units[tg].y})>r*r)return -1;
+        }else return -1;
+        return units[tg].ult_target_cd[u.lo.ult_s]==0?tg:-1;
+    }
+    std::array<bool,6> phase_ult_conflict(const std::array<bool,6>& ready,const Action (&act)[6])const{
+        std::array<int,6> who{};who.fill(-1);
+        for(int p=0;p<6;++p)if(ready[p])who[p]=phase_ult_target(units[p],act[p]);
+        std::array<bool,6> lose{};
+        for(int p=0;p<6;++p){
+            const int v=who[p];if(v<0)continue;
+            auto dist=[&](int i){return phase_sq({units[i].x,units[i].y},{units[v].x,units[v].y});};
+            for(int q=0;q<6;++q)if(p!=q&&who[q]==v&&units[q].lo.ult_s==units[p].lo.ult_s&&dist(q)<=dist(p)){
+                lose[p]=true;break;
+            }
+        }
+        return lose;
+    }
+    void phase_action(Unit& u,const Action& act,i64 submitted,PhasePoint* requested=nullptr){
+        const CmdResult res=execute_action(u,act,requested);
+        if(res.outcome==CMD_WHIFFED)++u.skill_whiffs;
+        if(log&&traceable(act))track_action(u,act,submitted,res);
+        if(u.deflect_t>0)u.deflect_dir=u.dir;
+    }
+    void phase_expand_defenses(const std::array<bool,6>& deflect,const std::array<bool,6>& shield){
+        int bindings[6]{},owner[6]{};
+        for(int p=0;p<6;++p){
+            Unit& u=units[p];if(!u.alive)continue;
+            if(deflect[p]){
+                if(log)emit_cmd(u.deflect_cmd);
+                u.deflect_t=P3_DEFLECT_ACTIVE_TICKS;
+                u.deflect_dir=u.dir;u.deflect_blocked=false;
+            }
+            if(shield[p]){
+                const int target=u.shield_pending_target;
+                if(target>=0&&target<6&&units[target].alive){
+                    ++bindings[target];owner[target]=p;
+                    if(log)emit_cmd(u.shield_cmd);
+                }else{
+                    ++u.skill_whiffs;
+                    if(log)emit_cmd(u.shield_cmd,CMD_WHIFFED,"target_dead");
+                }
+            }
+        }
+        for(int p=0;p<6;++p)if(bindings[p]&&units[p].shield<=3500){
+            Unit& v=units[p];v.shield=3500;v.shield_t=P3_EMERGENCY_SHIELD_TICKS;
+            v.shield_owner=bindings[p]==1?owner[p]:-1; // identical simultaneous shields do not arbitrarily assign stats
+            v.shield_from_laser=false;
+        }
+    }
+
     void step(const Action raw_acts[6]) {
         if (over) return;
 
         // 1. 延迟队列推送与取出、基础倒计时更新
         Action exec_acts[6];
-        i64 submit_ticks[6];
+        i64 submit_ticks[6] = {-1,-1,-1,-1,-1,-1};
+        // Apply only after death resolution: dying on the expiry/cancel tick is not refundable.
+        bool double_abort_refund[6] = {};
+        i64 double_abort_deaths[6];
         for (int p = 0; p < 6; ++p) {
             Unit& u = units[p];
-            Action w = to_world_action(p, raw_acts[p]);
-            u.msg = w.msg;  // 消息本刻即可见
+            double_abort_deaths[p] = u.deaths;
+            // Dead packets remain structurally readable by the runner, but are
+            // not intentions/messages in the following life.
+            Action w = u.alive ? to_world_action(p, raw_acts[p]) : Action{};
+            u.msg = w.msg;  // 存活玩家的消息本刻即可见
             if (no_input_delay[p]) {
                 exec_acts[p] = w;
                 if (log) submit_ticks[p] = t;
@@ -1254,8 +1665,10 @@ struct Game {
                 --u.slow_t;
                 if (u.slow_t == 0) u.slow_pct = 0;
             }
+            if (u.blade_slow_t > 0) --u.blade_slow_t;
             if (u.spawn_haste_t > 0) --u.spawn_haste_t;
             if (u.haste_t > 0) --u.haste_t;
+            if (u.trap_haste_t > 0) --u.trap_haste_t;
             if (u.stealth_t > 0) --u.stealth_t;
             if (u.invuln_t > 0) --u.invuln_t;
             if (u.unstop_t > 0) --u.unstop_t;
@@ -1272,10 +1685,13 @@ struct Game {
                 if (u.shield_t == 0) {
                     u.shield = 0;
                     u.shield_owner = -1;
+                    u.shield_from_laser = false;
                 }
             }
             if (u.overload_t > 0) --u.overload_t;
-            if (u.double_ready_t > 0) --u.double_ready_t;
+            if (u.double_ready_t > 0 && --u.double_ready_t == 0 && u.alive) {
+                double_abort_refund[p] = true;
+            }
             if (u.empower_blade_t > 0) --u.empower_blade_t;
             if (u.grievous_t > 0 && --u.grievous_t == 0) u.grievous_src_slot = -1;
             if (u.phantom_t > 0) {
@@ -1284,10 +1700,30 @@ struct Game {
             }
         }
 
-        // 2. 延迟展开 & 前摇完成 & 动作执行 & 移动
+        // Phase plan: input first, self-only gating and intent. No hit or enemy control here.
+        const auto motion_start=phase_positions();
+        PhasePoints motion_request{};
+        std::array<bool,6> expand_deflect{},expand_shield{},ready_def{},ready_attack{},due{},landed{};
+        std::array<i64,6> second{};second.fill(-1);
+        std::array<BladeRelease,6> melee{};
+        std::array<int,6> ghost_targets{};ghost_targets.fill(-1);
+        // Previous-tick active beams still determine the existing movement-speed snapshot.
+        for (Unit& u : units) {
+            u.laser_haste = false;
+            if (!u.alive) continue;
+            u.laser_haste = t <= u.laser_haste_until;
+            for (const Unit& ally : units) {
+                if (ally.alive && ally.team == u.team && ally.slot != u.slot && ally.laser_t > 1 &&
+                    LaserBeam(ally, ally.laser_dir).contains(u.x, u.y, u.radius)) {
+                    u.laser_haste_until = t + P2_LASER_HASTE_LINGER;
+                    u.laser_haste = true;
+                    break;
+                }
+            }
+        }
         for (int p = 0; p < 6; ++p) {
             Unit& u = units[p];
-            const Action& act = exec_acts[p];
+            Action& act = exec_acts[p];
             if (!u.alive) {
                 if (log) reject_cmd(u, act, submit_ticks[p], "dead");
                 continue;
@@ -1298,38 +1734,29 @@ struct Game {
             if (u.stun_t > 0) --u.stun_t;
             if (u.recovery_t > 0) --u.recovery_t;
 
-            // 偏转力场前摇展开与朝向同步（始终覆盖正面 150°）
-            if (u.deflect_delay_t > 0) {
-                --u.deflect_delay_t;
-                if (u.deflect_delay_t == 0) {
-                    if (log) emit_cmd(u.deflect_cmd);
-                    u.deflect_t = 12;
-                    u.deflect_dir = u.dir;
-                    u.deflect_blocked = false;
-                }
-            } else if (u.deflect_t > 0) {
-                --u.deflect_t;
-                u.deflect_dir = u.dir;
-                if (u.deflect_t == 0 && u.deflect_blocked) {
-                    u.cd_def = imax(0, u.cd_def - 80);
-                    u.deflect_blocked = false;
-                }
+            // Existing deflect expiration is maintenance. Expansion belongs to defense after motion.
+            if(u.deflect_delay_t>0)expand_deflect[p]=--u.deflect_delay_t==0;
+            else if(u.deflect_t>0){
+                --u.deflect_t;u.deflect_dir=u.dir;
+                if(u.deflect_t==0&&u.deflect_blocked){u.cd_def=imax(0,u.cd_def-80);u.deflect_blocked=false;}
             }
-            // 应急护盾信标展开
-            if (u.shield_pending_t > 0) {
-                --u.shield_pending_t;
-                if (u.shield_pending_t == 0 && u.shield_pending_target >= 0) {
-                    Unit& tg = units[u.shield_pending_target];
-                    if (tg.alive) {
-                        tg.shield = imax(tg.shield, 3500);
-                        tg.shield_t = 58;
-                        tg.shield_owner = u.slot;
-                        if (log) emit_cmd(u.shield_cmd);
-                    } else {
-                        ++u.skill_whiffs;
-                        if (log) emit_cmd(u.shield_cmd, CMD_WHIFFED, "target_dead");
+            if(u.shield_pending_t>0)expand_shield[p]=--u.shield_pending_t==0;
+            // Dedicated laser preparation cancel. Invalid kind-8 input never cancels
+            // another skill, changes aim, or inhibits ordinary timer progression.
+            if (act.kind == ACT_CANCEL_LASER) {
+                const bool parameters_ok = act.arg0 == 0 && act.arg1 == 0 && act.arg2 == 0;
+                if (parameters_ok && !in_stun && u.windup_t > 0 && u.windup_kind == 6) {
+                    if (log) {
+                        CmdTrace cmd = make_cmd(u, act, submit_ticks[p]);
+                        emit_cmd(cmd, CMD_EXECUTED, "laser_windup_canceled");
                     }
+                    cancel_windup(u, "cancel_by_action");
+                    u.sp = imin(cfg.sp_max, u.sp + 60 * UNIT);
+                    continue; // Cancelling consumes this execution tick, no new recovery.
                 }
+                if (log) reject_cmd(u, act, submit_ticks[p],
+                                    parameters_ok ? "no_laser_windup" : "invalid_cancel_args");
+                act = Action{};
             }
             // 激光延续
             if (u.laser_t > 0) {
@@ -1338,63 +1765,74 @@ struct Game {
                 if (u.laser_t == 0) finish_laser(u);
                 if (exec_acts[p].kind == ACT_ULT) {
                     const i64 diff = angle_diff_mdeg(u.laser_dir, exec_acts[p].arg0);
-                    const i64 step_ang = iclamp(diff, -200, 200);
+                    const i64 step_ang = iclamp(diff, -LASER_STEER_MDEG, LASER_STEER_MDEG);
                     u.laser_dir = norm_mdeg(u.laser_dir + step_ang);
                     u.dir = u.laser_dir;
                 }
             }
             // 冲刺步进
             if (u.dash_t > 0) {
-                step_dash_move(u);
+                step_dash_move(u,&motion_request[p]);
                 if (log) reject_cmd(u, act, submit_ticks[p], "in_dash");
                 continue;
             }
-            // 前摇倒计时完成触发（狙击前摇每刻最多转向 20°、第 8..16 刻支持 arg1==1 提前击发或取消返还 40% CD，刀前摇每刻最多转向 60°）
+            // 前摇期间可调整瞄准。刀还可移动，狙击可主动取消。
             if (u.windup_t > 0) {
                 if (u.windup_kind == 3 || u.windup_kind == 4) {
                     const i64 expect_act = (u.windup_kind == 3) ? ACT_PRIMARY : ACT_SECONDARY;
                     if (exec_acts[p].kind == expect_act) {
                         const i64 diff = angle_diff_mdeg(u.windup_arg0, norm_mdeg(exec_acts[p].arg0));
-                        u.windup_arg0 = norm_mdeg(u.windup_arg0 + iclamp(diff, -20000, 20000));
+                        u.windup_arg0 = norm_mdeg(u.windup_arg0 + iclamp(diff, -10000, 10000));
                         u.dir = u.windup_arg0;
                         --u.windup_t;
                         const i64 c = 16 - u.windup_t;
-                        if (u.windup_t == 0 || (c >= 8 && exec_acts[p].arg1 == 1)) finish_windup(u);
+                        if (u.windup_t == 0 || (c >= 8 && exec_acts[p].arg1 == 1)) due[p]=true;
                         continue;
                     } else if (exec_acts[p].kind == ACT_NONE) {
                         --u.windup_t;
-                        if (u.windup_t == 0) finish_windup(u);
+                        if (u.windup_t == 0) due[p]=true;
                         continue;
                     } else {
-                        if (u.windup_kind == 3) u.cd_main = imax(0LL, u.cd_main - 20);
-                        else u.cd_sub = imax(0LL, u.cd_sub - 40);
+                        const bool main = u.windup_kind == 3;
+                        i64& cd = main ? u.cd_main : u.cd_sub;
+                        cd = imax(0LL, cd - sniper_cd_refund(main, 17 - u.windup_t));
+                        if (main && u.windup_empowered) double_abort_refund[p] = true;
                         cancel_windup(u, act.kind == ACT_MOVE || act.kind == ACT_MOVE_SKILL ? "cancel_by_move" : "cancel_by_action");
+                        u.recovery_t = SNIPER_CANCEL_RECOVERY;
+                        continue;
                     }
                 } else {
                     if (u.windup_kind == 1 || u.windup_kind == 2) {
                         const i64 expect_act = (u.windup_kind == 1) ? ACT_PRIMARY : ACT_SECONDARY;
                         if (exec_acts[p].kind == expect_act) {
                             const i64 diff = angle_diff_mdeg(u.windup_arg0, norm_mdeg(exec_acts[p].arg0));
-                            u.windup_arg0 = norm_mdeg(u.windup_arg0 + iclamp(diff, -60000, 60000));
+                            u.windup_arg0 = norm_mdeg(u.windup_arg0 + iclamp(diff, -30000, 30000));
                             u.dir = u.windup_arg0;
+                            move_unit(u,u.dir,iclamp(act.arg1,0,1000),true,&motion_request[p]);
+                        } else if (act.kind == ACT_MOVE) {
+                            move_unit(u,norm_mdeg(act.arg0),move_input_speed(act.arg1),true,&motion_request[p]);
                         } else if (log) {
                             reject_cmd(u, act, submit_ticks[p], "in_windup");
                         }
+                    } else if (u.windup_kind == 6 && act.kind == ACT_ULT) {
+                        const i64 diff = angle_diff_mdeg(u.windup_arg0, act.arg0);
+                        u.windup_arg0 = norm_mdeg(u.windup_arg0 + iclamp(diff, -LASER_STEER_MDEG, LASER_STEER_MDEG));
+                        u.dir = u.windup_arg0;
                     } else if (log) {
                         reject_cmd(u, act, submit_ticks[p], "in_windup");
                     }
                     --u.windup_t;
-                    if (u.windup_t == 0) {
-                        finish_windup(u);
-                    }
+                    if (u.windup_t == 0) due[p]=true;
                     continue;
                 }
             }
 
-            // 双重射击第二枪窗口状态机（继承第一枪方向，每刻最多转向 20°；第 4..6 刻支持 arg1==1 提前发射）
+            // 双重射击第二枪窗口状态机（继承第一枪方向，每刻最多转向 10°）
             bool double_consumed = false;
             if (u.double_fire_cd > 0) {
                 if (in_stun || u.laser_t > 0) {
+                    // Before this tick's decrement, 6/5/4 denote elapsed ticks 1..3.
+                    if (!in_stun && u.double_fire_cd > 3) double_abort_refund[p] = true;
                     if (log) emit_cmd(u.double_cmd, CMD_CANCELED, in_stun ? "cancel_by_stun" : "cancel_by_action");
                     u.double_fire_cd = 0;
                     u.double_charge_k = 0;
@@ -1405,17 +1843,22 @@ struct Game {
                         if (log && !u.double_armed) u.double_cmd = make_cmd(u, act, submit_ticks[p]);
                         u.double_armed = true;
                         const i64 diff = angle_diff_mdeg(u.double_aim_dir, norm_mdeg(exec_acts[p].arg0));
-                        u.double_aim_dir = norm_mdeg(u.double_aim_dir + iclamp(diff, -20000, 20000));
+                        u.double_aim_dir = norm_mdeg(u.double_aim_dir + iclamp(diff, -10000, 10000));
                         u.dir = u.double_aim_dir;
                         double_consumed = true;
                         if (rem <= 2 && exec_acts[p].arg1 == 1) {
                             u.double_fire_cd = 0;
                         }
                     } else if (!in_rec && exec_acts[p].kind != ACT_NONE) {
-                        // 后摇后执行其他非空操作：立即取消第二枪并正常执行该操作，不进入第二枪后摇
+                        // Normally the first shot's 4-tick recovery precludes a pre-window
+                        // active cancel. Keep the refund boundary explicit in the state machine.
+                        if (rem > 2) double_abort_refund[p] = true;
                         u.double_fire_cd = 0;
+                        u.double_charge_k = 0;
                         u.double_armed = false;
                         if (log) emit_cmd(u.double_cmd, CMD_CANCELED, act.kind == ACT_MOVE || act.kind == ACT_MOVE_SKILL ? "cancel_by_move" : "cancel_by_action");
+                        u.recovery_t = SNIPER_CANCEL_RECOVERY;
+                        continue;
                     }
                     if (u.double_fire_cd == 0) {
                         if (u.double_armed) {
@@ -1423,15 +1866,8 @@ struct Game {
                             if (u.spawn_haste_t > 0) u.spawn_haste_t = 0;
                             u.dir = u.double_aim_dir;
                             const i64 k = imin(8LL, u.double_charge_k + 2 - rem); // 窗口第 4..6 刻加 0..2 档
-                            fire_sniper(u, u.dir, true, k);
-                            u.last_combat_action_t = t;
-                            if (log) {
-                                u.double_cmd.arg0 = u.dir;
-                                track_entity_cmd(projs.back().id, u.double_cmd);
-                                u.double_cmd.submit_tick = -1;
-                            }
-                            if (log) events.push_back({EV_SHOT, t, u.slot, 2, u.dir, 1});
-                            u.recovery_t = 4;
+                            second[p]=k;
+                            u.recovery_t=4;
                             double_consumed = true;
                         }
                         u.double_charge_k = 0;
@@ -1449,23 +1885,70 @@ struct Game {
                 continue;
             }
 
-            // 执行本刻行动
-            const CmdResult result = execute_action(u, act);
-            if (result.outcome == CMD_WHIFFED) ++u.skill_whiffs;
-            if (log && traceable(act)) track_action(u, act, submit_ticks[p], result);
-            if (u.deflect_t > 0) u.deflect_dir = u.dir;
+            if(act.kind==ACT_MOVE||act.kind==ACT_MOVE_SKILL){
+                phase_action(u,act,submit_ticks[p],&motion_request[p]);
+            }else if(act.kind!=ACT_NONE){
+                // Preserve breaking stealth/spawn haste on an attempted non-move action, before
+                // shared targetability is read for all attacks (no per-seat visibility race).
+                u.stealth_t=0;u.spawn_haste_t=0;
+                const bool staff=(act.kind==ACT_PRIMARY&&u.lo.main_w==WEP_STAFF)||
+                                 (act.kind==ACT_SECONDARY&&u.lo.sub_w==WEP_STAFF);
+                if(act.kind==ACT_DEF_SKILL||staff||(act.kind==ACT_ULT&&u.lo.ult_s==ULT_BLESS))
+                    ready_def[p]=true;
+                else ready_attack[p]=true;
+            }
         }
 
-        // 3. 刚体碰撞修正（只对存活单位，与编号无关）
-        resolve_unit_collisions();
+        // 2. Simultaneous movement endpoints, terrain/body contacts, then due blink proposals.
+        phase_body_contacts(motion_start,{},&motion_request);
+        phase_blinks(due,landed);
 
-        // 4. 激光、陷阱、弹道步进与命中
+        // 3. Defensive and restorative effects mature before any strike/shot damage.
+        phase_expand_defenses(expand_deflect,expand_shield);
+        const auto def_ties=phase_ult_conflict(ready_def,exec_acts);
+        for(int p=0;p<6;++p)if(ready_def[p]){
+            if(def_ties[p]){if(log)reject_cmd(units[p],exec_acts[p],submit_ticks[p],"target_ult_conflict");}
+            else phase_action(units[p],exec_acts[p],submit_ticks[p]);
+        }
+
+        // 4. Resolve all legal releases before any new same-tick enemy control can cancel one.
+        // A preparation started this tick is NOT a release; damage/control may cancel its future work.
+        const auto atk_ties=phase_ult_conflict(ready_attack,exec_acts);
+        for(int p=0;p<6;++p){
+            if(ready_attack[p]){
+                if(atk_ties[p]){if(log)reject_cmd(units[p],exec_acts[p],submit_ticks[p],"target_ult_conflict");}
+                else phase_action(units[p],exec_acts[p],submit_ticks[p]);
+            }else if(due[p])finish_windup(units[p],melee[p],landed[p],ghost_targets[p]);
+            else if(second[p]>=0){
+                Unit& u=units[p];fire_sniper(u,u.dir,true,second[p]);u.last_combat_action_t=t;
+                if(log){u.double_cmd.arg0=u.dir;track_entity_cmd(projs.back().id,u.double_cmd);u.double_cmd.submit_tick=-1;
+                    events.push_back({EV_SHOT,t,u.slot,2,u.dir,1});}
+            }
+        }
+        for(int p=0;p<6;++p)if(units[p].deflect_t>0)units[p].deflect_dir=units[p].dir;
+        phase_blades(melee);
+        for(int p=0;p<6;++p){
+            int n=0,owner=-1;
+            for(int a=0;a<6;++a)if(ghost_targets[a]==p){++n;owner=a;}
+            if(n)apply_stun(units[p],40,n==1?owner:-1,true);
+            if(n>1)for(int a=0;a<6;++a)if(ghost_targets[a]==p)record_contrib(a,units[p]);
+        }
+
+        // 5. Beams, traps, projectiles (existing ordering), then death/respawn and end-of-tick scores.
         step_lasers();
         step_traps();
         step_projectiles();
 
         // 5. 死亡、复活、团灭检测
         step_deaths_and_respawns();
+        for (int p = 0; p < 6; ++p) {
+            Unit& u = units[p];
+            // deaths has already sanitized ready state. respawn_t=1 configurations
+            // can revive on the same tick; hp/alive alone would miss such a death.
+            if (double_abort_refund[p] && u.alive && u.deaths == double_abort_deaths[p]) {
+                u.cd_skill = imax(0LL, u.cd_skill - P3_DOUBLE_ABORT_REFUND);
+            }
+        }
 
         // 6. 回复、道具、占点与计分
         step_regens();
@@ -1483,6 +1966,7 @@ struct Game {
 
     void cancel_windup(Unit& u, const char* reason) {
         if (log) trace_windup_canceled(u, reason);
+        if (u.windup_kind == 1 && u.windup_empowered) u.empower_blade_t = 0;
         u.windup_t = 0;
         u.windup_kind = 0;
         u.windup_arg0 = 0;
@@ -1530,18 +2014,20 @@ struct Game {
         record_contrib(src_slot, tg);
     }
 
-    void apply_slow(Unit& tg, i64 pct, i64 ticks, int src_slot = -1) {
+    void apply_slow(Unit& tg, i64 pct, i64 ticks, int src_slot = -1, bool from_blade = false) {
         if (!tg.alive || tg.unstop_t > 0 || tg.dash_t > 0 || tg.dash_slow_immune_t > 0) return;
-        const i64 prev_t = tg.slow_t;
-        if (pct > tg.slow_pct || (pct == tg.slow_pct && ticks > tg.slow_t)) {
-            tg.slow_pct = pct;
-            tg.slow_t = ticks;
+        i64& timer = from_blade ? tg.blade_slow_t : tg.slow_t;
+        const i64 prev_t = timer;
+        const i64 prev_pct = from_blade ? (prev_t > 0 ? 30 : 0) : tg.slow_pct;
+        if (pct > prev_pct || (pct == prev_pct && ticks > timer)) {
+            if (!from_blade) tg.slow_pct = pct;
+            timer = ticks;
             if (src_slot >= 0 && src_slot < 6 && units[src_slot].team != tg.team) {
                 units[src_slot].slow_weighted_t += ticks * pct;
-                if (log) events.push_back({EV_CONTROL, t, src_slot, tg.slot, 1, tg.slow_t});
+                if (log) events.push_back({EV_CONTROL, t, src_slot, tg.slot, 1, timer});
             }
         }
-        const i64 added = imax(0LL, tg.slow_t - prev_t);
+        const i64 added = imax(0LL, timer - prev_t);
         if (added > 0 && src_slot >= 0 && src_slot < 6 && units[src_slot].team != tg.team) {
             units[src_slot].slow_dealt_t += added;
         }
@@ -1609,9 +2095,53 @@ struct Game {
         }
     }
 
-    CmdResult execute_action(Unit& u, const Action& a) {
+    static i64 sniper_cd_refund(bool main, i64 charge_c) {
+        return tdiv((main ? 10 : 20) * (16 - imax(8, charge_c)), 8);
+    }
+
+    static void clear_slow(Unit& u) {
+        u.slow_t = u.slow_pct = u.blade_slow_t = 0;
+    }
+
+    static i64 haste_pct(const Unit& u) {
+        return (u.spawn_haste_t > 0 ? 50 : 0) + (u.haste_t > 0 ? 50 : 0) +
+               (u.phantom_t > 0 ? 50 : 0) + (u.empower_blade_t > 0 ? 25 : 0) +
+               (u.trap_haste_t > 0 ? 30 : 0) + (u.laser_haste ? 20 : 0);
+    }
+
+    static i64 status_speed_pct(const Unit& u) {
+        const i64 slow = (u.slow_t > 0 ? u.slow_pct : 0) + (u.blade_slow_t > 0 ? 30 : 0);
+        return iclamp(100 + haste_pct(u) - slow, 20, 240);
+    }
+
+    static i64 speed_action_divisor(const Unit& u, bool blade_windup = false) {
+        return (u.deflect_t > 0 ? 2 : 1) * (blade_windup ? 2 : 1);
+    }
+
+    static int effective_speed_cmp(const Unit& u) {
+        const bool blade_windup = (u.windup_t > 0 && (u.windup_kind == 1 || u.windup_kind == 2));
+        const i64 pct = status_speed_pct(u);
+        const i64 baseline = 100 * speed_action_divisor(u, blade_windup);
+        return pct > baseline ? 1 : (pct < baseline ? -1 : 0);
+    }
+
+    static i64 move_input_speed(i64 arg) {
+        return arg > 0 && arg < 1000 ? arg : 1000;
+    }
+
+    void move_unit(Unit& u, i64 dir, i64 speed_permille, bool blade_windup=false, PhasePoint* requested=nullptr) {
+        const i64 pct = status_speed_pct(u);
+        const i64 action_divisor = speed_action_divisor(u, blade_windup);
+        const i64 speed = tdiv(u.base_speed * pct * speed_permille, 100000 * action_divisor);
+        const PhasePoint delta{tdiv(speed*cos_mdeg(dir),TRIG_SCALE),tdiv(speed*sin_mdeg(dir),TRIG_SCALE)};
+        if(requested)*requested=delta;
+        move_terrain(u,u.x+delta.x,u.y+delta.y,false);
+    }
+
+    CmdResult execute_action(Unit& u, const Action& a, PhasePoint* requested=nullptr) {
         if (a.kind == ACT_NONE) return {};
 
+        const i64 dash_haste = (a.kind == ACT_MOVE_SKILL && u.lo.move_s == MOVE_DASH) ? haste_pct(u) : 0;
         // 任何非移动行动破除隐匿与出征加速
         if (a.kind != ACT_MOVE) {
             if (u.stealth_t > 0) u.stealth_t = 0;
@@ -1619,20 +2149,8 @@ struct Game {
         }
 
         if (a.kind == ACT_MOVE) {
-            const i64 d = norm_mdeg(a.arg0);
-            u.dir = d;
-            i64 spd = u.base_speed;
-            i64 pct = 100;
-            if (u.spawn_haste_t > 0) pct += 50;
-            if (u.haste_t > 0) pct += 50;
-            if (u.phantom_t > 0) pct += 50;
-            if (u.deflect_t > 0) pct = tdiv(pct, 2);
-            if (u.slow_t > 0) pct = tdiv(pct * (100 - u.slow_pct), 100);
-            spd = tdiv(spd * pct, 100);
-            if (a.arg1 > 0 && a.arg1 < 1000) spd = tdiv(spd * a.arg1, 1000);
-            u.x += tdiv(spd * cos_mdeg(d), TRIG_SCALE);
-            u.y += tdiv(spd * sin_mdeg(d), TRIG_SCALE);
-            clamp_to_arena(u, false);
+            u.dir = norm_mdeg(a.arg0);
+            move_unit(u,u.dir,move_input_speed(a.arg1),false,requested);
             return {};
         }
 
@@ -1648,9 +2166,10 @@ struct Game {
                 const bool over = (is_main && u.overload_t > 0);
                 const i64 cd = over ? ENERGY_BOLT_OVERLOAD_CD : ENERGY_BOLT_PRIMARY_CD * mult;
                 if (is_main) u.cd_main = cd; else u.cd_sub = cd;
-                spawn_bullet(u, 0, u.dir, 2000, ENERGY_BOLT_DAMAGE, cfg.rad_energy, 50000, false, false, over ? 30 : 20);
+                spawn_bullet(u, 0, u.dir, 2000, ENERGY_BOLT_DAMAGE, cfg.rad_energy, 50000, false, false);
+                if (over) projs.back().overload_energy();
                 u.last_combat_action_t = t;
-                if (log) events.push_back({EV_SHOT, t, u.slot, 0, u.dir, is_main ? 1 : 0});
+                if (log) events.push_back({EV_SHOT, t, u.slot, projs.back().kind, u.dir, is_main ? 1 : 0});
                 u.recovery_t = over ? 1 : 2;
             } else if (w == WEP_SNIPER) {
                 u.dir = norm_mdeg(a.arg0);
@@ -1671,7 +2190,6 @@ struct Game {
                 u.windup_arg0 = u.dir;
                 u.windup_arg1 = 0;
                 u.windup_empowered = (is_main && u.empower_blade_t > 0);
-                if (u.windup_empowered) u.empower_blade_t = 0;
                 u.windup_near = blade_threats(u, u.dir);
                 u.last_combat_action_t = t;
                 if (log) events.push_back({EV_WINDUP, t, u.slot, u.windup_kind, u.dir, 0});
@@ -1698,7 +2216,7 @@ struct Game {
                 u.overload_t = ENERGY_OVERLOAD_TICKS;
                 if (log) events.push_back({EV_SKILL, t, u.slot, WEP_ENERGY, 0, 0});
             } else if (u.lo.main_w == WEP_SNIPER) {
-                u.cd_skill = 160;
+                u.cd_skill = SNIPER_DOUBLE_SKILL_CD;
                 u.double_ready_t = 80;
                 if (log) events.push_back({EV_SKILL, t, u.slot, WEP_SNIPER, 0, 0});
             } else if (u.lo.main_w == WEP_BLADE) {
@@ -1725,24 +2243,23 @@ struct Game {
         if (a.kind == ACT_MOVE_SKILL) {
             if (u.cd_move > 0) return {CMD_REJECTED, "on_cd"};
             // 所有移动技能开启时均清除已有减速
-            u.slow_t = 0;
-            u.slow_pct = 0;
+            clear_slow(u);
             if (u.lo.move_s == MOVE_DASH) {
                 const i64 d = norm_mdeg(a.arg0);
                 u.dir = d;
-                u.cd_move = 240;
-                u.dash_t = 4;
+                u.cd_move = 240 - tdiv(120 * imin(100, dash_haste), 100);
+                u.dash_t = P2_DASH_TICKS;
                 u.dash_in_water = false;
-                u.dash_dx = tdiv(1500 * cos_mdeg(d), TRIG_SCALE);
-                u.dash_dy = tdiv(1500 * sin_mdeg(d), TRIG_SCALE);
-                step_dash_move(u);
+                u.dash_dx = tdiv(P2_DASH_SPEED * cos_mdeg(d), TRIG_SCALE);
+                u.dash_dy = tdiv(P2_DASH_SPEED * sin_mdeg(d), TRIG_SCALE);
+                step_dash_move(u,requested);
                 if (log) events.push_back({EV_MOVE_S, t, u.slot, MOVE_DASH, d, 0});
             } else if (u.lo.move_s == MOVE_STEALTH) {
                 u.cd_move = 420;
                 u.stealth_t = 80;
                 if (log) events.push_back({EV_MOVE_S, t, u.slot, MOVE_STEALTH, 0, 0});
             } else if (u.lo.move_s == MOVE_HASTE) {
-                u.cd_move = 360;
+                u.cd_move = P2_HASTE_CD;
                 u.haste_t = 100;
                 if (log) events.push_back({EV_MOVE_S, t, u.slot, MOVE_HASTE, 0, 0});
             }
@@ -1755,7 +2272,7 @@ struct Game {
                 u.cd_def = 320;
                 u.deflect_dir = norm_mdeg(a.arg0);
                 u.dir = u.deflect_dir;
-                u.deflect_delay_t = 2;
+                u.deflect_delay_t = P2_DEFLECT_DELAY;
                 u.deflect_blocked = false;
                 if (log) events.push_back({EV_DEF_S, t, u.slot, DEF_DEFLECT, u.deflect_dir, 0});
             } else if (u.lo.def_s == DEF_SHIELD) {
@@ -1768,7 +2285,7 @@ struct Game {
                 u.shield_pending_t = 12;
                 if (log) events.push_back({EV_DEF_S, t, u.slot, DEF_SHIELD, tg, 0});
             } else if (u.lo.def_s == DEF_GROWTH) {
-                u.cd_def = 540;
+                u.cd_def = P2_GROWTH_CD;
                 u.growth_t = 100;
                 if (log) events.push_back({EV_DEF_S, t, u.slot, DEF_GROWTH, u.slot, 0});
             }
@@ -1808,7 +2325,7 @@ struct Game {
                 if (units[tg].ult_target_cd[ULT_PHANTOM] > 0) return {CMD_REJECTED, "target_ult_cd"};
                 u.sp = 0;
                 u.dir = atan2_mdeg(dy, dx);
-                u.windup_t = 15;
+                u.windup_t = P2_PHANTOM_WINDUP;
                 u.windup_kind = 8;
                 u.windup_arg0 = tg;
                 units[tg].ult_target_cd[ULT_PHANTOM] = 400;
@@ -1828,8 +2345,7 @@ struct Game {
                 }
                 Unit& bu = units[tg];
                 bu.stun_t = 0;
-                bu.slow_t = 0;
-                bu.slow_pct = 0;
+                clear_slow(bu);
                 bu.unstop_t = imax(bu.unstop_t, 100);
                 bu.bless_lock_t = imax(bu.bless_lock_t, 100);
                 bu.bless_owner = u.slot;
@@ -1842,7 +2358,7 @@ struct Game {
         return {CMD_REJECTED, "invalid_command"};
     }
 
-    void finish_windup(Unit& u) {
+    void finish_windup(Unit& u, BladeRelease& blade, bool landed, int& ghost_target) {
         const int wk = u.windup_kind;
         const i64 charge_c = 16 - u.windup_t;
         const i64 arg0 = u.windup_arg0;
@@ -1856,14 +2372,13 @@ struct Game {
         u.windup_empowered = false;
         if (wk == 1 || wk == 2) {  // 刀
             u.last_combat_action_t = t;
-            const bool hit = execute_blade(u, arg0, empowered);
-            if (!hit) ++u.skill_whiffs;
-            if (log) emit_cmd(u.windup_cmd, hit ? CMD_EXECUTED : CMD_WHIFFED, hit ? "ok" : "whiff_no_hit");
+            blade={true,empowered,arg0,u.windup_near,u.windup_cmd};
+            if(empowered)u.empower_blade_t=0;
             u.recovery_t = 4;
         } else if (wk == 3 || wk == 4) {  // 狙击
             u.last_combat_action_t = t;
             const i64 k = iclamp(charge_c - 8, 0LL, 8LL);
-            const i64 refund = tdiv((wk == 3 ? 10LL : 20LL) * (16 - (8 + k)), 8LL);
+            const i64 refund = sniper_cd_refund(wk == 3, charge_c);
             if (wk == 3) u.cd_main = imax(0LL, u.cd_main - refund);
             else u.cd_sub = imax(0LL, u.cd_sub - refund);
             fire_sniper(u, arg0, false, k);
@@ -1923,63 +2438,24 @@ struct Game {
                 ++u.skill_whiffs;
                 if (log) emit_cmd(u.windup_cmd, CMD_WHIFFED, hidden ? "target_hidden" : "target_dead");
             }
-        } else if (wk == 8) {  // 鬼魅一击（准备期间目标走出范围依然可成功释放，仅死亡或隐匿时失败）
-            const int tg = int(arg0);
-            bool ok = (tg >= 0 && tg < 6 && units[tg].alive && units[tg].stealth_t == 0);
-            if (!ok) {
-                u.sp = imin(cfg.sp_max, u.sp + 6000);
-                if (log) events.push_back({EV_PHANTOM, t, u.slot, tg, 0, 0});
-                const bool hidden = tg >= 0 && tg < 6 && units[tg].alive;
-                if (hidden) ++units[tg].windup_evaded;
+        } else if(wk==8){
+            const int tg=int(arg0);
+            if(!landed){
+                u.sp=imin(cfg.sp_max,u.sp+6000);
+                if(log)events.push_back({EV_PHANTOM,t,u.slot,tg,0,0});
+                const bool live=tg>=0&&tg<6&&units[tg].alive;
+                const bool hidden=live&&units[tg].stealth_t>0;
+                if(hidden)++units[tg].windup_evaded;
                 ++u.skill_whiffs;
-                if (log) emit_cmd(u.windup_cmd, CMD_WHIFFED, hidden ? "target_hidden" : "target_dead");
-            } else {
-                u.last_combat_action_t = t;
-                finish_phantom(u, tg);
-                if (log) emit_cmd(u.windup_cmd);
+                if(log)emit_cmd(u.windup_cmd,CMD_WHIFFED,hidden?"target_hidden":live?"landing_blocked":"target_dead");
+            }else{
+                u.last_combat_action_t=t;u.phantom_t=80;u.phantom_target=tg;ghost_target=tg;
+                if(log){events.push_back({EV_PHANTOM,t,u.slot,tg,1,0});
+                    events.push_back({EV_ULT,t,u.slot,ULT_PHANTOM,tg,0});emit_cmd(u.windup_cmd);}
             }
         }
-        if (log) u.windup_cmd.submit_tick = -1;
-        u.windup_near = 0;
-    }
-
-    void finish_phantom(Unit& u, int tg) {
-        Unit& target = units[tg];
-        const i64 back_dir = norm_mdeg(target.dir + 180000);
-        const i64 want_dist = target.radius + u.radius + 200;
-        i64 dest_x = target.x + tdiv(want_dist * cos_mdeg(back_dir), TRIG_SCALE);
-        i64 dest_y = target.y + tdiv(want_dist * sin_mdeg(back_dir), TRIG_SCALE);
-        if (!point_legal_for_unit(dest_x, dest_y, u.radius, false)) {
-            // 在目标周围找最近合法点
-            bool found = false;
-            for (int r_step = 0; r_step < 3 && !found; ++r_step) {
-                const i64 rr = want_dist + r_step * 600;
-                for (int a_step = 0; a_step < 12; ++a_step) {
-                    const i64 ang = norm_mdeg(back_dir + (a_step % 2 == 0 ? 1 : -1) * (a_step / 2) * 30000);
-                    const i64 cx = target.x + tdiv(rr * cos_mdeg(ang), TRIG_SCALE);
-                    const i64 cy = target.y + tdiv(rr * sin_mdeg(ang), TRIG_SCALE);
-                    if (point_legal_for_unit(cx, cy, u.radius, false)) {
-                        dest_x = cx;
-                        dest_y = cy;
-                        found = true;
-                        break;
-                    }
-                }
-            }
-            if (!found) {
-                dest_x = target.x;
-                dest_y = target.y;
-            }
-        }
-        u.x = dest_x;
-        u.y = dest_y;
-        clamp_to_arena(u, false);
-        u.dir = atan2_mdeg(target.y - u.y, target.x - u.x);
-        apply_stun(target, 40, u.slot, true);
-        u.phantom_t = 60;
-        u.phantom_target = tg;
-        if (log) events.push_back({EV_PHANTOM, t, u.slot, tg, 1, 0});
-        if (log) events.push_back({EV_ULT, t, u.slot, ULT_PHANTOM, tg, 0});
+        if(log)u.windup_cmd.submit_tick=-1;
+        u.windup_near=0;
     }
 
     void spawn_bullet(const Unit& u, int kind, i64 d, i64 speed, i64 dmg, i64 rad, i64 range,
@@ -2012,8 +2488,8 @@ struct Game {
     void fire_sniper(const Unit& u, i64 d, bool piercing_second, i64 k) {
         const i64 speed = 3000 + 250 * k;
         const i64 range = 48000 + 4000 * k;
-        const i64 dmg = piercing_second ? 3500 : 2100 + 175 * k;
-        const i64 grievous_t = piercing_second ? 60 : 36 + 3 * k;
+        const i64 dmg = 2100 + 175 * k;
+        const i64 grievous_t = 32 + 6 * k;
         spawn_bullet(u, piercing_second ? 2 : 1, d, speed, dmg, cfg.rad_sniper, range, piercing_second, piercing_second, 20, grievous_t);
         projs.back().from_windup = true;
     }
@@ -2040,98 +2516,7 @@ struct Game {
         return threats;
     }
 
-    bool execute_blade(Unit& u, i64 d, bool empowered) {
-        const i64 ox = u.x + tdiv(u.radius * cos_mdeg(d), TRIG_SCALE);
-        const i64 oy = u.y + tdiv(u.radius * sin_mdeg(d), TRIG_SCALE);
-        const i64 dmg = empowered ? 5500 : 3500;
-        if (log) events.push_back({EV_SLICE, t, u.slot, d, empowered ? 1 : 0, 0});
-
-        // 消除攻击范围内的敌方普通子弹（包含强化狙击弹，不含死亡宣告）
-        if (empowered) {
-            for (Projectile& pr : projs) {
-                if (!pr.active || pr.team == u.team || pr.kind == 3) continue;
-                const i64 dx = pr.x - ox, dy = pr.y - oy;
-                const i64 dist = isqrt(dx * dx + dy * dy);
-                if (dist <= 6000 + pr.radius - 100) {
-                    const i64 ang = atan2_mdeg(dy, dx);
-                    if (iabs(angle_diff_mdeg(d, ang)) <= 75000) {
-                        projectile_near(pr, u);
-                        end_projectile(pr, "destroyed_by_blade");
-                    }
-                }
-            }
-        }
-        // 伤害敌方角色（攻击距离 60 格，模型边缘交叉 >= 1 格）
-        bool hit_any = false;
-        i64 total_lifesteal = 0;
-        for (int p = 0; p < 6; ++p) {
-            Unit& tg = units[p];
-            if (!tg.alive || tg.team == u.team) continue;
-            const i64 dx = tg.x - ox, dy = tg.y - oy;
-            if (in_blade_arc(dx, dy, d, tg.radius)) {
-                const i64 atk_dir = (dx == 0 && dy == 0) ? d : atan2_mdeg(dy, dx);
-                bool deflected = false;
-                const i64 dealt = apply_damage(u.slot, p, SRC_BLADE, dmg, atk_dir, false, true, false, &deflected);
-                if (empowered) {
-                    if (dealt > 0) total_lifesteal += tdiv(dealt * 20, 55);
-                    if (!deflected) {
-                        apply_stun(tg, 1, u.slot, true);
-                        apply_slow(tg, 30, 40, u.slot);
-                    }
-                }
-                if (deflected || tg.invuln_t > 0) credit_evade(tg, dmg, true);
-                if (tg.invuln_t == 0) {
-                    hit_any = true;
-                    ++u.proj_hits;
-                }
-            } else if ((u.windup_near & (1u << p)) || in_blade_arc(dx, dy, d, tdiv(tg.radius * 3, 2)) ||
-                       (tg.dash_step_tick == t && in_blade_arc(tg.dash_prev_x - ox, tg.dash_prev_y - oy, d, tg.radius))) {
-                credit_evade(tg, dmg, true);
-            }
-        }
-        if (total_lifesteal > 0) heal_unit(u.slot, u.slot, total_lifesteal);
-        return hit_any;
-    }
-
-    // ------------------------------------------------------------------ 碰撞、弹道、激光、陷阱
-
-    void resolve_unit_collisions() {
-        i64 X[6], Y[6];
-        for (int p = 0; p < 6; ++p) X[p] = units[p].x, Y[p] = units[p].y;
-        for (int a = 0; a < 6; ++a) {
-            if (!units[a].alive) continue;
-            for (int b = a + 1; b < 6; ++b) {
-                if (!units[b].alive) continue;
-                const i64 R = units[a].radius + units[b].radius;
-                i64 dx = X[b] - X[a], dy = Y[b] - Y[a];
-                i64 d2 = dx * dx + dy * dy;
-                if (d2 >= R * R) continue;
-                i64 pen;
-                if (d2 == 0) {
-                    pen = R + 1;
-                    if (units[a].team != units[b].team) {
-                        dx = 0;
-                        dy = 1;  // A 在下，B 在上，镜像分离
-                    } else {
-                        dx = 1;
-                        dy = 0;
-                    }
-                    d2 = 1;
-                } else {
-                    pen = R - isqrt(d2) + 1;
-                }
-                const i64 d = isqrt(d2);
-                const i64 sx = tdiv(pen * dx, 2 * d), sy = tdiv(pen * dy, 2 * d);
-                units[a].x -= sx;
-                units[a].y -= sy;
-                units[b].x += sx;
-                units[b].y += sy;
-            }
-        }
-        for (int p = 0; p < 6; ++p) {
-            if (units[p].alive) clamp_to_arena(units[p], units[p].dash_t > 0);
-        }
-    }
+    // ------------------------------------------------------------------ 弹道、激光、陷阱
 
     bool hit_deflect_shield(const Unit& tg, i64 atk_dir) const {
         if (tg.deflect_t <= 0) return false;
@@ -2219,6 +2604,7 @@ struct Game {
         if (tg.shield == 0) {
             tg.shield_t = 0;
             tg.shield_owner = -1;
+            tg.shield_from_laser = false;
         }
         if (tg.bless_lock_t > 0 && body_incoming > body_loss) {
             const i64 saved = body_incoming - body_loss;
@@ -2242,7 +2628,7 @@ struct Game {
                 if (hp_before > 0 && tg.hp <= 0) ++atk.zone_suppress_kills;
             }
             if (atk.phantom_t > 0 && atk.alive) {
-                heal_unit(attacker_slot, attacker_slot, actual_dealt);
+                heal_unit(attacker_slot, attacker_slot, tdiv(actual_dealt, 2));  // 鬼魅：实际伤害的 50%
             }
         }
         if (actual_dealt > 0) {
@@ -2255,6 +2641,21 @@ struct Game {
         if (actual_dealt > 0 && hp_before > 0) {
             tg.last_attacker = attacker_slot;
             tg.last_attack_t = t;
+            if (tg.hp <= 0) {
+                tg.kill_sp_reward = attacker_slot >= 0 && attacker_slot < 6 &&
+                    (units[attacker_slot].phantom_t > 0 || t <= units[attacker_slot].phantom_sp_grace_until)
+                    ? 20 * UNIT : 5 * UNIT;
+                for (Unit& u : units) {
+                    if (u.slot == victim_slot) {
+                        u.phantom_t = 0;
+                        u.phantom_sp_grace_until = -1;
+                    } else if (u.phantom_target == victim_slot && u.phantom_t > 0) {
+                        // Only the SP bonus survives; no extra move speed or lifesteal.
+                        u.phantom_sp_grace_until = t + 1;
+                        u.phantom_t = 0;
+                    }
+                }
+            }
         }
         return actual_dealt;
     }
@@ -2284,6 +2685,19 @@ struct Game {
             }
             return perp <= half_w + rad - 100;
         }
+
+        bool crosses(i64 x0, i64 y0, i64 x1, i64 y1, i64 rad) const {
+            const auto along = [&](i64 x, i64 y) { return tdiv((x - ox) * ux + (y - oy) * uy, TRIG_SCALE); };
+            const auto side = [&](i64 x, i64 y) { return tdiv((ox - x) * uy + (y - oy) * ux, TRIG_SCALE); };
+            const i64 a0 = along(x0, y0), s0 = side(x0, y0);
+            const i64 a1 = along(x1, y1), s1 = side(x1, y1);
+            const i64 pad = rad - 100;
+            if (NavGrid::segment_hits_rect(a0, s0, a1, s1, 4000, -4000 - pad, 140000 + pad, 4000 + pad) ||
+                NavGrid::segment_hits_rect(a0, s0, a1, s1, -pad, -pad, 4000, pad)) return true;
+            // 前端圆弧扩宽，横向按弹丸半径放宽。
+            return seg_circle_hit(a0, s0, a1, s1, 4000, pad, 4000) ||
+                   seg_circle_hit(a0, s0, a1, s1, 4000, -pad, 4000);
+        }
     };
 
     unsigned laser_threats(const Unit& u, i64 d) const {
@@ -2307,6 +2721,29 @@ struct Game {
     }
 
     void step_lasers() {
+        for (Unit& tg : units) {
+            int shield_caster = -1;
+            if (tg.alive) {
+                for (const Unit& ally : units) {
+                    if (ally.alive && ally.team == tg.team && ally.slot != tg.slot && ally.laser_t > 0 &&
+                        LaserBeam(ally, ally.laser_dir).contains(tg.x, tg.y, tg.radius)) {
+                        shield_caster = ally.slot;
+                        break;
+                    }
+                }
+            }
+            if (shield_caster < 0) {
+                tg.laser_shield_half_tick = false;
+                continue;
+            }
+            tg.laser_shield_half_tick = !tg.laser_shield_half_tick;
+            if (!tg.laser_shield_half_tick && (tg.shield_from_laser || tg.shield <= UNIT)) {
+                tg.shield = tg.shield_from_laser ? tg.shield + UNIT : UNIT;
+                tg.shield_t = 60;
+                tg.shield_owner = shield_caster;
+                tg.shield_from_laser = true;
+            }
+        }
         for (Unit& u : units) {
             if (!u.alive || u.laser_t <= 0) continue;
             const i64 d = u.laser_dir;
@@ -2327,7 +2764,7 @@ struct Game {
                 const unsigned bit = 1u << e;
                 if (beam.contains(tg.x, tg.y, tg.radius)) {
                     bool deflected = false;
-                    const i64 dealt = apply_damage(u.slot, e, SRC_ULT_LASER, 1000, d, false, true, false, &deflected);
+                    const i64 dealt = apply_damage(u.slot, e, SRC_ULT_LASER, 1000, d, true, true, false, &deflected);
                     if (dealt > 0) u.laser_hits |= bit;
                     if ((deflected || tg.invuln_t > 0) && !(u.laser_evaded & bit)) {
                         u.laser_evaded |= bit;
@@ -2345,28 +2782,36 @@ struct Game {
         for (Trap& tr : traps) {
             if (!tr.active) continue;
             int hit_cnt = 0;
-            bool hit_enemy = false;
+            bool affected_target = false;
             for (int p = 0; p < 6; ++p) {
                 Unit& u = units[p];
                 if (!u.alive) continue;
                 const i64 dx = u.x - tr.x, dy = u.y - tr.y;
                 const i64 reach = 3200 + u.radius - 100;
                 if (dx * dx + dy * dy <= reach * reach) {
-                    if (u.team != tr.team && u.unstop_t == 0 && u.deflect_t == 0) hit_enemy = true;
-                    apply_stun(u, 40, tr.owner);
+                    if (u.team == tr.team) {
+                        u.grievous_t = 0;
+                        u.grievous_src_slot = -1;
+                        heal_unit(tr.owner, p, 10 * UNIT + u.max_hp / 20);
+                        u.trap_haste_t = 40;
+                        affected_target = true;
+                    } else {
+                        if (u.unstop_t == 0 && u.deflect_t == 0) affected_target = true;
+                        apply_stun(u, 40, tr.owner);
+                    }
                     ++hit_cnt;
                 }
             }
             if (log) events.push_back({EV_TRAP, t, tr.owner, tr.x, tr.y, hit_cnt});
-            if (!hit_enemy) ++units[tr.owner].skill_whiffs;
-            if (log) finish_entity_cmd(tr.id, hit_enemy ? CMD_EXECUTED : CMD_WHIFFED, hit_enemy ? "ok" : "whiff_no_hit");
+            if (!affected_target) ++units[tr.owner].skill_whiffs;
+            if (log) finish_entity_cmd(tr.id, affected_target ? CMD_EXECUTED : CMD_WHIFFED, affected_target ? "ok" : "whiff_no_hit");
             tr.active = false;
         }
         traps.erase(std::remove_if(traps.begin(), traps.end(), [](const Trap& x) { return !x.active; }), traps.end());
     }
 
     static DamageSource projectile_source(const Projectile& pr) {
-        if (pr.kind == 0) return SRC_ENERGY;
+        if (pr.is_energy()) return SRC_ENERGY;
         if (pr.kind == 3) return SRC_ULT_DEATH;
         return SRC_SNIPER;
     }
@@ -2428,6 +2873,34 @@ struct Game {
                 emit_cmd(cmd, CMD_REJECTED, "match_ended");
             }
         }
+    }
+
+    bool crosses_ally_laser(const Projectile& pr, i64 x, i64 y) const {
+        for (const Unit& ally : units) {
+            if (ally.alive && ally.team == pr.team && ally.laser_t > 0 &&
+                LaserBeam(ally, ally.laser_dir).crosses(pr.prev_x, pr.prev_y, x, y, pr.radius)) return true;
+        }
+        return false;
+    }
+
+    void overload_projectile_on_path(Projectile& pr, const Unit* first_hit) const {
+        if (pr.kind != 0 || !crosses_ally_laser(pr, pr.x, pr.y)) return;
+        if (first_hit) {
+            // 用碰撞前的子段判定，避免弹丸打中光束前方目标时被强化。
+            const i64 dx = pr.x - pr.prev_x, dy = pr.y - pr.prev_y;
+            const i64 length = imax(1, isqrt(dx * dx + dy * dy));
+            const i64 reach = first_hit->radius + pr.radius - 100;
+            i64 lo = 0, hi = length;
+            while (lo < hi) {
+                const i64 mid = (lo + hi) / 2;
+                const i64 x = pr.prev_x + tdiv(dx * mid, length);
+                const i64 y = pr.prev_y + tdiv(dy * mid, length);
+                if (seg_circle_hit(pr.prev_x, pr.prev_y, x, y, first_hit->x, first_hit->y, reach)) hi = mid;
+                else lo = mid + 1;
+            }
+            if (!crosses_ally_laser(pr, pr.prev_x + tdiv(dx * lo, length), pr.prev_y + tdiv(dy * lo, length))) return;
+        }
+        pr.overload_energy();
     }
 
     void step_projectiles() {
@@ -2502,6 +2975,7 @@ struct Game {
                 }
             }
             std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.dist2 < b.dist2; });
+            overload_projectile_on_path(pr, cands.empty() ? nullptr : &units[cands.front().p]);
             if (grazed_this_step != 0 && !pr.piercing && !cands.empty()) {
                 const Unit& blocker = units[cands.front().p];
                 for (const Unit& tg : units) {
@@ -2533,7 +3007,7 @@ struct Game {
                     }
                     pr.hit_unit[p] = true;
                     if (apply_damage(pr.owner, p, source, pr.dmg, atk_dir, false, false, true) > 0) {
-                        apply_grievous(tg, pr.grievous_t > 0 ? pr.grievous_t : 60, pr.owner);
+                        apply_grievous(tg, pr.grievous_t, pr.owner);
                     }
                     if (tg.invuln_t == 0) {
                         ++units[pr.owner].proj_hits;
@@ -2554,25 +3028,24 @@ struct Game {
                         tg.death_intercept_saved += imax(0LL, target_dmg - dealt);
                     }
                     if (p == pr.target_slot && hp_before > 0 && tg.hp <= 0) {
-                        // 只有标记目标被此弹击杀才返还 50 SP。
-                        units[pr.owner].sp = imin(cfg.sp_max, units[pr.owner].sp + 5000);
+                        tg.kill_sp_reward = 50 * UNIT;
                     }
                     if (tg.invuln_t == 0) ++units[pr.owner].proj_hits;
                     end_projectile(pr, tg.invuln_t > 0 ? "target_invulnerable" : nullptr);
                     break;
                 }
 
-                // 常规子弹（能量弹 0 / 狙击单发 1）
+                // 常规子弹（能量弹、过载能量弹、狙击单发）
                 if (hit_deflect_shield(tg, atk_dir) && pr.bounces < 4) {
                     // 偏转：格挡 80%（本体吃 20%，能量弹依然伤盾与本体），反弹原路径并归属持盾方，继承剩余射程；能量弹额外 +20% 弹速
                     if (tg.invuln_t == 0) tg.deflect_blocked = true;
                     ++units[pr.owner].proj_deflected;
                     projectile_evaded(pr, tg);
-                    apply_damage(pr.owner, p, source, tdiv(pr.dmg, 5), atk_dir, pr.kind == 0, false, true);
+                    apply_damage(pr.owner, p, source, tdiv(pr.dmg, 5), atk_dir, pr.is_energy(), false, true);
                     if (log) finish_entity_cmd(pr.id, CMD_WHIFFED, "deflected");
                     pr.owner = p;
                     pr.team = tg.team;
-                    if (pr.kind == 0) {
+                    if (pr.is_energy()) {
                         pr.speed = tdiv(pr.speed * 6, 5);
                         pr.vx = -tdiv(pr.vx * 6, 5);
                         pr.vy = -tdiv(pr.vy * 6, 5);
@@ -2589,8 +3062,8 @@ struct Game {
                     break;
                 }
 
-                const i64 dealt = apply_damage(pr.owner, p, source, pr.dmg, atk_dir, pr.kind == 0, false, true);
-                if (pr.kind == 0) apply_slow(tg, pr.slow_pct, 24, pr.owner);
+                const i64 dealt = apply_damage(pr.owner, p, source, pr.dmg, atk_dir, pr.is_energy(), false, true);
+                if (pr.is_energy()) apply_slow(tg, pr.slow_pct, 24, pr.owner);
                 if ((pr.kind == 1 || pr.kind == 2) && dealt > 0 && pr.grievous_t > 0) apply_grievous(tg, pr.grievous_t, pr.owner);
                 if (tg.invuln_t == 0) ++units[pr.owner].proj_hits;
                 end_projectile(pr, tg.invuln_t > 0 ? "target_invulnerable" : nullptr);
@@ -2602,6 +3075,8 @@ struct Game {
 
     void step_deaths_and_respawns() {
         bool just_died_team[2] = {false, false};
+        std::array<bool,6> dying{};std::array<i64,6> old_bounty{};
+        for(int p=0;p<6;++p){dying[p]=units[p].alive&&units[p].hp<=0;old_bounty[p]=units[p].bounty;}
         for (int p = 0; p < 6; ++p) {
             Unit& u = units[p];
             if (u.alive && u.hp <= 0) {
@@ -2609,9 +3084,26 @@ struct Game {
                 u.alive = false;
                 u.deaths++;
                 u.respawn_t = cfg.respawn_ticks;
+                if (log) {
+                    for (const auto& entry : u.delay_q) {
+                        if (!traceable(entry.action) || entry.submit_tick < 0) continue;
+                        CmdTrace cmd = make_cmd(u, entry.action, entry.submit_tick);
+                        cmd.exec_tick = -1;
+                        emit_cmd(cmd, CMD_CANCELED, "cancel_by_death_queue");
+                    }
+                }
+                u.delay_q = {};
+                u.delay_head = 0;
+                u.msg = 0;
+                u.spawn_haste_t = 0;
+                u.haste_t = 0;
+                u.overload_t = 0;
+                u.empower_blade_t = 0;
                 u.shield = 0;
                 u.shield_t = 0;
                 u.shield_owner = -1;
+                u.shield_from_laser = false;
+                u.laser_shield_half_tick = false;
                 u.stun_t = 0;
                 if (u.laser_t > 0) finish_laser(u);
                 cancel_windup(u, "cancel_by_death");
@@ -2622,12 +3114,14 @@ struct Game {
                 }
                 u.recovery_t = 0;
                 u.laser_t = 0;
+                u.laser_dir = 0;
                 u.dash_t = 0;
                 u.dash_slow_immune_t = 0;
                 u.dash_in_water = false;
                 u.stealth_t = 0;
                 u.deflect_t = 0;
                 u.deflect_delay_t = 0;
+                u.deflect_dir = 0;
                 u.deflect_blocked = false;
                 u.growth_t = 0;
                 u.grievous_t = 0;
@@ -2637,32 +3131,46 @@ struct Game {
                 u.bless_lock_t = 0;
                 u.bless_owner = -1;
                 u.bless_saved = false;
+                u.double_ready_t = 0; // Dead activations cannot expire and claim the refund.
                 u.double_fire_cd = 0;
                 u.double_charge_k = 0;
                 u.double_armed = false;
+                u.double_aim_dir = 0;
                 u.shield_pending_t = 0;
+                u.shield_pending_target = -1;
                 u.zone_stay_t = 0;
-                u.sp = imin(cfg.sp_max, u.sp + 1000);  // 阵亡 +10 SP
+                clear_slow(u);
+                u.trap_haste_t = 0;
+                u.laser_haste_until = -1;
+                u.laser_haste = false;
+                u.phantom_t = 0;
+                u.phantom_target = -1;
+                u.phantom_sp_grace_until = -1;
+                for (Unit& ally : units) {
+                    if (ally.team == u.team) ally.sp = imin(cfg.sp_max, ally.sp + 6 * UNIT);
+                }
 
                 const int atk_team = 1 - u.team;
-                const i64 add_score = 10 + u.bounty;
+                const i64 add_score = 10 + old_bounty[p];
                 score[atk_team] += add_score;
                 kill_score[atk_team] += add_score;
-                const i64 lost_bounty = u.bounty;
+                const i64 lost_bounty = old_bounty[p];
                 u.bounty = 0;
 
                 const int killer = (u.last_attacker >= 0 && units[u.last_attacker].team == atk_team) ? u.last_attacker : -1;
                 if (killer >= 0) {
                     units[killer].kills++;
-                    units[killer].bounty = imin(15, units[killer].bounty + 3);
-                    units[killer].sp = imin(cfg.sp_max, units[killer].sp + 500);  // 击杀 +5 SP
+                    if(!dying[killer])units[killer].bounty=imin(15,units[killer].bounty+3);
+                    units[killer].sp = imin(cfg.sp_max, units[killer].sp + u.kill_sp_reward);
                 }
                 for (int a = 0; a < 6; ++a) {
                     if (a != killer && units[a].team == atk_team && (t - u.last_contrib_t[a] <= 100)) {
                         units[a].assists++;
+                        units[a].sp = imin(cfg.sp_max, units[a].sp + 3 * UNIT);
                     }
                 }
                 u.last_contrib_t.fill(-10000);
+                u.kill_sp_reward = 5 * UNIT;
                 just_died_team[u.team] = true;
                 if (log) events.push_back({EV_KILL, t, killer, p, lost_bounty, add_score});
             }
@@ -2676,7 +3184,7 @@ struct Game {
                 if (units[tm * 3 + i].alive) all_dead = false;
             if (all_dead) {
                 for (int i = 0; i < 3; ++i) {
-                    units[tm * 3 + i].sp = imin(cfg.sp_max, units[tm * 3 + i].sp + 2000);
+                    units[tm * 3 + i].sp = imin(cfg.sp_max, units[tm * 3 + i].sp + 15 * UNIT);
                 }
                 if (log) events.push_back({EV_WIPED, t, tm, 0, 0, 0});
             }
@@ -2738,7 +3246,7 @@ struct Game {
                 --u.growth_t;
                 if (u.growth_t % 2 == 0) {
                     const i64 last_combat_t = imax(u.last_body_dmg_t, u.last_combat_action_t);
-                    const i64 inc = reduce_heal(u, (t - last_combat_t >= 40) ? 160 : 100);
+                    const i64 inc = reduce_heal(u, (t - last_combat_t >= P3_GROWTH_OOC_TICKS) ? 160 : 100);
                     const i64 before = u.hp;
                     u.hp = imin(u.max_hp, u.hp + inc);
                     u.heal_done += (u.hp - before);
@@ -2755,7 +3263,7 @@ struct Game {
                 if (it.timer == 0) it.active = true;
                 continue;
             }
-            // 按离道具最近优先拾取（等距时按种子随机等概率抽取）
+            // Nearest living unit in its pickup reach; exact tied minimum remains unclaimed this tick.
             int best_slots[6]{};
             int best_cnt = 0;
             i64 best_d2 = 0;
@@ -2775,7 +3283,7 @@ struct Game {
                     }
                 }
             }
-            const int picker = (best_cnt == 0) ? -1 : (best_cnt == 1 ? best_slots[0] : best_slots[rng.range(0, best_cnt - 1)]);
+            const int picker=best_cnt==1?best_slots[0]:-1;
             if (picker >= 0) {
                 Unit& pk = units[picker];
                 if (it.kind == 0) {  // 生命道具
@@ -2797,8 +3305,7 @@ struct Game {
                     pk.item_value_gained += pk.sp - before;
                     pk.unstop_t = imax(pk.unstop_t, 80);
                     pk.stun_t = 0;
-                    pk.slow_t = 0;
-                    pk.slow_pct = 0;
+                    clear_slow(pk);
                     for (int q = 0; q < 6; ++q) {
                         if (q != picker && units[q].team == pk.team) {
                             const i64 before = units[q].sp;

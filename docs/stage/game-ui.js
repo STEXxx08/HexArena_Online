@@ -15,6 +15,7 @@ import {
   savePlayerState,
   updateLoadoutPreset,
 } from './player-store.js?v=20261207.8';
+import { maps, guest, locked, side, individual, teamOnly } from './roster.mjs?v=20261215.5';
 import { BUILTIN_CHARACTER_MAP } from './voxel-characters.js';
 
 const $ = (id) => document.getElementById(id);
@@ -51,7 +52,7 @@ async function loadBuiltinRoomBots() {
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (data && Array.isArray(data.bots) && data.bots.length > 0) {
-        builtinRoomBots = data.bots.map((b) => ({ id: b.id, name: b.name || b.id }));
+        builtinRoomBots = data.bots;
       }
       return builtinRoomBots;
     })
@@ -943,7 +944,7 @@ function initOnlineLobbyUI(hooks) {
   function getRoomBotChoices() {
     const st = loadPlayerState();
     const map = new Map();
-    for (const b of builtinRoomBots) map.set(b.id, { id: b.id, name: b.name });
+    for (const b of builtinRoomBots) map.set(b.id, b);
     for (const m of st.mountedBots || []) {
       if (m && m.id && !map.has(m.id)) {
         map.set(m.id, { id: m.id, name: `⭐ ${m.name} (${m.elo || 1500})` });
@@ -987,17 +988,19 @@ function initOnlineLobbyUI(hooks) {
 
   function populateRoomBotSelectors() {
     const list = getRoomBotChoices();
-    const sel = $('olRoomBotId');
-    if (sel) {
-      const prev = sel.value || 'baseline';
-      sel.innerHTML = '';
+    for (const sel of [$('olRoomBotId'), $('olPresetBot')]) {
+      const whole = $(sel.id === 'olRoomBotId' ? 'olRoomWhole' : 'olPresetWhole').checked;
+      const prev = sel.value;
+      sel.replaceChildren();
+      if (whole) sel.add(new Option('选择整队…', ''));
       for (const b of list) {
+        if (whole ? (!b.team || b.seat !== 0) : !individual(b, 0)) continue;
         const op = document.createElement('option');
         op.value = b.id;
-        op.textContent = b.name;
+        op.textContent = b.team ? `${guest(b.id) ? '特邀' : '团队赛'} · ${b.team}` : b.name;
         sel.appendChild(op);
       }
-      if (list.some((b) => b.id === prev)) sel.value = prev;
+      sel.value = [...sel.options].some(o => o.value === prev) ? prev : whole ? '' : 'baseline';
     }
   }
 
@@ -1067,7 +1070,7 @@ function initOnlineLobbyUI(hooks) {
     const vs = document.createElement('span');
     vs.className = 'rm-tm-vs';
     vs.textContent = 'VS';
-    row.append(buildSide('蓝方', teamA, 'rm-tm-a'), vs, buildSide('红方', teamB, 'rm-tm-b'));
+    row.append(buildSide(r.teamNames?.[0] || '蓝方', teamA, 'rm-tm-a'), vs, buildSide(r.teamNames?.[1] || '红方', teamB, 'rm-tm-b'));
     return row;
   }
 
@@ -1111,7 +1114,7 @@ function initOnlineLobbyUI(hooks) {
         const title = document.createElement('strong');
         title.textContent = r.name;
         const badge = document.createElement('span');
-        const isFull = (r.humanCount + r.botCount) >= 6;
+        const isFull = r.joinable === false || (r.humanCount + r.botCount) >= 6;
         badge.className = `bdg ${isFull ? 'bdg-mute' : 'bdg-ok'}`;
         badge.textContent = isFull ? '已满员' : '等待加入';
         titleRow.append(title, badge);
@@ -1120,7 +1123,7 @@ function initOnlineLobbyUI(hooks) {
         meta.className = 'rm-meta';
         const sTxt = r.seriesMode === 'bo3' ? 'BO3系列赛' : 'BO1单局';
         const bpTxt = r.enableBp ? 'BP开启' : '无BP';
-        meta.textContent = `${sTxt} · ${bpTxt} · 真人 ${r.humanCount} · AI ${r.botCount}/4`;
+        meta.textContent = `${maps[r.mapId] || 'Default'} · ${sTxt} · ${bpTxt} · 真人 ${r.humanCount} · AI ${r.botCount}/4`;
         left.append(titleRow, meta);
         const teamsRow = renderTeamPreview(r);
         if (teamsRow) left.append(teamsRow);
@@ -1172,7 +1175,7 @@ function initOnlineLobbyUI(hooks) {
       meta.className = 'rm-meta';
       const sTxt = r.seriesMode === 'bo3' ? 'BO3系列赛' : 'BO1单局';
       const bpTxt = r.enableBp ? 'BP开启' : '无BP';
-      meta.textContent = `${sTxt} · ${bpTxt} · 真人 ${r.humanCount} · AI ${r.botCount}/4`;
+      meta.textContent = `${maps[r.mapId] || 'Default'} · ${sTxt} · ${bpTxt} · 真人 ${r.humanCount} · AI ${r.botCount}/4`;
       left.append(titleRow, meta);
       const teamsRow = renderTeamPreview(r);
       if (teamsRow) left.append(teamsRow);
@@ -1235,7 +1238,7 @@ function initOnlineLobbyUI(hooks) {
           rmBtn.className = 'btn';
           rmBtn.style.padding = '2px 7px';
           rmBtn.style.fontSize = '11px';
-          rmBtn.textContent = '移除';
+          rmBtn.textContent = teamOnly(seat.botId) ? '移除整队' : '移除';
           rmBtn.addEventListener('click', () => client?.setSeatBot(s, null));
           actDiv.appendChild(rmBtn);
         }
@@ -1278,16 +1281,19 @@ function initOnlineLobbyUI(hooks) {
           takeBtn.className = 'btn';
           takeBtn.style.padding = '2px 8px';
           takeBtn.style.fontSize = '11px';
-          takeBtn.textContent = '坐下';
+          takeBtn.disabled = locked(room.seats, s);
+          takeBtn.textContent = takeBtn.disabled ? '仅限 AI' : '坐下';
           takeBtn.addEventListener('click', () => client?.selectSeat(s));
           actDiv.appendChild(takeBtn);
 
           if (isHost && room.botCount < room.maxBotsPerRoom) {
             const botSel = document.createElement('select');
             for (const bc of botChoices) {
+              if (!individual(bc, s)) continue;
+              if (guest(bc.id) && side(room.seats, s).some(p => p?.type === 'human')) continue;
               const op = document.createElement('option');
               op.value = bc.id;
-              op.textContent = bc.name;
+              op.textContent = guest(bc.id) ? '日冕（仅对手）' : bc.name;
               botSel.appendChild(op);
             }
             const addBtn = document.createElement('button');
@@ -1335,7 +1341,18 @@ function initOnlineLobbyUI(hooks) {
     const isQueued = room.phase === 'queued';
     const inLobby = !room.inGame && (room.phase || 'lobby') === 'lobby';
     $('olCurRoomName').textContent = room.name;
-    $('olCurRoomMeta').textContent = `${room.seriesMode === 'bo3' ? 'BO3 系列赛' : 'BO1 单局'} · ${room.steps || 3000}刻 · ${room.enableBp ? 'BP开启' : '无BP'}`;
+    $('olSideA').textContent = '蓝方 · ' + (room.teamNames?.[0] || 'A 队');
+    $('olSideB').textContent = '红方 · ' + (room.teamNames?.[1] || 'B 队');
+    const mySide = Math.floor(room.seats.findIndex(s => s?.connId === myConnId) / 3);
+    $('olRename').hidden = !inLobby || room.series?.active || mySide < 0;
+    $('olRename').style.display = $('olRename').hidden ? 'none' : 'flex';
+    const nameBox = $('olInRoomTeamName');
+    if (roomChanged || nameBox.dataset.side !== String(mySide) || document.activeElement !== nameBox) {
+      nameBox.value = room.teamNames?.[mySide] || '';
+      nameBox.dataset.side = mySide;
+    }
+    $('olInRoomMap').value = room.mapId || 'default';
+    $('olCurRoomMeta').textContent = `${maps[room.mapId] || 'Default'} · ${room.seriesMode === 'bo3' ? 'BO3 系列赛' : 'BO1 单局'} · ${room.steps || 3000}刻 · ${room.enableBp ? 'BP开启' : '无BP'}`;
     $('olBotCountBadge').textContent = `Bot: ${room.botCount} / ${room.maxBotsPerRoom}`;
 
     if ($('olQueueBanner')) {
@@ -1648,10 +1665,29 @@ function initOnlineLobbyUI(hooks) {
   });
 
   $('btnOlRefresh')?.addEventListener('click', () => client?.requestLobby());
+  for (const id of ['olRoomWhole', 'olPresetWhole']) {
+    $(id).addEventListener('change', populateRoomBotSelectors);
+  }
+  $('olRoomPreset').addEventListener('change', () => {
+    const pvp = $('olRoomPreset').value === 'pvp6';
+    $('olRoomWhole').disabled = $('olRoomBotId').disabled = pvp;
+    if (pvp) $('olRoomWhole').checked = false;
+    populateRoomBotSelectors();
+  });
+  $('olPresetBot').addEventListener('change', () => {
+    if ($('olPresetWhole').checked && $('olPresetBot').value) client?.setLineup($('olPresetBot').value);
+  });
   $('btnOlCreate')?.addEventListener('click', () => {
+    if ($('olRoomWhole').checked && !$('olRoomBotId').value) return showPopupAlert('请先选择整队。');
+    $('olPresetWhole').checked = $('olRoomWhole').checked;
+    populateRoomBotSelectors();
+    $('olPresetBot').value = $('olRoomBotId').value;
     client?.createRoom({
+      teamName: $('olRoomTeamName').value,
+      mapId: $('olRoomMap').value,
       name: ($('olRoomTitle')?.value || '欢乐竞技房').trim().slice(0, 20),
       preset: $('olRoomPreset')?.value || 'coop3v3',
+      wholeTeam: $('olRoomWhole').checked,
       botId: $('olRoomBotId')?.value || 'baseline',
       seriesMode: $('olRoomSeries')?.value || 'bo1',
       steps: parseInt($('olRoomSteps')?.value, 10) || 3000,
@@ -1700,6 +1736,8 @@ function initOnlineLobbyUI(hooks) {
     if (btn) setTutorialTab(btn.dataset.tutTab);
   });
 
+  $('olRenameBtn').addEventListener('click', () => client?.setTeamName($('olInRoomTeamName').value));
+  $('olInRoomMap').addEventListener('change', () => client?.setRoomOptions({ mapId: $('olInRoomMap').value }));
   $('olInRoomSeries')?.addEventListener('change', () => {
     client?.setRoomOptions({ seriesMode: $('olInRoomSeries').value });
   });
@@ -1709,8 +1747,13 @@ function initOnlineLobbyUI(hooks) {
   $('olInRoomBp')?.addEventListener('change', () => {
     client?.setRoomOptions({ enableBp: Boolean($('olInRoomBp').checked) });
   });
-  $('btnOlPreset2v3')?.addEventListener('click', () => client?.applyPreset('coop_2v3_1bot', $('olRoomBotId')?.value || 'baseline'));
-  $('btnOlPreset3v3')?.addEventListener('click', () => client?.applyPreset('coop3v3', $('olRoomBotId')?.value || 'baseline'));
+  function applySelectedPreset(preset) {
+    const id = $('olPresetBot').value;
+    if (!id) return showPopupAlert('请先选择整队。');
+    client?.applyPreset(preset, id, $('olPresetWhole').checked);
+  }
+  $('btnOlPreset2v3')?.addEventListener('click', () => applySelectedPreset('coop_2v3_1bot'));
+  $('btnOlPreset3v3')?.addEventListener('click', () => applySelectedPreset('coop3v3'));
   $('btnOlPresetPvp6')?.addEventListener('click', () => client?.applyPreset('pvp6'));
 
   for (const id of ['olChar', 'olBody', 'olMain', 'olSub', 'olMove', 'olDef', 'olUlt']) {
@@ -1884,7 +1927,7 @@ function initLeaderboardUI(hooks) {
         const st = loadPlayerState();
         const mountedSet = new Set((st.mountedBots || []).map((x) => x.id));
         if (msgEl) {
-          msgEl.textContent = `共 ${bData.bots?.length || 0} 个上榜程序 · 当前评测队列：${bData.queueDepth || 0}`;
+          msgEl.textContent = !bData.bots?.length ? 'Bot 天梯正在重新定级，完成首场计分赛后上榜。' : `共 ${bData.bots?.length || 0} 个上榜程序 · 当前评测队列：${bData.queueDepth || 0}`;
         }
         const myBots = bData.myBots ?? [...(bData.bots || []).filter((b) => b.ownerId === st.playerId), ...(bData.myPending || [])];
         renderOwnedBots(apiUrl, myBots, bData.botLimit ?? 2);
@@ -2117,7 +2160,7 @@ function initLocalBenchUI() {
   $('btnBenchStart')?.addEventListener('click', () => {
     if (!customCode) return;
     if (worker) worker.terminate();
-    worker = new Worker('./stage/bench-worker.js', { type: 'module' });
+    worker = new Worker('./stage/bench-worker.js?v=20261215.4', { type: 'module' });
     $('benchResultList').innerHTML = '';
     $('btnBenchStart').disabled = true;
     $('btnBenchAbort').disabled = false;

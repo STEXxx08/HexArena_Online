@@ -308,8 +308,8 @@ export class CompilerQueue {
   }
 
   enqueueExtraMatch({ botId, opponentId = '', games = 2, rated = true, steps = this.matchSteps } = {}) {
-    const cleanBotId = String(botId || '').trim();
-    const cleanOppId = String(opponentId || '').trim();
+    const cleanBotId = this.db.rankedId(String(botId || '').trim());
+    const cleanOppId = this.db.rankedId(String(opponentId || '').trim());
     if (!cleanBotId) return { ok: false, error: '缺少选手 ID (botId)' };
 
     const bot = this.db.bots.get(cleanBotId);
@@ -583,7 +583,15 @@ export class CompilerQueue {
   }
 
   _placementCandidates() {
-    return Array.from(this.db.bots.values()).filter((bot) => this.db.resolveBotBinary(bot.id));
+    return Array.from(this.db.bots.values()).filter(bot =>
+      this.db.rankedId(bot.id) === bot.id && this.db.resolveBotBinary(bot.id));
+  }
+
+  _matchPaths(bot, binary, opponent, otherBinary, asBlue) {
+    if (!this.db.lineups?.has(bot.id) && !this.db.lineups?.has(opponent.id)) return undefined;
+    const a = this.db.rankedPaths(bot.id, binary);
+    const b = this.db.rankedPaths(opponent.id, otherBinary);
+    return asBlue ? a.concat(b) : b.concat(a);
   }
 
   async _checkUpdate(bot, outBin, progress, wasDeleted) {
@@ -604,6 +612,7 @@ export class CompilerQueue {
       try {
         const result = await this.matchRunner({
           engineBin: this.engineBin,
+          botPaths: this._matchPaths(bot, outBin, opponent, opponent.binaryPath, asBlue),
           botAPath: asBlue ? outBin : opponent.binaryPath,
           botBPath: asBlue ? opponent.binaryPath : outBin,
           botAName: asBlue ? bot.name : opponent.name,
@@ -675,6 +684,7 @@ export class CompilerQueue {
         const seed = ((baseSeed ^ (r * 9973)) >>> 0) || (r + 1);
         const result = await this.matchRunner({
           engineBin: this.engineBin,
+          botPaths: this._matchPaths(bot, outBin, opp, opp.binaryPath, asBlue),
           botAPath: asBlue ? outBin : opp.binaryPath,
           botBPath: asBlue ? opp.binaryPath : outBin,
           botAName: asBlue ? bot.name : opp.name,
@@ -834,6 +844,7 @@ export class CompilerQueue {
       try {
         const mRes = await this.matchRunner({
           engineBin: this.engineBin,
+          botPaths: this._matchPaths(bot, botBin, opp, oppBin, asBlue),
           botAPath: asBlue ? botBin : oppBin,
           botBPath: asBlue ? oppBin : botBin,
           botAName: asBlue ? bot.name : opp.name,

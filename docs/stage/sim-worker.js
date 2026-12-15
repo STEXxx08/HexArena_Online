@@ -8,7 +8,8 @@
 // 启动方式（主线程）：
 //   new Worker('./stage/sim-worker.js', { type: 'module' })
 
-import createHexArenaEngine from '../wasm/hexarena_engine.js?v=20261207.2';
+import { maps, validMap, guest } from './roster.mjs';
+import createHexArenaEngine from '../wasm/hexarena_engine.js?v=20261215.4';
 
 let engine = null;
 let bots = new Array(6).fill(null); // 每个 AI 席位的 Emscripten Bot 实例
@@ -18,6 +19,7 @@ let matchActive = false;
 let speedMul = 1; // 1 = 20 TPS 实时；0 = 全速（仅全 AI 模式有效）
 let humanSlot = -1;
 let evCount = 0;
+let teamNames = [];
 let recordReplay = false;
 let replayName = 'wasm-live.txt';
 let bpVoteResolver = null;
@@ -84,7 +86,7 @@ async function loadBuiltinBotFactory(moduleUrl) {
     .replace(/^\.\//, '');
   const resolved = new URL(relFromRoot, SITE_ROOT).href;
   if (botFactoryCache.has(resolved)) return botFactoryCache.get(resolved);
-  const mod = await import(resolved);
+  const mod = await import(resolved + '?v=20261215.4');
   const factory = mod.default || mod.createHexArenaBot;
   if (typeof factory !== 'function') {
     throw new Error(`无效的陪练模块: ${moduleUrl}`);
@@ -118,6 +120,7 @@ async function spawnBotInstance(slotCfg) {
   }
   // INVOKE_RUN=1 时，main() 在首次读 stdin 时通过 Asyncify 自动挂起并让 factory() resolve 返回实例
   return await factory({
+    locateFile: (path, prefix) => `${prefix}${path}?v=20261215.4`,
     printErr: (txt) => self.postMessage({ type: 'bot_stderr', text: String(txt) }),
   });
 }
@@ -173,7 +176,7 @@ async function startMatch(cfg) {
 
   if (!engine) {
     engine = await createHexArenaEngine({
-      locateFile: (path, prefix) => `${prefix}${path}?v=20261207.2`,
+      locateFile: (path, prefix) => `${prefix}${path}?v=20261215.4`,
     });
   }
   if (matchActive) {
@@ -195,13 +198,17 @@ async function startMatch(cfg) {
   replayName = `live-${stamp}.txt`;
 
   const slots = Array.isArray(cfg.slots) ? cfg.slots : [];
+  teamNames = cfg.teamNames || [];
+  if (humanSlot >= 0 && slots.some((s, i) => Math.floor(i / 3) === Math.floor(humanSlot / 3) && guest(s?.id))) {
+    throw new Error('日冕、月蚀仅可作为对手。');
+  }
   const names = [];
   for (let p = 0; p < 6; p++) {
     if (p === humanSlot) {
-      names.push(String(cfg.humanName || 'Player').replace(/\s+/g, '_').slice(0, 20) || 'Player');
+      names.push(String(cfg.humanName || 'Player').replace(/[|\r\n]+/g, '_').slice(0, 20) || 'Player');
     } else {
       const s = slots[p] || { id: 'baseline', name: 'baseline' };
-      names.push(String(s.name || s.id || `Bot${p + 1}`).replace(/\s+/g, '_').slice(0, 24));
+      names.push(String(s.name || s.id || `Bot${p + 1}`).replace(/[|\r\n]+/g, '_').slice(0, 24));
     }
   }
 
@@ -210,7 +217,7 @@ async function startMatch(cfg) {
   const seedHi = Math.floor(seedNum / 4294967296) >>> 0;
   const steps = Math.max(100, Math.min(7200, Number(cfg.steps) || 3000));
 
-  callStrArg(engine, engine._ha_create, seedLo, seedHi, steps, humanSlot, names.join('|'));
+  callStrArg(engine, engine._ha_create, seedLo, seedHi, steps, humanSlot, names.join('|'), validMap(cfg.mapId) ? Object.keys(maps).indexOf(cfg.mapId) : 0);
   engine._ha_set_record_replay(recordReplay ? 1 : 0);
   matchActive = true;
 
@@ -331,6 +338,7 @@ async function startMatch(cfg) {
   }
 
   const startPayload = JSON.parse(retStr(engine, engine._ha_get_start_json()));
+  startPayload.teamNames = teamNames;
   startPayload.replayName = recordReplay ? replayName : '';
   self.postMessage({ type: 'started', payload: startPayload });
 
@@ -437,6 +445,7 @@ function finishMatch(normal = false, skipExports = false) {
     try {
       statLines = JSON.parse(retStr(engine, engine._ha_get_stats_json()));
       replayText = recordReplay ? retStr(engine, engine._ha_export_replay()) : '';
+      if (replayText) replayText = replayText.replace('MAP_JSON ', () => `TEAM_NAMES ${JSON.stringify(teamNames)}\nMAP_JSON `);
     } catch (_) {}
   }
   try { engine._ha_destroy(); } catch (_) {}

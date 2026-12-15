@@ -1,6 +1,7 @@
 // HexArena 3v3 · Three.js 明亮草地木箱风 3D 渲染器、双持体素武器动画与平滑多视角转播
 // 世界坐标转换：1 米 = 40 格 = 4000 毫格；wx = x / 4000，wz = y / 4000，Y 轴向上。
 
+import { individual, guest, lineupMember, lineupName, memberName, teamName } from './roster.mjs?v=20261215.5';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -21,12 +22,12 @@ import {
 } from './voxel-characters.js';
 import {
   createLiveTransport, OnlineRoomClient, downloadReplayFile, readLocalBotFile,
-} from './live-transport.js?v=20261208.1';
+} from './live-transport.js?v=20261215.5';
 import {
   closeBpModal, getCharSpecById, getKeybinds, hideMatchEndOverlay, initGameUI,
   isKeyFor, isMoveKey, isRemappingKey, openBpSwap, openBpVote, setScreen,
   showMatchEndOverlay, toggleInGameRoster, updateHeroActionBar,
-} from './game-ui.js?v=20261208.1';
+} from './game-ui.js?v=20261215.5';
 import { loadAllLocalBots, loadPlayerState } from './player-store.js?v=20261207.8';
 
 let liveTransport = null;
@@ -2130,7 +2131,7 @@ function getProjMesh(idx, { kind, team, rad }, overloaded = false) {
 
   orbGrp.visible = true;
   sniperGrp.visible = false;
-  if (kind === 0) {
+  if (kind === 0 || kind === 4) {
     orbBody.material.color.setHex(teamCore);
     orbBody.material.emissive.setHex(teamBright);
     orbBody.material.emissiveIntensity = overloaded ? 0.72 : 0.55;
@@ -2195,6 +2196,20 @@ function parseTeamStatLines(lines) {
   return ts[0] && ts[1] ? ts : null;
 }
 
+function boardNames(players, tm) {
+  const names = players.slice(tm * 3, tm * 3 + 3).map(p => p.name.replace(/\.exe$/i, ''));
+  if (players.teamNames) return { team: players.teamNames[tm] || (tm ? 'B 队' : 'A 队'), members: names };
+  if (names.every(n => n === names[0])) {
+    return { team: names[0], members: names.map((n, i) => `${n}-P${i + 1}`) };
+  }
+  const prefix = names[0].split('_')[0];
+  const team = prefix && names.every(n => n.startsWith(prefix + '_')) ? prefix : '';
+  return {
+    team: team || (tm ? 'B 队' : 'A 队'),
+    members: names.map(n => (team ? n.slice(team.length + 1) : n).replace(/^(GPT|Gemini|Claude)-/i, '')),
+  };
+}
+
 function parseReplayText(text) {
   const lines = text.split(/\r?\n/);
   let steps = 3600, seed = '1', map = null;
@@ -2213,6 +2228,10 @@ function parseReplayText(text) {
     if (raw.startsWith('STEPS ')) steps = parseInt(raw.slice(6), 10) || 3600;
     else if (raw.startsWith('SEED ')) seed = raw.slice(5).trim();
     else if (raw.startsWith('MAP_JSON ')) map = JSON.parse(raw.slice(9));
+    else if (raw.startsWith('TEAM_NAMES ')) {
+      const names = JSON.parse(raw.slice(11));
+      if (Array.isArray(names)) players.teamNames = names.map(teamName);
+    }
     else if (raw.startsWith('PLAYER ')) {
       const p = raw.split(/\s+/);
       const idx = parseInt(p[1], 10);
@@ -2960,13 +2979,14 @@ const WEP_SUB_CDS = [36, 100, 72, 100];
 const SKILL_SLOT_TAGS = ['🔥过载', '✕2双重', '💥强力', '◎陷阱'];
 const SKILL_SLOT_CDS = [240, 200, 160, 200];
 const MOVE_SLOT_TAGS = ['💨冲刺', '👁隐匿', '»疾行'];
-const MOVE_SLOT_CDS = [240, 420, 360];
+const MOVE_SLOT_CDS = [240, 420, 420];
 const DEF_SLOT_TAGS = ['🛡偏转', '⛨护盾', '✿生长'];
-const DEF_SLOT_CDS = [300, 480, 480];
+const DEF_SLOT_CDS = [320, 480, 600];
 
 const cards = [[], []];
 function buildRosterUI() {
   for (const tm of [0, 1]) {
+    $(tm ? 'nameB' : 'nameA').textContent = (tm ? '红方 ' : '蓝方 ') + boardNames(R.players, tm).team;
     const root = $(tm === 0 ? 'rosterA' : 'rosterB');
     root.innerHTML = '';
     cards[tm] = [];
@@ -2977,7 +2997,7 @@ function buildRosterUI() {
       div.className = 'ucard';
       div.innerHTML = `
         <div class="row1">
-          <span class="nm"><span style="color:${TEAM_GLOW[tm]}">${tm === 0 ? 'A' : 'B'}${k + 1}</span> ${pl.name}</span>
+          <span class="nm"><span style="color:${TEAM_GLOW[tm]}">${tm === 0 ? 'A' : 'B'}${k + 1}</span> ${escHtml(pl.name)}</span>
           <span class="kda">0/0/0</span>
           <span class="tag">${BODY_NAMES[pl.body]}·${WEP_NAMES[pl.main]}</span>
         </div>
@@ -3078,7 +3098,7 @@ function updateUI(st, tau) {
     if (c.kda) c.kda.textContent = `${u.kills || 0}/${u.deaths || 0}/${u.assists || 0}`;
 
     const slotMeta = [
-      { cd: u.cd_main || 0, max: WEP_MAIN_CDS[pl.main], act: u.windup_kind === 1 || u.windup_kind === 3 },
+      { cd: u.cd_main || 0, max: WEP_MAIN_CDS[pl.main], act: [1, 3, 9].includes(u.windup_kind) },
       { cd: u.cd_sub || 0, max: WEP_SUB_CDS[pl.sub], act: u.windup_kind === 2 || u.windup_kind === 4 },
       {
         cd: u.cd_skill || 0,
@@ -3139,7 +3159,7 @@ function updateUI(st, tau) {
         txt = `[${e.t}] ${kn} 击杀 ${R.players[e.b].label} (+${e.d}分)`;
       } else if (e.kind === 'wiped') {
         cls = 'kill';
-        txt = `[${e.t}] ${e.a === 0 ? '蓝方' : '红方'} 团灭！全队 +20 SP`;
+        txt = `[${e.t}] ${e.a === 0 ? '蓝方' : '红方'} 团灭！全队 +15 SP`;
       } else if (e.kind === 'item') {
         cls = 'item';
         txt = `[${e.t}] ${R.players[e.a].label} 拾取 ${e.b === 0 ? '生命道具' : '充能道具'}`;
@@ -3361,8 +3381,8 @@ function renderAt(tau, camOverride = null, dtReal = 0.016, audioRate = 0) {
       uo.deathMark.scale.setScalar(1);
     }
 
-    // 瞄准激光预警线（狙击前摇 windup_kind 3 / 4）
-    uo.aimLine.visible = !!u.alive && (u.windup_kind === 3 || u.windup_kind === 4);
+    // 瞄准激光预警线（狙击前摇与二枪准备 3 / 4 / 9）
+    uo.aimLine.visible = !!u.alive && [3, 4, 9].includes(u.windup_kind);
 
     // 致命激光前摇预警虚线（windup_kind === 6）
     const isLaserWindup = !!u.alive && u.windup_kind === 6 && u.windup_t > 0;
@@ -3397,7 +3417,7 @@ function renderAt(tau, camOverride = null, dtReal = 0.016, audioRate = 0) {
         tArmRx = -2.65; tArmRy = -0.35; curLerp = slashLerp;    // 刀主蓄力高举过顶
       } else if (wk === 2) {
         tArmLx = -2.65; tArmLy = 0.35; curLerp = slashLerp;     // 刀副蓄力高举
-      } else if (wk === 3) {
+      } else if (wk === 3 || wk === 9) {
         tArmRx = -Math.PI / 2;                                  // 狙击主平举瞄准
       } else if (wk === 4) {
         tArmLx = -Math.PI / 2;                                  // 狙击副平举瞄准
@@ -3509,6 +3529,7 @@ function renderAt(tau, camOverride = null, dtReal = 0.016, audioRate = 0) {
       };
       projMeta.set(pr.id, meta);
     }
+    if (pr.kind === 4) meta.overload = true;
     meta.x = px; meta.z = pz;
     _seenProjs.add(pr.id);
     const m = getProjMesh(pidx++, pr, meta.overload);
@@ -3516,7 +3537,7 @@ function renderAt(tau, camOverride = null, dtReal = 0.016, audioRate = 0) {
     const vx = np ? (np.x - pr.x) : pr.vx;
     const vy = np ? (np.y - pr.y) : pr.vy;
     if (vx !== 0 || vy !== 0) m.rotation.y = -Math.atan2(vy, vx);
-    if (meta.overload && pr.kind === 0) {
+    if (meta.overload && (pr.kind === 0 || pr.kind === 4)) {
       const fx = ensureOverloadFx(ovIdx++);
       fx.visible = true;
       fx.position.set(px, 0.32, pz);
@@ -3595,7 +3616,7 @@ function playFrameAudio(tick, listener) {
   };
   const shot = (kind, slot, primary) => {
     const overloaded = kind === 0 && primary && (units[slot]?.flags & 4096) !== 0;
-    return overloaded ? 'overload' : SHOT_CUES[kind];
+    return overloaded || kind === 4 ? 'overload' : SHOT_CUES[kind];
   };
   const zone = (team) => play('zone', audioPoint(R.map.zone, null, team));
   const loggedShots = new Set();
@@ -4268,6 +4289,7 @@ function isActionObviouslyOnCooldown(action) {
   const pl = R.players[liveState.humanSlot];
   if (!me || !pl || !me.alive) return true;
   if (me.stun_t > 2 || (me.flags & 8) !== 0) return true;
+  if (action.kind === 8 && me.windup_kind === 6) return false;
   if (action.kind === 7 && me.laser_t > 0) return false;
   if (action.kind === 2 && (me.windup_kind === 1 || me.windup_kind === 3 || (pl.main === 1 && (me.flags & 8192) !== 0))) return false;
   if (action.kind === 3 && (me.windup_kind === 2 || me.windup_kind === 4)) return false;
@@ -4848,6 +4870,7 @@ async function stopLiveMatch(notifyServer = true, opts = {}) {
 
       const seriesOver = localSeries.winsX >= 2 || localSeries.winsY >= 2 || playedGame >= 3;
       if (!seriesOver) {
+        localSeries.teamNames.reverse();
         localSeries.currentSlots = [...localSeries.currentSlots.slice(3, 6), ...localSeries.currentSlots.slice(0, 3)];
         localSeries.currentHumanSlot = localSeries.currentHumanSlot >= 0
           ? (localSeries.currentHumanSlot < 3 ? localSeries.currentHumanSlot + 3 : localSeries.currentHumanSlot - 3)
@@ -5493,7 +5516,8 @@ window.addEventListener('keydown', (e) => {
       else sendLiveInput({ kind: 6, arg0: 0, arg1: 0, arg2: 0 });
     } else if (isKeyFor('ult', e.code)) {
       e.preventDefault();
-      sendLiveInput({ kind: 7, arg0: computeAimMdeg(), arg1: 0, arg2: 0 });
+      const cancelLaser = R.states[R.n]?.units[liveState.humanSlot]?.windup_kind === 6;
+      sendLiveInput({ kind: cancelLaser ? 8 : 7, arg0: cancelLaser ? 0 : computeAimMdeg(), arg1: 0, arg2: 0 });
     } else if (e.code === 'Escape') {
       if (targetPreview.active) cancelTargetPreview();
     }
@@ -5585,11 +5609,12 @@ function populateCustomBots(bots) {
   const defSlots = ['baseline', 'baseline', 'baseline', 'baseline', 'baseline', 'baseline'];
   document.querySelectorAll('.cmBot').forEach((sel) => {
     const sl = parseInt(sel.dataset.slot, 10);
-    const prev = sel.value;
+    const prev = sel.dataset.previous || sel.value;
     sel.innerHTML = '';
     for (const b of list) {
+      if (!individual(b, sl)) continue;
       const op = document.createElement('option');
-      op.value = b.id; op.textContent = b.name || b.id;
+      op.value = b.id; op.textContent = guest(b.id) ? '日冕（仅对手）' : b.name || b.id;
       sel.appendChild(op);
     }
     const pref = (prev && list.some((b) => b.id === prev)) ? prev : (defSlots[sl] || list[0].id);
@@ -5605,25 +5630,62 @@ function mergedCustomBotList(baseList) {
   }));
   return [...custom, ...base];
 }
+const localBotSelects = Array.from(document.querySelectorAll('.cmBot'));
 function syncSeatBotDisable() {
-  const raw = parseInt($('cmSeat').value, 10);
-  const seat = Number.isNaN(raw) ? 0 : raw;
-  document.querySelectorAll('.cmBot').forEach((sel) => {
-    sel.disabled = seat >= 0 && parseInt(sel.dataset.slot, 10) === seat;
-  });
+  const seat = Number($('cmSeat').value);
+  $('cmTeamName').disabled = seat < 0;
+  for (const [index, key] of ['A', 'B'].entries()) {
+    const start = index * 3;
+    const own = seat >= start && seat < start + 3;
+    const group = localBotSelects.slice(start, start + 3);
+    const whole = $('cmReplaceTeam' + key).checked;
+    const lineup = $('cmLineup' + key);
+    const chosen = whole && !own ? lineup.value : '';
+    lineup.disabled = !whole || own;
+    lineup.replaceChildren(new Option(own ? '真人所在队仅可同步 AI' : '自选席位', ''));
+    if (!lineup.disabled) {
+      for (const bot of loadedRemoteBots.filter(b => b.team && b.seat === 0)) {
+        lineup.add(new Option((guest(bot.id) ? '特邀 · ' : '团队赛 · ') + bot.team, bot.id));
+      }
+    }
+    lineup.value = chosen;
+    for (const [i, sel] of group.entries()) {
+      sel.querySelector('[data-filled]')?.remove();
+      if (sel.dataset.previous) {
+        sel.value = sel.dataset.previous;
+        delete sel.dataset.previous;
+      }
+      if (!sel.value || (own && guest(sel.value))) sel.value = 'baseline';
+      for (const opt of sel.options) if (guest(opt.value)) opt.disabled = own;
+      if (lineup.value) {
+        sel.dataset.previous = sel.value;
+        const id = lineupMember(loadedRemoteBots, lineup.value, i);
+        const bot = loadedRemoteBots.find(b => b.id === id);
+        const opt = new Option(bot.name, id, false, true);
+        opt.dataset.filled = '1';
+        sel.add(opt);
+      }
+      sel.disabled = seat === start + i || !!lineup.value;
+    }
+    const blocked = !!lineup.value || group.some(sel => guest(sel.value));
+    for (let i = start; i < start + 3; i++) $('cmSeat').options[i].disabled = blocked;
+  }
 }
 
 populateCustomBots(FALLBACK_BOTS);
 syncSeatBotDisable();
-$('cmSeat').addEventListener('change', syncSeatBotDisable);
-const localBotSelects = Array.from(document.querySelectorAll('.cmBot'));
+for (const id of ['cmSeat', 'cmLineupA', 'cmLineupB', 'cmReplaceTeamA', 'cmReplaceTeamB']) {
+  $(id).addEventListener('change', syncSeatBotDisable);
+}
 for (const select of localBotSelects) {
   select.addEventListener('change', () => {
     const team = Math.floor(Number(select.dataset.slot) / 3);
-    if (!$(team === 0 ? 'cmReplaceTeamA' : 'cmReplaceTeamB').checked) return;
-    for (const teammate of localBotSelects) {
-      if (Math.floor(Number(teammate.dataset.slot) / 3) === team) teammate.value = select.value;
+    if ($(team === 0 ? 'cmReplaceTeamA' : 'cmReplaceTeamB').checked) {
+      for (const teammate of localBotSelects.slice(team * 3, team * 3 + 3)) {
+        teammate.value = lineupMember(loadedRemoteBots, select.value, Number(teammate.dataset.slot));
+      }
     }
+    syncSeatBotDisable();
   });
 }
 
@@ -5778,10 +5840,10 @@ function updateRoundEndBarUI(renderOverride = null) {
   const badgeEl = $('roundEndBadge');
   if (scoreA > scoreB) {
     bar.classList.add('win-a');
-    if (badgeEl) badgeEl.textContent = `蓝方 A 队获胜 · ${scoreA} : ${scoreB}`;
+    if (badgeEl) badgeEl.textContent = `蓝方 ${boardNames(R.players, 0).team}获胜 · ${scoreA} : ${scoreB}`;
   } else if (scoreB > scoreA) {
     bar.classList.add('win-b');
-    if (badgeEl) badgeEl.textContent = `红方 B 队获胜 · ${scoreA} : ${scoreB}`;
+    if (badgeEl) badgeEl.textContent = `红方 ${boardNames(R.players, 1).team}获胜 · ${scoreA} : ${scoreB}`;
   } else {
     bar.classList.add('draw');
     if (badgeEl) badgeEl.textContent = `本局平局 · ${scoreA} : ${scoreB}`;
@@ -6050,9 +6112,8 @@ function renderBasicStats() {
       hpItems: tRows.reduce((s, x) => s + x.it.hp, 0),
       spItems: tRows.reduce((s, x) => s + x.it.sp, 0),
     };
-    const tName = tm === 0
-      ? `蓝方 A 队 (${scoreA} 分：击杀 ${ts.killScore} / 占点 ${ts.zoneScore})`
-      : `红方 B 队 (${scoreB} 分：击杀 ${ts.killScore} / 占点 ${ts.zoneScore})`;
+    const board = boardNames(R.players, tm);
+    const tName = `${tm ? '红方' : '蓝方'} ${escHtml(board.team)} (${teamScores[tm]} 分：击杀 ${ts.killScore} / 占点 ${ts.zoneScore})`;
     const barCol = tm === 0 ? '#38bdf8' : '#fb7185';
     html += `<div class="st-team"><div class="st-team-hdr ${tm === 0 ? 'A' : 'B'}"><span>${tName}</span><span class="st-team-sum">KDA ${sumK}/${sumD}/${sumA} · 道具 血${ts.hpItems}/蓝${ts.spItems} · 伤害 ${Math.round(sumDmg / 100)} · 承伤 ${Math.round(sumTaken / 100)} · 治疗 ${Math.round(sumHeal / 100)} · 控制 ${(sumCc / 20).toFixed(1)}s</span></div>`;
     html += `<table class="st-tbl"><thead><tr><th>角色</th><th>Rating</th><th>配装</th><th>K / D / A</th><th>道具 (血/蓝)</th><th>造成伤害</th><th>承受伤害</th><th>治疗量</th><th>控制时长 (晕/缓)</th></tr></thead><tbody>`;
@@ -6061,7 +6122,7 @@ function renderBasicStats() {
       const mvpHtml = p === mvpSlot ? '<span class="st-mvp">MVP</span>' : '';
       const loTxt = `${BODY_NAMES[pl.body]}·${WEP_NAMES[pl.main]}/${WEP_NAMES[pl.sub]}`;
       html += `<tr>
-        <td><b>${escHtml(pl.label)}</b>${mvpHtml}</td>
+        <td><b>${escHtml(board.members[p % 3])}</b>${mvpHtml}</td>
         <td><span class="st-rating ${ratingTierClass(rt.rating)}" title="${escHtml(ratingTooltip(rt))}">${rt.rating.toFixed(2)}</span></td>
         <td style="color:#94a3b8">${escHtml(loTxt)}</td>
         <td class="st-kda">${r.kills} / ${r.deaths} / ${r.assists}</td>
@@ -6420,6 +6481,7 @@ async function enterLiveSession(res, opts = {}) {
   const initText = [
     'HEXARENA-REPLAY 1',
     `MAP_JSON ${JSON.stringify(res.map)}`,
+    `TEAM_NAMES ${JSON.stringify(res.teamNames || [])}`,
     ...res.players,
     res.stateLine,
   ].join('\n');
@@ -6507,6 +6569,7 @@ async function startLiveMatch(existingSeries = null) {
   let body;
   if (existingSeries) {
     body = {
+      mapId: existingSeries.mapId, teamNames: existingSeries.teamNames.slice(),
       humanSlot: existingSeries.currentHumanSlot,
       humanName: existingSeries.humanName,
       seed: existingSeries.baseSeed + (existingSeries.gameIndex - 1),
@@ -6529,10 +6592,16 @@ async function startLiveMatch(existingSeries = null) {
     const selectedIds = Array.from(document.querySelectorAll('.cmBot'))
       .sort((a, b) => a.dataset.slot - b.dataset.slot)
       .map((s) => s.value || 'baseline');
+    const mapId = $('cmMap').value;
+    const teamNames = [0, 3].map(start => {
+      const ids = selectedIds.slice(start, start + 3);
+      if (humanSlot >= start && humanSlot < start + 3) return teamName($('cmTeamName').value);
+      return lineupName(ids, loadedRemoteBots);
+    });
     const slots = selectedIds.map((id) => {
       if (uploadedCustomBots.has(id)) return uploadedCustomBots.get(id);
       const found = loadedRemoteBots.find((b) => b.id === id);
-      return { id, name: found?.id || id, module: found?.module };
+      return { id, name: found ? memberName(found) : id, module: found?.module };
     });
     const loadout = {
       body: parseInt($('cmBody').value, 10),
@@ -6556,6 +6625,7 @@ async function startLiveMatch(existingSeries = null) {
         gameIndex: 1,
         winsX: 0,
         winsY: 0,
+        mapId, teamNames: teamNames.slice(),
         currentHumanSlot: humanSlot,
         humanTeamTag: humanSlot >= 0 ? (humanSlot < 3 ? 'X' : 'Y') : null,
         currentSlots: slots.slice(),
@@ -6572,6 +6642,7 @@ async function startLiveMatch(existingSeries = null) {
     }
 
     body = {
+      mapId, teamNames,
       humanSlot,
       humanName,
       seed,
@@ -6629,6 +6700,7 @@ async function startLiveMatch(existingSeries = null) {
     alert('启动失败：' + ((res && res.error) || '未知错误'));
     return;
   }
+  res.teamNames = body.teamNames;
   await enterLiveSession(res, {
     steps: body.steps,
     humanCharId: existingSeries?.charId || $('cmChar')?.value,

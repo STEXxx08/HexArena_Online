@@ -97,6 +97,8 @@ export function buildNextSeriesHistory(prevResult, roundIdx, sidesChanged = true
 export async function runHeadlessBotMatch({
   engineBin,
   botAPath,
+  botPaths = null,
+  mapId = 'default',
   botBPath,
   botAName = 'BotA',
   botBName = 'BotB',
@@ -110,12 +112,12 @@ export async function runHeadlessBotMatch({
 
   try {
     const names = [botAName, botAName, botAName, botBName, botBName, botBName];
-    const createCmd = { cmd: 'create', seed: String(seed), steps, humanMask: 0, names };
+    const createCmd = { cmd: 'create', mapId, seed: String(seed), steps, humanMask: 0, names };
     if (seriesHistory) createCmd.seriesHistory = seriesHistory;
     await engine.request(createCmd);
 
     for (let s = 0; s < 6; s++) {
-      bots[s] = new SandboxBot(s < 3 ? botAPath : botBPath, { nice: 15, maxTimeouts: 40 });
+      bots[s] = new SandboxBot(botPaths?.[s] ?? (s < 3 ? botAPath : botBPath), { nice: 15, maxTimeouts: 40 });
       const hdr = await engine.request({ cmd: 'init_header', slot: s });
       bots[s].pushInput(hdr.text);
     }
@@ -170,6 +172,7 @@ export async function runHeadlessBotMatch({
       if (fr.over) break;
     }
 
+    if (botPaths && bots.some(b => b.exited)) throw new Error('A roster bot exited during the match');
     const winner = lastScoreA > lastScoreB ? 'A' : (lastScoreB > lastScoreA ? 'B' : 'draw');
     return {
       scoreA: lastScoreA,

@@ -235,6 +235,7 @@ export class OnlineRoomClient {
             `STEPS ${msg.steps || 3000}`,
             `MAP_JSON ${JSON.stringify(msg.map || {})}`,
             `DRAFT_SWAP ${(msg.swappedSlot?.[0] ?? -1)} ${(msg.swappedSlot?.[1] ?? -1)}`,
+            `TEAM_NAMES ${JSON.stringify(msg.teamNames || [])}`,
             ...(msg.players || []),
             'LIMITS 50.00 1000.00',
             msg.stateLine || '',
@@ -289,8 +290,10 @@ export class OnlineRoomClient {
   joinRoom(roomId, profile) { this._send({ type: 'join_room', roomId, profile }); }
   leaveRoom() { this._send({ type: 'leave_room' }); }
   selectSeat(slot) { this._send({ type: 'select_seat', slot }); }
+  setTeamName(name) { this._send({ type: 'set_team_name', name }); }
   setSeatBot(slot, botId) { this._send({ type: 'set_seat_bot', slot, botId }); }
-  applyPreset(preset, botId) { this._send({ type: 'apply_preset', preset, botId }); }
+  setLineup(botId) { this._send({ type: 'set_lineup', botId }); }
+  applyPreset(preset, botId, wholeTeam = false) { this._send({ type: 'apply_preset', preset, botId, wholeTeam }); }
   setRoomOptions(opts) { this._send({ type: 'set_room_options', ...opts }); }
   sendKeepalive() { this._send({ type: 'room_keepalive' }); }
   updateProfile(profile) { this._send({ type: 'update_profile', profile }); }
@@ -340,7 +343,7 @@ export class OnlineRoomClient {
 
 // ------------------------------------------------------------ 2) 本地浏览器 Wasm Worker 适配器
 class WasmWorkerTransport {
-  constructor(manifestUrl = './wasm/bots_manifest.json', workerUrl = './stage/sim-worker.js?v=20261207.2') {
+  constructor(manifestUrl = './wasm/bots_manifest.json', workerUrl = './stage/sim-worker.js?v=20261215.4') {
     this.mode = 'wasm';
     this.manifestUrl = manifestUrl;
     this.workerUrl = workerUrl;
@@ -529,6 +532,8 @@ class LocalHttpTransport {
         steps: cfg.steps,
         enableBp: cfg.enableBp,
         recordReplay: cfg.recordReplay,
+        mapId: cfg.mapId,
+        teamNames: cfg.teamNames,
         bots: (cfg.slots || []).map((s) => s?.id || 'baseline'),
       }),
     });

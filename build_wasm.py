@@ -273,7 +273,7 @@ def build_engine(emxx: str, root: Path, engine_src: Path, out_dir: Path):
     ]
     cmd = [
         emxx, "-std=c++17", "-O2",
-        "-I", str(root / "dev"),
+        "-I", str(engine_src.parent / "dev"), "-I", str(root / "dev"),
         str(engine_src),
         "-o", str(out_js),
         "-sMODULARIZE=1",
