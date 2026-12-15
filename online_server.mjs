@@ -92,7 +92,7 @@ function getActiveLoad() {
     for (const s of r.seats) {
       if (!s) continue;
       if (s.type === 'human') activePlayers++;
-      if (s.type === 'bot' || s.playerBot) activeBots++;
+      else if (s.type === 'bot') activeBots++;
     }
   }
   return { activePlayers, activeBots };
@@ -369,7 +369,7 @@ function syncAutoKickTimers(room) {
 
 function canFitRoomLoad(room) {
   const humansNeeded = countRoomHumans(room);
-  const botsNeeded = room.seats.filter((s) => s && (s.type === 'bot' || s.playerBot)).length;
+  const botsNeeded = countRoomBots(room);
   const load = getActiveLoad();
   return load.activePlayers + humansNeeded <= MAX_ACTIVE_PLAYERS &&
          load.activeBots + botsNeeded <= MAX_ACTIVE_BOTS;
@@ -1267,7 +1267,7 @@ function scheduleNextSeriesGame(room) {
 function launchRoomMatchWithQuotaCheck(room) {
   if (!rooms.has(room.id) || room.inGame || room.phase === 'queued') return;
   const humansNeeded = countRoomHumans(room);
-  const botsNeeded = room.seats.filter((s) => s && (s.type === 'bot' || s.playerBot)).length;
+  const botsNeeded = countRoomBots(room);
 
   if (countRoomBots(room) > MAX_BOTS_PER_ROOM) {
     broadcastToRoom(room, { type: 'error', message: `单房间最多允许 ${MAX_BOTS_PER_ROOM} 个 AI Bot。` });
@@ -2154,7 +2154,7 @@ server.listen(PORT, process.env.HEX_HOST || undefined, async () => {
         return !matchQueue.length &&
                rooms.size < MAX_ROOMS &&
                load.activePlayers + 3 <= MAX_ACTIVE_PLAYERS &&
-               load.activeBots + 6 <= MAX_ACTIVE_BOTS;
+               load.activeBots + 3 <= MAX_ACTIVE_BOTS;
       },
     });
   }

@@ -2122,6 +2122,26 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 </div>
 
 <div id="drop">松开鼠标加载回放文件</div>
+<script>
+(() => {
+  if (!('serviceWorker' in navigator)) return;
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('render') === '1') return;
+  if (params.get('nosw') === '1') {
+    navigator.serviceWorker.getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .then(() => ('caches' in window ? caches.keys() : []))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('hexarena-')).map((k) => caches.delete(k))))
+      .catch(() => {});
+    return;
+  }
+  const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname);
+  if (isLocal && params.get('sw') !== '1') return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
+  });
+})();
+</script>
 <script type="module" src="./stage/stage.js?v=20261215.5"></script>
 </body>
 </html>
