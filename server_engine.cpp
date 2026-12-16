@@ -373,6 +373,18 @@ Action world_to_raw_action(const Game& g, int slot, const Action& world_a) {
     return r;
 }
 
+constexpr i64 BLADE_STEER_DEADZONE_MDEG = 30000; // 刀前摇 30° 死区阈值
+
+// 计算刀前摇转向时的沿刀向正向推进比例（0..1000）：WASD 与新刀向夹角 < 75° 时按余弦投影推进，侧移/后撤则原地转刀
+i64 blade_forward_permille(i64 cur_dir, i64 target_aim, int mv_on, i64 mv_dir) {
+    if (mv_on == 0) return 0;
+    const i64 turn_diff = angle_diff_mdeg(cur_dir, norm_mdeg(target_aim));
+    const i64 next_dir = norm_mdeg(cur_dir + iclamp(turn_diff, -30000, 30000));
+    const i64 mv_diff = iabs(angle_diff_mdeg(next_dir, norm_mdeg(mv_dir)));
+    if (mv_diff >= 75000) return 0;
+    return iclamp(tdiv(cos_mdeg(mv_diff), 10), 0, 1000);
+}
+
 bool can_human_cast_now(const Game& g, int slot, const Action& raw_a) {
     if (!raw_a.ok || raw_a.kind < ACT_PRIMARY || raw_a.kind > ACT_CANCEL_LASER) return false;
     const Unit& u = g.units[slot];
@@ -431,24 +443,38 @@ Action build_human_raw_action(
             act = Action{};
         }
     }
-    if (aim_on != 0 && hu.alive && hu.stun_t == 0 && hu.dash_t == 0) {
-        if (hu.laser_t > 0 || hu.windup_kind == 6) {
-            if (human_world.kind != ACT_ULT && human_world.kind != ACT_CANCEL_LASER) {
-                act = world_to_raw_action(g, hs, Action{ACT_ULT, aim_dir, 0, 0, 0, true});
-            }
-        } else if (hu.windup_t > 0 && (hu.windup_kind == 3 || hu.windup_kind == 4)) {
-            const i64 expect_k = (hu.windup_kind == 3) ? ACT_PRIMARY : ACT_SECONDARY;
-            if (!act.ok || act.kind == ACT_NONE) {
-                act = world_to_raw_action(g, hs, Action{expect_k, aim_dir, 0, 0, 0, true});
-            }
-        } else if (hu.double_fire_cd > 0 && hu.lo.main_w == WEP_SNIPER) {
-            if (!act.ok || act.kind == ACT_NONE || (act.kind == ACT_MOVE && hu.recovery_t > 0)) {
-                act = world_to_raw_action(g, hs, Action{ACT_PRIMARY, aim_dir, 0, 0, 0, true});
-            }
-        } else if (hu.windup_t > 0 && (hu.windup_kind == 1 || hu.windup_kind == 2)) {
+    if (hu.alive && hu.stun_t == 0 && hu.dash_t == 0) {
+        if (hu.windup_t > 0 && (hu.windup_kind == 1 || hu.windup_kind == 2)) {
             const i64 expect_k = (hu.windup_kind == 1) ? ACT_PRIMARY : ACT_SECONDARY;
-            if (!act.ok || act.kind == ACT_NONE || act.kind == ACT_MOVE) {
+            const i64 cur_dir = norm_mdeg(hu.windup_arg0);
+            if (human_world.ok && human_world.kind == expect_k) {
+                const i64 fwd = blade_forward_permille(cur_dir, human_world.arg0, mv_on, mv_dir);
+                act = world_to_raw_action(g, hs, Action{expect_k, human_world.arg0, fwd, 0, 0, true});
+            } else if (mv_on != 0) {
+                const i64 aim_diff = (aim_on != 0) ? iabs(angle_diff_mdeg(cur_dir, norm_mdeg(aim_dir))) : 0;
+                if (aim_on != 0 && aim_diff > BLADE_STEER_DEADZONE_MDEG) {
+                    const i64 fwd = blade_forward_permille(cur_dir, aim_dir, mv_on, mv_dir);
+                    act = world_to_raw_action(g, hs, Action{expect_k, aim_dir, fwd, 0, 0, true});
+                } else {
+                    act = world_to_raw_action(g, hs, Action{ACT_MOVE, mv_dir, 1000, 0, 0, true});
+                }
+            } else if (aim_on != 0) {
                 act = world_to_raw_action(g, hs, Action{expect_k, aim_dir, 0, 0, 0, true});
+            }
+        } else if (aim_on != 0) {
+            if (hu.laser_t > 0 || hu.windup_kind == 6) {
+                if (human_world.kind != ACT_ULT && human_world.kind != ACT_CANCEL_LASER) {
+                    act = world_to_raw_action(g, hs, Action{ACT_ULT, aim_dir, 0, 0, 0, true});
+                }
+            } else if (hu.windup_t > 0 && (hu.windup_kind == 3 || hu.windup_kind == 4)) {
+                const i64 expect_k = (hu.windup_kind == 3) ? ACT_PRIMARY : ACT_SECONDARY;
+                if (!act.ok || act.kind == ACT_NONE) {
+                    act = world_to_raw_action(g, hs, Action{expect_k, aim_dir, 0, 0, 0, true});
+                }
+            } else if (hu.double_fire_cd > 0 && hu.lo.main_w == WEP_SNIPER) {
+                if (!act.ok || act.kind == ACT_NONE || (act.kind == ACT_MOVE && hu.recovery_t > 0)) {
+                    act = world_to_raw_action(g, hs, Action{ACT_PRIMARY, aim_dir, 0, 0, 0, true});
+                }
             }
         }
     }

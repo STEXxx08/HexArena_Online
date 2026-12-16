@@ -9,7 +9,7 @@
 //   new Worker('./stage/sim-worker.js', { type: 'module' })
 
 import { maps, validMap, guest } from './roster.mjs';
-import createHexArenaEngine from '../wasm/hexarena_engine.js?v=20261215.4';
+import createHexArenaEngine from '../wasm/hexarena_engine.js?v=20261216.1';
 
 let engine = null;
 let bots = new Array(6).fill(null); // 每个 AI 席位的 Emscripten Bot 实例
@@ -176,7 +176,7 @@ async function startMatch(cfg) {
 
   if (!engine) {
     engine = await createHexArenaEngine({
-      locateFile: (path, prefix) => `${prefix}${path}?v=20261215.4`,
+      locateFile: (path, prefix) => `${prefix}${path}?v=20261216.1`,
     });
   }
   if (matchActive) {

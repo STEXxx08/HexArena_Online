@@ -1942,7 +1942,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
               <tr>
                 <td><b>刀</b></td>
                 <td class="st-kda">35 伤 · 1.8s<br><span class="st-cc-sub">60 格 · 150° 扇形</span></td>
-                <td>前摇 <b>4 刻</b>，对前方 60 格 150° 扇形造成 35 点近战伤害。</td>
+                <td>前摇 <b>4 刻</b>（移速 ×0.5，每刻最多转 30°，可移动挥刀），对前方 60 格 150° 扇形造成 35 点近战伤害。</td>
                 <td><span class="bdg bdg-warn">强力击 · 8s</span> 强化期移速 +25%，3s 内下次主攻 <b>35 基础伤 + 20 吸血伤</b>，附带 1 刻眩晕、2s 30% 减速并消除范围内敌方普通子弹。</td>
               </tr>
               <tr>
@@ -1969,7 +1969,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
                 <td><span class="bdg bdg-info">位移</span></td>
                 <td><b>冲刺</b></td>
                 <td class="st-kda">12s CD</td>
-                <td>3 刻位移 <b>60 格</b>，可跨水体，期间及结束后 <b>0.5s 免减速</b>（开启瞬间清除减速）。</td>
+                <td>3 刻位移 <b>60 格</b>，可跨水体，期间及结束后 <b>0.5s 免减速</b>（开启瞬间清除减速，按正向状态加速线性返还至多 50% 冷却）。</td>
               </tr>
               <tr>
                 <td><span class="bdg bdg-info">位移</span></td>
@@ -2029,7 +2029,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
           </table>
         </div>
         <div class="replay-note" style="margin-bottom:0">
-          <b>SP 能量获取</b>：自然回复 <b>1 SP/s</b>、击杀 <b>+5</b>、阵亡 <b>+10</b>、团灭全队每人 <b>+20</b>、大招前摇被打断返还 <b>60 SP</b>。同一目标 <b>20s</b> 内不可被连续指定同一大招。
+          <b>SP 能量获取</b>：自然回复 <b>1 SP/s</b>、击杀 <b>+5</b>、助攻 <b>+3</b>、己方阵亡全队每人 <b>+6</b>、团灭全队每人额外 <b>+15</b>、大招前摇被打断返还 <b>60 SP</b>。同一目标 <b>20s</b> 内不可被连续指定同一大招。
         </div>
       </div>
     </section>
@@ -2142,6 +2142,6 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
   });
 })();
 </script>
-<script type="module" src="./stage/stage.js?v=20261215.5"></script>
+<script type="module" src="./stage/stage.js?v=20261216.1"></script>
 </body>
 </html>

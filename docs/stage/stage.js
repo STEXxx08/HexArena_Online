@@ -1402,6 +1402,13 @@ const SKILL_NAMES = ['过载', '双重射击', '强力击', '魔能陷阱'];
 const MOVE_NAMES = ['冲刺', '隐匿', '疾行'];
 const DEF_NAMES = ['偏转力场', '应急护盾', '野蛮生长'];
 const ULT_TAGS = ['致命激光', '死亡宣告', '鬼魅一击', '神秘祝福'];
+const BODY_BASE_SPEEDS = [400, 500, 750];
+const TRAP_PALETTE = [
+  // 蓝方魔能陷阱：偏蓝紫，清晰区别于红方
+  { outer: 0x3b82f6, inner: 0x818cf8, sparkA: 0x38bdf8, sparkB: 0x6366f1, ring: 0x60a5fa, pillar: 0x4f46e5, pillarHit: 0x60a5fa, castLight: 0xbfdbfe },
+  // 红方魔能陷阱：偏紫红，清晰区别于蓝方
+  { outer: 0xf43f5e, inner: 0xf472b6, sparkA: 0xfb7185, sparkB: 0xd946ef, ring: 0xfb7185, pillar: 0xe11d48, pillarHit: 0xf472b6, castLight: 0xfecdd3 },
+];
 
 function renderEffects(tau, st) {
   for (const m of fxRingPool) m.visible = false;
@@ -1458,50 +1465,53 @@ function renderEffects(tau, st) {
     if (age < 0 || age > 18) continue;
 
     if (e.kind === 'windup' && e.b === 5 && age <= 10) {
-      // 魔能陷阱 0.5s 收缩符文预警圈 + 上浮紫色粒子
+      // 魔能陷阱 0.5s 收缩符文预警圈 + 上浮粒子（蓝方偏蓝，红方偏红）
       const k = age / 10;
+      const pal = TRAP_PALETTE[e.a >= 0 && e.a < 3 ? 0 : 1];
       const tx = wx(e.c), tz = wz(e.d);
       const m = ensureRing(ri++);
       m.visible = true;
       m.position.set(tx, 0.05, tz);
       m.scale.setScalar(0.82 * (1.22 - 0.35 * k));
-      m.material.color.setHex(0xa855f7);
+      m.material.color.setHex(pal.outer);
       m.material.opacity = 0.52 + 0.4 * k;
       const m2 = ensureRing(ri++);
       m2.visible = true;
       m2.position.set(tx, 0.06, tz);
       m2.scale.setScalar(0.35 + 0.45 * k);
-      m2.material.color.setHex(0xe879f9);
+      m2.material.color.setHex(pal.inner);
       m2.material.opacity = 0.65;
       for (let q = 0; q < 6; q++) {
         const ang = (q * Math.PI) / 3 + tau * 0.12;
         const rr = 0.72 * (1 - k * 0.45);
-        pushSpark(tx + Math.cos(ang) * rr, 0.14 + k * 0.85, tz + Math.sin(ang) * rr, 0xd946ef, 0.28, 0.75 * (1 - k * 0.3));
+        pushSpark(tx + Math.cos(ang) * rr, 0.14 + k * 0.85, tz + Math.sin(ang) * rr,
+          q % 2 === 0 ? pal.sparkA : pal.sparkB, 0.28, 0.75 * (1 - k * 0.3));
       }
     } else if (e.kind === 'trap' && age <= 18) {
-      // 魔能陷阱触发：紫光冲击环 + 紫柱 + 14 颗向上爆发粒子（命中目标带金色火花）
+      // 魔能陷阱触发：阵营色冲击环 + 光柱 + 14 颗向上爆发粒子（命中目标带金色火花）
       const k = age / 18;
+      const pal = TRAP_PALETTE[e.a >= 0 && e.a < 3 ? 0 : 1];
       const tx = wx(e.b), tz = wz(e.c);
       const hitAny = e.d > 0;
       const m = ensureRing(ri++);
       m.visible = true;
       m.position.set(tx, 0.08, tz);
       m.scale.setScalar(0.45 + 1.05 * k);
-      m.material.color.setHex(hitAny ? 0xfacc15 : 0xc084fc);
+      m.material.color.setHex(hitAny ? 0xfacc15 : pal.ring);
       m.material.opacity = (1 - k) * 0.95;
 
       const pl = ensurePillar(pli++);
       pl.visible = true;
       pl.position.set(tx, 0.05 + (1.1 + k * 1.4) * 0.5, tz);
       pl.scale.set(0.95 * (1 - 0.3 * k), 1.1 + k * 1.4, 0.95 * (1 - 0.3 * k));
-      pl.material.color.setHex(hitAny ? 0xe879f9 : 0xa855f7);
+      pl.material.color.setHex(hitAny ? pal.pillarHit : pal.pillar);
       pl.material.opacity = (1 - k) * 0.68;
 
       for (let q = 0; q < 14; q++) {
         const ang = hash2d(e.t * 31 + q * 7) * Math.PI * 2;
         const rr = (0.15 + hash2d(e.t * 17 + q * 13) * 0.75) * (0.4 + 0.8 * k);
         const py = 0.12 + k * (1.8 + hash2d(e.t * 11 + q * 5) * 1.35);
-        const col = (hitAny && q % 3 === 0) ? 0xfef08a : (q % 2 === 0 ? 0xe879f9 : 0xa855f7);
+        const col = (hitAny && q % 3 === 0) ? 0xfef08a : (q % 2 === 0 ? pal.sparkA : pal.sparkB);
         pushSpark(tx + Math.cos(ang) * rr, py, tz + Math.sin(ang) * rr, col, 0.42 * (1 - k * 0.5), (1 - k) * 0.95);
       }
     } else if (e.kind === 'slice' && age <= 8) {
@@ -1714,9 +1724,10 @@ function renderEffects(tau, st) {
         drop.material.opacity = 0.56 * fadeIn * fadeOut;
       }
     }
-    // 魔能陷阱准备期（windup_kind === 5）：法杖高举朝天，发出一条笔直向上的纯紫色上升粒子流（无硬质锥体）
+    // 魔能陷阱准备期（windup_kind === 5）：法杖高举朝天，发出阵营色上升粒子流（蓝方偏蓝，红方偏红）
     if (u.windup_kind === 5 && u.windup_t > 0) {
       const k = clamp(1 - u.windup_t / 10, 0, 1);
+      const pal = TRAP_PALETTE[p < 3 ? 0 : 1];
       const urad = mdegToRad(u.dir);
       const sx = ux + Math.cos(urad) * (uRad * 0.28);
       const sz = uz + Math.sin(urad) * (uRad * 0.28);
@@ -1725,7 +1736,7 @@ function renderEffects(tau, st) {
         const jx = (hash2d(q * 31 + Math.floor(tau) * 3) - 0.5) * 0.055;
         const jz = (hash2d(q * 47 + Math.floor(tau) * 5) - 0.5) * 0.055;
         const py = topY + 0.16 + phase * 2.15;
-        const col = q % 4 === 0 ? 0xf5d0fe : (q % 2 === 0 ? 0xe879f9 : 0xa855f7);
+        const col = q % 4 === 0 ? pal.castLight : (q % 2 === 0 ? pal.inner : pal.outer);
         const szPart = (0.34 - phase * 0.18) * (0.78 + 0.35 * k);
         const op = (1 - phase * 0.85) * (0.68 + 0.30 * k);
         pushSpark(sx + jx, py, sz + jz, col, szPart, op);
@@ -1781,7 +1792,7 @@ function renderEffects(tau, st) {
     }
     // 鬼魅一击蓄力（windup_kind === 8）：暗影旋涡粒子 + 黑紫魅影环 + 目标暗紫连线
     if (u.windup_kind === 8 && u.windup_t > 0) {
-      const prog = clamp(1 - u.windup_t / 15, 0, 1);
+      const prog = clamp(1 - u.windup_t / 16, 0, 1);
       const ring = ensureRing(ri++);
       ring.visible = true;
       ring.position.set(ux, 0.08, uz);
@@ -1815,15 +1826,23 @@ function renderEffects(tau, st) {
       }
     }
 
-    // 减速(黄色)与加速(白色)移动路径地面痕迹（回看最近 14 刻）
+    // 减速(黄色)与加速(白色)移动路径地面痕迹（回看最近 14 刻，按实际净移速相对标准移速触发）
+    const baseSpeed = BODY_BASE_SPEEDS[R.players[p]?.body] || 500;
     for (let dt = 1; dt <= 14; dt++) {
       const t0 = curTi - dt;
       if (t0 < 0 || t0 + 1 > R.n || !R.states[t0] || !R.states[t0 + 1]) continue;
       const s0 = R.states[t0].units[p], s1 = R.states[t0 + 1].units[p];
-      if (!s0.alive || !s1.alive) continue;
-      const isSlow = (s0.flags & 32768) !== 0;
-      const isHaste = (s0.flags & 2048) !== 0;
+      if (!s0.alive || !s1.alive || (s0.flags & 8) !== 0) continue;
+      let isSlow = (s0.flags & 32768) !== 0;
+      let isHaste = (s0.flags & 2048) !== 0;
       if (!isSlow && !isHaste) continue;
+      const stepDist = Math.hypot(s1.x - s0.x, s1.y - s0.y);
+      if (isSlow && isHaste) {
+        // 兼容旧回放同时标记加减速：按实际单刻位移相对标准速度判定
+        isHaste = stepDist > baseSpeed * 1.02;
+        isSlow = stepDist < baseSpeed * 0.98;
+        if (!isSlow && !isHaste) continue;
+      }
       const dx = wx(s1.x - s0.x), dz = wz(s1.y - s0.y);
       const dist = Math.hypot(dx, dz);
       if (dist < 0.015) continue;
@@ -3113,7 +3132,7 @@ function updateUI(st, tau) {
         max: MOVE_SLOT_CDS[pl.move],
         act: (pl.move === 0 && (u.flags & 8) !== 0) ||
              (pl.move === 1 && (u.flags & 32) !== 0) ||
-             (pl.move === 2 && (u.flags & 2048) !== 0)
+             (pl.move === 2 && u.alive && (u.cd_move || 0) > 320)
       },
       {
         cd: u.cd_def || 0,
@@ -3954,6 +3973,10 @@ const targetPreview = {
   timer: null,
   lastHintKey: '',
   keySlot: -1,
+  keySlotMouseX: -1,
+  keySlotMouseY: -1,
+  lockedSlot: -1,
+  lockedPt: null,
   lastPickerKey: '',
 };
 
@@ -4389,7 +4412,8 @@ function getTargetedSkillConfig(code, pl) {
   } else if (isKeyFor('defSkill', code) && pl.def === 1) {
     return { mode: 'ally', kind: 6, maxDist: 16000, color: 0x38bdf8, label: '应急护盾' };
   } else if (isKeyFor('skill', code) && pl.main === 3) {
-    return { mode: 'ground', kind: 4, maxDist: 60000, color: 0xa855f7, label: '魔能陷阱' };
+    const trapCol = TRAP_PALETTE[liveState.humanSlot >= 0 && liveState.humanSlot < 3 ? 0 : 1].outer;
+    return { mode: 'ground', kind: 4, maxDist: 60000, color: trapCol, label: '魔能陷阱' };
   }
   return null;
 }
@@ -4437,6 +4461,10 @@ function cancelTargetPreview() {
   targetPreview.cfg = null;
   targetPreview.lastHintKey = '';
   targetPreview.keySlot = -1;
+  targetPreview.keySlotMouseX = -1;
+  targetPreview.keySlotMouseY = -1;
+  targetPreview.lockedSlot = -1;
+  targetPreview.lockedPt = null;
   targetPreview.lastPickerKey = '';
   previewGrp.visible = false;
   const el = $('previewHint');
@@ -4457,6 +4485,10 @@ function beginTargetPreview(code, cfg) {
   targetPreview.code = code;
   targetPreview.cfg = cfg;
   targetPreview.keySlot = -1;
+  targetPreview.keySlotMouseX = -1;
+  targetPreview.keySlotMouseY = -1;
+  targetPreview.lockedSlot = -1;
+  targetPreview.lockedPt = null;
   targetPreview.downWall = performance.now();
   targetPreview.timer = setTimeout(() => {
     targetPreview.timer = null;
@@ -4510,6 +4542,16 @@ function renderTargetPickerBar(st, cfg, activeSlot) {
       const sub = document.createElement('div');
       sub.className = 'tp-sub';
       card.append(hd, sub);
+      card.addEventListener('mousedown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const s = parseInt(card.dataset.slot || '-1', 10);
+        if (!Number.isNaN(s) && s >= 0 && !card.classList.contains('disabled')) {
+          targetPreview.keySlot = s;
+          targetPreview.keySlotMouseX = liveState.mouseX;
+          targetPreview.keySlotMouseY = liveState.mouseY;
+        }
+      });
       bar.appendChild(card);
     }
   }
@@ -4562,8 +4604,11 @@ function updateTargetPreview(st, tau) {
   }
 
   let tx = 0, tz = 0, hasTarget = false, warn = false, hintTxt = '';
+  targetPreview.lockedSlot = -1;
+  targetPreview.lockedPt = null;
   if (cfg.mode === 'enemy') {
     const slot = hudValid >= 0 ? hudValid : pickEnemyNearestAimStrict(cfg.maxDist);
+    targetPreview.lockedSlot = slot;
     renderTargetPickerBar(st, cfg, slot);
     if (slot >= 0) {
       const tg = st.units[slot];
@@ -4578,6 +4623,7 @@ function updateTargetPreview(st, tau) {
     }
   } else if (cfg.mode === 'ally') {
     const slot = hudValid >= 0 ? hudValid : pickAllyNearestAim(cfg.maxDist);
+    targetPreview.lockedSlot = slot;
     renderTargetPickerBar(st, cfg, slot);
     const tg = st.units[slot];
     tx = wx(tg.x); tz = wz(tg.y);
@@ -4588,6 +4634,7 @@ function updateTargetPreview(st, tau) {
   } else {
     $('targetPickerBar')?.classList.remove('on');
     const pt = clampAimGround(cfg.maxDist);
+    targetPreview.lockedPt = pt;
     tx = wx(pt.x); tz = wz(pt.y);
     previewTargetRing.scale.setScalar(wx(3200) * (1.0 + 0.06 * Math.sin(tau * 0.6)));
     hasTarget = true;
@@ -4626,7 +4673,9 @@ function releaseTargetPreview(code) {
   if (!targetPreview.active || targetPreview.code !== code) return;
   const cfg = targetPreview.cfg;
   const hoverPick = hitTestTargetPickerSlot();
-  const hudPick = hoverPick >= 0 ? hoverPick : targetPreview.keySlot;
+  const keyPick = targetPreview.keySlot;
+  const lockedSlot = targetPreview.lockedSlot;
+  const lockedPt = targetPreview.lockedPt;
   const isShort = !targetPreview.showing && (performance.now() - targetPreview.downWall) < HOLD_THRESHOLD_MS;
   cancelTargetPreview();
   if (!cfg || !liveState.active || !R) return;
@@ -4639,18 +4688,29 @@ function releaseTargetPreview(code) {
   }
 
   const st = R.states[R.n];
+  const isUnitCastable = (slot) => {
+    if (slot < 0 || !st?.units?.[slot]) return false;
+    const u = st.units[slot];
+    if (!u.alive) return false;
+    if (cfg.mode === 'enemy' && (u.flags & 32) !== 0) return false;
+    return true;
+  };
   if (cfg.mode === 'enemy') {
-    const slot = (hudPick >= 0 && getUnitTargetStatus(st, cfg, hudPick).ok)
-      ? hudPick
-      : pickEnemyNearestAimStrict(cfg.maxDist);
+    let slot = -1;
+    if (hoverPick >= 0 && getUnitTargetStatus(st, cfg, hoverPick).ok) slot = hoverPick;
+    else if (keyPick >= 0 && getUnitTargetStatus(st, cfg, keyPick).ok) slot = keyPick;
+    else if (lockedSlot >= 0 && isUnitCastable(lockedSlot)) slot = lockedSlot;
+    else slot = pickEnemyNearestAimStrict(cfg.maxDist);
     if (slot >= 0) sendLiveInput({ kind: cfg.kind, arg0: slot, arg1: 0, arg2: 0 });
   } else if (cfg.mode === 'ally') {
-    const slot = (hudPick >= 0 && getUnitTargetStatus(st, cfg, hudPick).ok)
-      ? hudPick
-      : pickAllyNearestAim(cfg.maxDist);
-    sendLiveInput({ kind: cfg.kind, arg0: slot, arg1: 0, arg2: 0 });
+    let slot = -1;
+    if (hoverPick >= 0 && getUnitTargetStatus(st, cfg, hoverPick).ok) slot = hoverPick;
+    else if (keyPick >= 0 && getUnitTargetStatus(st, cfg, keyPick).ok) slot = keyPick;
+    else if (lockedSlot >= 0 && isUnitCastable(lockedSlot)) slot = lockedSlot;
+    else slot = pickAllyNearestAim(cfg.maxDist);
+    if (slot >= 0) sendLiveInput({ kind: cfg.kind, arg0: slot, arg1: 0, arg2: 0 });
   } else {
-    const pt = clampAimGround(cfg.maxDist);
+    const pt = lockedPt || clampAimGround(cfg.maxDist);
     sendLiveInput({ kind: cfg.kind, arg0: pt.x, arg1: pt.y, arg2: 0 });
   }
 }
@@ -5363,7 +5423,7 @@ document.addEventListener('mousemove', (e) => {
   if (liveState.pointerLocked) {
     const me = R?.states[R.n]?.units[liveState.humanSlot];
     if (me && !me.alive) return;
-    if (Math.hypot(e.movementX || 0, e.movementY || 0) > 4) targetPreview.keySlot = -1;
+    if (Math.hypot(e.movementX || 0, e.movementY || 0) > 18) targetPreview.keySlot = -1;
     liveState.camYaw += (e.movementX || 0) * 0.0028;
     if (!liveState.comfortMode) {
       liveState.camPitch = clamp(liveState.camPitch + (e.movementY || 0) * 0.0016, LIVE_MIN_PITCH, LIVE_MAX_PITCH);
@@ -5382,7 +5442,10 @@ document.addEventListener('mousemove', (e) => {
   liveState.mouseX = e.clientX;
   liveState.mouseY = e.clientY;
   if (e.target && e.target.closest && e.target.closest('#targetPickerBar')) return;
-  targetPreview.keySlot = -1;
+  if (targetPreview.keySlot >= 0 &&
+      (targetPreview.keySlotMouseX < 0 || Math.hypot(e.clientX - targetPreview.keySlotMouseX, e.clientY - targetPreview.keySlotMouseY) > 24)) {
+    targetPreview.keySlot = -1;
+  }
   updateAimFromClientXY(e.clientX, e.clientY);
   syncLiveAim(false);
 });
@@ -5397,6 +5460,10 @@ canvas.addEventListener('mousedown', (e) => {
   const pl = R.players[liveState.humanSlot];
   const me = R.states[R.n]?.units[liveState.humanSlot];
   if (e.button === 0) {
+    if (targetPreview.active && targetPreview.showing) {
+      releaseTargetPreview(targetPreview.code);
+      return;
+    }
     if (pl.main === 3) {
       const tg = pickAllyNearestAim(40000);
       sendLiveInput({ kind: 2, arg0: tg, arg1: 0, arg2: 0 });
@@ -5476,6 +5543,8 @@ window.addEventListener('keydown', (e) => {
         const st = R.states[R.n];
         if (slot != null && getUnitTargetStatus(st, cfg, slot).ok) {
           targetPreview.keySlot = slot;
+          targetPreview.keySlotMouseX = liveState.mouseX;
+          targetPreview.keySlotMouseY = liveState.mouseY;
         }
       }
       e.preventDefault();

@@ -94,27 +94,27 @@ const ULT_NAMES = ['致命激光', '死亡宣告', '鬼魅一击', '神秘祝福
 const MAIN_WEP_META = [
   { name: '能量弹', cd: 18, icon: '<circle cx="12" cy="12" r="5" fill="currentColor" opacity="0.25"/><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
   { name: '狙击枪', cd: 50, icon: '<circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/>' },
-  { name: '利刃', cd: 14, icon: '<path d="M5 19L19 5M14 5h5v5M7 13l4 4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' },
-  { name: '法杖', cd: 20, icon: '<path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' },
+  { name: '利刃', cd: 36, icon: '<path d="M5 19L19 5M14 5h5v5M7 13l4 4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' },
+  { name: '法杖', cd: 50, icon: '<path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' },
 ];
 
 const WEP_SKILL_META = [
-  { name: '过载连射', cd: 140, icon: '<path d="M13 2L4 14h7l-1 8 9-12h-7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' },
-  { name: '双重射击', cd: 160, icon: '<path d="M4 15l8-8 3 3-8 8H4v-3zM12 15l8-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
-  { name: '强力斩击', cd: 140, icon: '<path d="M4 20L20 4M15 4h5v5M4 12c3-5 7-7 12-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
-  { name: '魔能陷阱', cd: 160, icon: '<polygon points="12,3 21,12 12,21 3,12" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/>' },
+  { name: '过载连射', cd: 240, icon: '<path d="M13 2L4 14h7l-1 8 9-12h-7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' },
+  { name: '双重射击', cd: 200, icon: '<path d="M4 15l8-8 3 3-8 8H4v-3zM12 15l8-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
+  { name: '强力斩击', cd: 160, icon: '<path d="M4 20L20 4M15 4h5v5M4 12c3-5 7-7 12-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
+  { name: '魔能陷阱', cd: 200, icon: '<polygon points="12,3 21,12 12,21 3,12" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/>' },
 ];
 
 const MOVE_META = [
-  { name: '冲刺', cd: 120, icon: '<path d="M5 12h13M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' },
-  { name: '隐匿', cd: 160, icon: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 4l16 16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
-  { name: '疾行', cd: 140, icon: '<path d="M4 16l6-6 3 3 7-7M15 6h5v5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' },
+  { name: '冲刺', cd: 240, icon: '<path d="M5 12h13M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' },
+  { name: '隐匿', cd: 420, icon: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 4l16 16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
+  { name: '疾行', cd: 420, icon: '<path d="M4 16l6-6 3 3 7-7M15 6h5v5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' },
 ];
 
 const DEF_META = [
-  { name: '偏转力场', cd: 140, icon: '<path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z" fill="none" stroke="currentColor" stroke-width="2"/>' },
-  { name: '应急护盾', cd: 160, icon: '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 2"/><path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
-  { name: '野蛮生长', cd: 160, icon: '<path d="M12 20V8M12 14c-4 0-6-2.5-6-6 3.5 0 6 2 6 6zm0-2c4 0 6-2.5 6-6-3.5 0-6 2-6 6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' },
+  { name: '偏转力场', cd: 320, icon: '<path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z" fill="none" stroke="currentColor" stroke-width="2"/>' },
+  { name: '应急护盾', cd: 480, icon: '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 2"/><path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
+  { name: '野蛮生长', cd: 600, icon: '<path d="M12 20V8M12 14c-4 0-6-2.5-6-6 3.5 0 6 2 6 6zm0-2c4 0 6-2.5 6-6-3.5 0-6 2-6 6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' },
 ];
 
 const ULT_META = [
@@ -317,9 +317,13 @@ export function updateHeroActionBar(pl, u, isSpectateAi) {
       const cd = cdMap[s.id] || 0;
       const ready = cd <= 0 && u.alive;
       const active =
-        (s.id === 'skill' && ((fl & (1 << 12)) || (fl & (1 << 13)) || (fl & (1 << 14)))) ||
-        (s.id === 'move' && ((fl & (1 << 3)) || (fl & (1 << 5)) || (fl & (1 << 11)))) ||
-        (s.id === 'def' && ((fl & (1 << 4)) || (fl & (1 << 9))));
+        (s.id === 'skill' && ((fl & (1 << 12)) || (fl & (1 << 13)) || (fl & (1 << 14)) || (pl.main === 3 && u.windup_kind === 5))) ||
+        (s.id === 'move' && (
+          (pl.move === 0 && (fl & (1 << 3))) ||
+          (pl.move === 1 && (fl & (1 << 5))) ||
+          (pl.move === 2 && u.alive && (u.cd_move || 0) > 320)
+        )) ||
+        (s.id === 'def' && ((fl & (1 << 4)) || (pl.def === 1 && (u.shield || 0) > 0) || (fl & (1 << 9))));
       s.el.className = `ab-slot ${active ? 'active' : (ready ? 'ready' : 'cooling')}`;
       const ratio = Math.min(1, cd / Math.max(1, s.maxCd));
       s.maskEl.style.height = cd > 0 ? `${Math.round(ratio * 100)}%` : '0%';
@@ -331,6 +335,7 @@ export function updateHeroActionBar(pl, u, isSpectateAi) {
     const pills = [];
     if (!u.alive) pills.push(`<span class="ab-buff warn">阵亡复活中 ${(u.respawn_t / 20).toFixed(1)}s</span>`);
     if (fl & (1 << 0)) pills.push('<span class="ab-buff warn">眩晕</span>');
+    if (fl & (1 << 11)) pills.push('<span class="ab-buff">加速</span>');
     if (fl & (1 << 15)) pills.push('<span class="ab-buff warn">减速</span>');
     if (fl & (1 << 16)) pills.push('<span class="ab-buff warn">重伤 -40%治疗</span>');
     if (fl & (1 << 4)) pills.push('<span class="ab-buff gold">偏转力场</span>');

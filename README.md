@@ -36,10 +36,19 @@
 
 需要 Python 3.10+、C++17、Node.js 22+。浏览器发布文件已在 docs/wasm 下，只有重建时才需要 Emscripten。参赛源码和原生文件仅放在被 Git 忽略的 bin 目录，禁止将源码包发布到静态站点。
 
-在私有赛事项目旁运行以下命令，先激活 emsdk。构建会重新生成 bin/v34-private.zip；打包和网页发布必须使用同一批源码。
+在私有赛事项目旁运行以下命令，先手动激活 emsdk（若未写入全局 PATH，可仅在当前会话临时激活，避免污染系统 Python/PATH）：
 
 ```powershell
+# PowerShell 临时激活本地 emsdk（按实际路径调整，如 D:\emsdk）
+& D:\emsdk\emsdk_env.ps1
+# 或在 cmd 中：call D:\emsdk\emsdk_env.bat
+
+# 全量构建原生与浏览器 Wasm（会重新生成 bin/v34-private.zip）
 python -X utf8 build_release.py --package ..\ai-free-cowork-rts-arena --target both --jobs 2
+
+# 仅重编浏览器 Wasm 引擎（保留现有 44 个 AI 清单）
+python build_wasm.py --root . --engine-src ./engine_wasm.cpp --skip-sparring --merge-manifest --out ./docs/wasm
+
 node tests/roster.mjs
 node tests/rooms.mjs
 node tests/season.mjs
