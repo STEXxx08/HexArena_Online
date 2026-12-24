@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <link rel="icon" href="data:,">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>HexArena 3v3 · 在线竞技场</title>
 <script type="importmap">
 { "imports": { "three": "./three/build/three.module.min.js", "three/addons/": "./three/examples/jsm/" } }
@@ -24,15 +24,18 @@
 }
 * { box-sizing: border-box; }
 html, body {
-  margin: 0; padding: 0; width: 100%; height: 100%;
+  margin: 0; padding: 0; width: 100%; height: 100%; height: 100dvh;
   background: var(--bg); color: var(--text); overflow: hidden;
+  overscroll-behavior: none; -webkit-tap-highlight-color: transparent;
   font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
 }
 #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+body.touch-controls #gl { touch-action: none; }
 
 /* ---------------- 视图状态机 (home | live | replay) ---------------- */
 body[data-screen="home"] #topbar,
 body[data-screen="home"] #killbar,
+body[data-screen="home"] #topbarRestore,
 body[data-screen="home"] .roster,
 body[data-screen="home"] #feed,
 body[data-screen="home"] #controls,
@@ -43,6 +46,11 @@ body[data-screen="home"] #replayTopBar { display: none !important; }
 body[data-screen="live"] #empty,
 body[data-screen="live"] #controls,
 body[data-screen="live"] #replayTopBar { display: none !important; }
+body[data-screen="live"].hide-live-topbar #topbar,
+body[data-screen="live"].hide-live-topbar #killbar { display: none !important; }
+body[data-screen="live"].hide-live-topbar #topbarRestore { display: inline-flex; }
+body[data-screen="replay"] #topbarRestore,
+body.render-mode #topbarRestore { display: none !important; }
 
 /* 游玩时默认隐藏左右两侧大面板，按 Tab (body.show-roster) 瞬间呼出 */
 body[data-screen="live"]:not(.show-roster) .roster {
@@ -53,6 +61,11 @@ body[data-screen="live"].show-roster .roster {
 }
 body[data-screen="live"] #liveHud { display: none !important; }
 body[data-screen="live"] #actionBarWrap { display: flex; }
+body.touch-controls[data-screen="live"] #actionBarWrap { display: none !important; }
+body[data-screen="home"] #mobileHud,
+body[data-screen="replay"] #mobileHud,
+body.render-mode #mobileHud { display: none !important; }
+body.touch-controls[data-screen="live"] #mobileHud { display: block; }
 
 body[data-screen="replay"] #empty,
 body[data-screen="replay"] #actionBarWrap,
@@ -170,7 +183,7 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   display: flex; align-items: stretch; height: 54px;
   background: rgba(13, 22, 38, 0.90); border: 1px solid rgba(186, 230, 253, 0.2); border-radius: 13px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
-  overflow: hidden; z-index: 10; user-select: none; cursor: pointer;
+  overflow: hidden; z-index: 28; user-select: none; cursor: pointer;
 }
 #topbar .side { display: flex; align-items: center; gap: 10px; padding: 0 16px; min-width: 168px; }
 #topbar .side.R { flex-direction: row-reverse; }
@@ -199,8 +212,17 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   position: absolute; top: 72px; left: 50%; transform: translateX(-50%);
   display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 4px 16px;
   background: rgba(13, 22, 38, 0.88); border: 1px solid var(--border); border-radius: 14px;
-  z-index: 10; user-select: none; font-variant-numeric: tabular-nums; cursor: pointer;
+  z-index: 28; user-select: none; font-variant-numeric: tabular-nums; cursor: pointer;
 }
+#topbarRestore {
+  display: none; position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  align-items: center; gap: 5px; padding: 4px 12px; border-radius: 999px;
+  background: rgba(13, 22, 38, 0.72); border: 1px solid rgba(186, 230, 253, 0.28);
+  color: #cbd5e1; font-size: 11.5px; font-weight: 800; cursor: pointer;
+  z-index: 28; user-select: none; touch-action: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+#topbarRestore:hover { background: rgba(23, 37, 64, 0.92); color: #f8fafc; }
 #killbar .krow { display: flex; align-items: center; gap: 14px; font-size: 12px; font-weight: 800; }
 #killbar .ksrow { display: flex; align-items: center; gap: 10px; font-size: 10.5px; font-weight: 700; color: #94a3b8; white-space: nowrap; }
 #killbar .ka { color: var(--teamA); }
@@ -637,9 +659,41 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 #tutorialModal .panel::-webkit-scrollbar { width: 9px; }
 #tutorialModal .panel::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 5px; }
 #tutorialModal .panel::-webkit-scrollbar-track { background: transparent; }
+#tutDepthToggle {
+  display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;
+  padding: 5px; border-radius: 11px; background: rgba(10, 16, 30, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+#tutDepthToggle .btn { flex: 1; min-width: 170px; padding: 8px 12px; font-size: 13px; }
+#tutDepthToggle .btn[aria-pressed="true"] {
+  border-color: #38bdf8; color: #e0f2fe;
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.28), rgba(14, 165, 233, 0.18));
+  box-shadow: 0 4px 14px rgba(14, 165, 233, 0.22);
+}
 #tutTabs { margin-bottom: 12px; }
+#tutTabs[hidden], #tutBriefView[hidden], #tutDetailView[hidden] { display: none !important; }
 #tutTabs .btn[aria-pressed="true"] {
   border-color: #38bdf8; color: #bae6fd; background: rgba(56, 189, 248, 0.14);
+}
+.tut-brief-note {
+  margin-top: 14px; padding: 12px 15px; border-radius: 10px;
+  background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.32);
+  font-size: 14px; color: #bae6fd; line-height: 1.75;
+}
+#tutBriefView .tut-card-hdr { padding: 11px 16px; }
+#tutBriefView .tut-card-title { font-size: 16px; }
+#tutBriefView .adv-sec-sub { font-size: 12.5px; }
+#tutBriefView .tut-card-body { padding: 15px 16px; }
+#tutBriefView .tut-grid { gap: 13px; }
+#tutBriefView .tut-box { padding: 14px 16px; }
+#tutBriefView .tut-box-hdr { font-size: 15px; margin-bottom: 8px; gap: 8px; }
+#tutBriefView .tut-box p { font-size: 14.5px; line-height: 1.85; color: #e2e8f0; }
+#tutBriefView .tut-box p + p { margin-top: 9px; }
+#tutBriefView kbd { font-size: 13px; padding: 2px 7px; }
+@media (max-width: 760px) {
+  #tutBriefView .tut-card-title { font-size: 15px; }
+  #tutBriefView .tut-box-hdr { font-size: 14.5px; }
+  #tutBriefView .tut-box p { font-size: 14px; line-height: 1.8; }
 }
 .tut-kpi-grid {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px;
@@ -1040,6 +1094,360 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
   color: #e0f2fe; z-index: 55; pointer-events: none;
 }
 #drop.on { display: flex; }
+
+/* ---------------- 移动端虚拟摇杆 / 技能浮框 / 指向头像轮盘 (#mobileHud) ---------------- */
+#mobileHud {
+  display: none; position: fixed; inset: 0; z-index: 26;
+  pointer-events: none; user-select: none; -webkit-user-select: none; touch-action: none;
+}
+#mJoyZone {
+  position: fixed;
+  left: env(safe-area-inset-left, 0px);
+  bottom: env(safe-area-inset-bottom, 0px);
+  width: min(44vw, 240px); height: min(52dvh, 240px);
+  pointer-events: auto; touch-action: none;
+}
+#mJoyBase {
+  position: absolute; left: 96px; top: calc(100% - 96px);
+  width: 112px; height: 112px; border-radius: 50%;
+  transform: translate(-50%, -50%) scale(var(--joy-scale, 1));
+  background: radial-gradient(circle, rgba(15, 23, 42, 0.35), rgba(15, 23, 42, 0.62));
+  border: 2px solid rgba(148, 163, 184, 0.42);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), inset 0 0 18px rgba(56, 189, 248, 0.14);
+  pointer-events: none; opacity: 0.72; transition: opacity 0.12s, border-color 0.12s;
+}
+#mJoyBase.active { opacity: 1; border-color: rgba(56, 189, 248, 0.88); }
+#mJoyBase.laser-steer {
+  opacity: 0.96; border-color: rgba(250, 204, 21, 0.92);
+  box-shadow: 0 0 24px rgba(250, 204, 21, 0.45), inset 0 0 20px rgba(250, 204, 21, 0.2);
+}
+#mJoyBase.laser-steer #mJoyKnob {
+  background: radial-gradient(circle at 35% 30%, #fef9c3, #facc15 55%, #d97706);
+  box-shadow: 0 4px 18px rgba(250, 204, 21, 0.7);
+}
+#mJoyLabel {
+  position: absolute; left: 50%; top: -20px; transform: translateX(-50%);
+  font-size: 11px; font-weight: 900; color: #fef08a; white-space: nowrap;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95); pointer-events: none;
+}
+#mJoyKnob {
+  position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 35% 30%, #e0f2fe, #38bdf8 55%, #0284c7);
+  border: 2px solid rgba(255, 255, 255, 0.78);
+  box-shadow: 0 4px 16px rgba(14, 165, 233, 0.55);
+}
+
+#mSkillCluster {
+  position: fixed;
+  right: max(6px, env(safe-area-inset-right, 0px));
+  bottom: max(6px, env(safe-area-inset-bottom, 0px));
+  width: 230px; height: 176px;
+  pointer-events: none; touch-action: none;
+}
+.m-skill-btn {
+  position: absolute; border-radius: 50%; overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  background: radial-gradient(circle at 35% 25%, rgba(30, 48, 80, 0.94), rgba(12, 20, 38, 0.96));
+  border: 2px solid rgba(148, 163, 184, 0.42); color: #e2e8f0;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.52);
+  pointer-events: auto; touch-action: none; padding: 0; cursor: pointer;
+  transition: transform 0.08s, border-color 0.12s, box-shadow 0.12s;
+}
+.m-skill-btn svg { width: 22px; height: 22px; pointer-events: none; }
+.m-skill-btn .m-sname { font-size: 9.5px; font-weight: 800; line-height: 1; pointer-events: none; white-space: nowrap; }
+.m-skill-btn .m-cd-mask {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 0%;
+  background: rgba(2, 6, 23, 0.76); pointer-events: none;
+}
+.m-skill-btn .m-cd-num {
+  position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+  font-size: 14px; font-weight: 900; color: #fff; text-shadow: 0 1px 4px rgba(0,0,0,0.95);
+  pointer-events: none; font-variant-numeric: tabular-nums;
+}
+.m-skill-btn.cooling .m-cd-num { display: flex; }
+.m-skill-btn.cooling { opacity: 0.78; }
+.m-skill-btn.ready { border-color: rgba(56, 189, 248, 0.85); box-shadow: 0 0 14px rgba(56, 189, 248, 0.28), 0 6px 18px rgba(0,0,0,0.5); }
+.m-skill-btn.ult.ready { border-color: #facc15; box-shadow: 0 0 18px rgba(250, 204, 21, 0.48), 0 6px 18px rgba(0,0,0,0.5); color: #fef08a; }
+.m-skill-btn.active { border-color: #fde047; background: rgba(234, 179, 8, 0.34); box-shadow: 0 0 18px rgba(250, 204, 21, 0.55); }
+.m-skill-btn.pressed { transform: scale(0.92); }
+.m-skill-btn .m-lock-ico {
+  display: none; position: absolute; top: 3px; right: 5px;
+  font-size: 11px; font-weight: 900; color: #fca5a5;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95); pointer-events: none;
+}
+.m-skill-btn.locked-out {
+  opacity: 0.4; filter: grayscale(0.8); border-color: rgba(148, 163, 184, 0.22);
+  box-shadow: none;
+}
+.m-skill-btn.locked-out .m-lock-ico { display: block; }
+
+#mActiveCancelBtn {
+  display: none; position: fixed;
+  right: max(18px, env(safe-area-inset-right, 0px));
+  bottom: calc(max(6px, env(safe-area-inset-bottom, 0px)) + 186px);
+  width: 62px; height: 62px; border-radius: 50%; z-index: 30;
+  flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  background: radial-gradient(circle, rgba(220, 38, 38, 0.92), rgba(127, 29, 29, 0.96));
+  border: 2px solid rgba(254, 202, 202, 0.88);
+  color: #fff; font-size: 16px; font-weight: 900; line-height: 1; padding: 0;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+  pointer-events: auto; touch-action: none; cursor: pointer;
+}
+#mActiveCancelBtn small { font-size: 9px; font-weight: 800; opacity: 0.95; }
+#mActiveCancelBtn.on { display: flex; }
+
+#mStatusPill {
+  display: none; position: fixed; left: 50%;
+  bottom: calc(max(10px, env(safe-area-inset-bottom, 0px)) + 40px);
+  transform: translateX(-50%); padding: 3px 11px; border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #e2e8f0; font-size: 11px; font-weight: 800; white-space: nowrap;
+  pointer-events: none; z-index: 27; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+#mStatusPill.on { display: block; }
+#mStatusPill.warn { border-color: rgba(248, 113, 113, 0.85); color: #fecaca; background: rgba(127, 29, 29, 0.9); }
+#mStatusPill.gold { border-color: rgba(250, 204, 21, 0.85); color: #fef08a; background: rgba(113, 63, 18, 0.9); }
+
+.m-pos-main  { width: 72px; height: 72px; right: 14px; bottom: 14px; }
+.m-pos-main svg { width: 28px; height: 28px; }
+.m-pos-sub   { width: 56px; height: 56px; right: 98px; bottom: 16px; }
+.m-pos-move  { width: 54px; height: 54px; right: 164px; bottom: 24px; }
+.m-pos-skill { width: 56px; height: 56px; right: 94px; bottom: 84px; }
+.m-pos-def   { width: 54px; height: 54px; right: 22px; bottom: 98px; }
+.m-pos-ult   { width: 62px; height: 62px; right: 156px; bottom: 94px; }
+
+#mAimPad {
+  display: none; position: fixed; width: 124px; height: 124px; border-radius: 50%;
+  transform: translate(-50%, -50%); pointer-events: none; z-index: 28;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.1), rgba(15, 23, 42, 0.55));
+  border: 2px solid rgba(56, 189, 248, 0.85);
+  box-shadow: 0 0 22px rgba(56, 189, 248, 0.35);
+}
+#mAimPad.on { display: block; }
+#mAimPad.cancel { border-color: rgba(248, 113, 113, 0.95); background: rgba(127, 29, 29, 0.45); box-shadow: 0 0 22px rgba(248, 113, 113, 0.45); }
+#mAimKnob {
+  position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle, #fef08a, #f59e0b);
+  border: 2px solid #fff; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+}
+#mAimPad.cancel #mAimKnob { background: #ef4444; }
+
+#mCancelZone {
+  display: none; position: fixed;
+  right: max(18px, env(safe-area-inset-right, 0px));
+  top: max(62px, env(safe-area-inset-top, 0px));
+  width: 66px; height: 66px; border-radius: 50%; z-index: 29;
+  flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  background: radial-gradient(circle, rgba(153, 27, 27, 0.86), rgba(95, 20, 20, 0.92));
+  border: 2px solid rgba(248, 113, 113, 0.78);
+  color: #fecaca; font-size: 18px; font-weight: 900; line-height: 1; pointer-events: none;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.52); transition: transform 0.1s, background 0.1s;
+}
+#mCancelZone small { font-size: 10px; font-weight: 800; }
+#mCancelZone.on { display: flex; }
+#mCancelZone.hot { background: rgba(220, 38, 38, 0.98); border-color: #fff; color: #fff; transform: scale(1.16); }
+
+#mPortraitPicker {
+  display: none; position: fixed; width: 0; height: 0; z-index: 29; pointer-events: none;
+}
+#mPortraitPicker.on { display: block; }
+.m-port-chip {
+  position: absolute; width: 66px; transform: translate(-50%, -50%);
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 4px; border-radius: 12px;
+  background: rgba(11, 18, 34, 0.94); border: 2px solid rgba(148, 163, 184, 0.45);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.62); transition: transform 0.1s, border-color 0.1s;
+}
+.m-port-chip.locked {
+  border-color: #facc15; background: rgba(234, 179, 8, 0.28);
+  transform: translate(-50%, -50%) scale(1.14); box-shadow: 0 0 18px rgba(250, 204, 21, 0.65);
+}
+.m-port-chip.disabled { opacity: 0.38; filter: grayscale(0.9); }
+.m-port-ava {
+  position: relative; width: 46px; height: 46px; border-radius: 50%; overflow: hidden;
+  background: rgba(30, 41, 59, 0.9); border: 1.5px solid rgba(255, 255, 255, 0.25);
+  display: flex; align-items: center; justify-content: center;
+}
+.m-port-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.m-port-fb { font-size: 13px; font-weight: 900; color: #e2e8f0; }
+.m-port-hp {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: rgba(0, 0, 0, 0.72);
+}
+.m-port-hp i { display: block; height: 100%; background: #22c55e; }
+.m-port-lbl { font-size: 10px; font-weight: 800; color: #f8fafc; max-width: 62px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-port-dist { font-size: 9px; font-weight: 700; color: #94a3b8; white-space: nowrap; }
+
+#mVitalsBar {
+  position: fixed; left: 50%; bottom: max(10px, env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%); width: min(200px, 34vw);
+  padding: 5px 8px; border-radius: 10px;
+  background: rgba(11, 18, 34, 0.84); border: 1px solid rgba(186, 230, 253, 0.22);
+  display: flex; flex-direction: column; gap: 4px; pointer-events: none;
+}
+#mVitalsBar .ab-bar-track { height: 12px; }
+#mVitalsBar .ab-bar-txt { font-size: 9.5px; }
+#mVitalsBar .ab-sp-track { height: 6px; }
+
+#mUtilBtns {
+  position: fixed;
+  right: max(8px, env(safe-area-inset-right, 0px));
+  top: max(6px, env(safe-area-inset-top, 0px));
+  display: flex; gap: 4px; pointer-events: auto; z-index: 31;
+}
+#mUtilBtns .btn { padding: 4px 8px; font-size: 11px; min-height: 30px; border-radius: 8px; }
+
+/* 设置弹窗 PC/移动端专属显隐 */
+body.touch-controls .pc-only-setting { display: none !important; }
+body:not(.touch-controls) #setMobileCtrlSec { display: none !important; }
+.mob-range-row { display: flex; align-items: center; gap: 8px; }
+.mob-range-row input[type="range"] { flex: 1; accent-color: #38bdf8; }
+.mob-range-val { min-width: 44px; text-align: right; font-size: 12px; font-weight: 800; color: #7dd3fc; font-variant-numeric: tabular-nums; }
+
+/* 移动端可视化拖拽布局编辑器 (#mobileLayoutEditor) */
+#mobileLayoutEditor {
+  display: none; position: fixed; inset: 0; z-index: 98;
+  background: rgba(6, 12, 24, 0.86); backdrop-filter: blur(4px);
+  user-select: none; -webkit-user-select: none; touch-action: none;
+}
+#mobileLayoutEditor.on { display: block; }
+#mleToolbar {
+  position: fixed; left: 50%; top: max(8px, env(safe-area-inset-top, 0px));
+  transform: translateX(-50%); z-index: 3;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;
+  padding: 7px 12px; border-radius: 12px; max-width: 96vw;
+  background: rgba(15, 25, 42, 0.96); border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65); font-size: 12px; color: #e2e8f0;
+}
+#mleToolbar .btn { padding: 4px 10px; font-size: 12px; min-height: 30px; }
+#mleStage { position: fixed; inset: 0; touch-action: none; }
+.mle-node {
+  position: fixed; transform: translate(-50%, -50%); border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  background: rgba(30, 48, 80, 0.86); border: 2px solid rgba(56, 189, 248, 0.72);
+  color: #f8fafc; font-size: 11px; font-weight: 800; cursor: move; touch-action: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+}
+.mle-node.ult { border-color: #facc15; color: #fef08a; }
+.mle-node.cancel { background: rgba(153, 27, 27, 0.86); border-color: #f87171; color: #fecaca; }
+.mle-node.selected { border-color: #fde047; box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.45), 0 8px 24px rgba(0, 0, 0, 0.7); z-index: 2; }
+
+#mOrientBanner {
+  display: none; position: fixed; left: 50%; top: max(92px, env(safe-area-inset-top, 0px));
+  transform: translateX(-50%); z-index: 32; pointer-events: auto;
+  align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+  background: rgba(15, 23, 42, 0.94); border: 1px solid rgba(250, 204, 21, 0.65);
+  color: #fef08a; font-size: 12px; font-weight: 700; white-space: nowrap;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+#mOrientBanner.on { display: flex; }
+#mOrientBanner .btn { padding: 3px 9px; font-size: 11.5px; }
+
+/* ---------------- 移动端全界面响应式适配 ---------------- */
+body.is-mobile #empty { align-items: flex-start; overflow-y: auto; padding: max(12px, env(safe-area-inset-top)) 10px max(16px, env(safe-area-inset-bottom)); }
+body.is-mobile #empty .box { width: min(560px, 96vw); padding: 20px 18px 18px; border-radius: 16px; margin: auto 0; }
+body.is-mobile #empty h2 { font-size: 24px; }
+body.is-mobile #empty p { font-size: 12.5px; margin-bottom: 14px; }
+body.is-mobile .btn-hero, body.is-mobile .btn-online { padding: 12px 14px; font-size: 15px; }
+body.is-mobile .home-sub-row .btn { min-width: 112px; padding: 9px 10px; font-size: 12px; }
+
+body.is-mobile .modal-panel,
+body.is-mobile #statsModal .panel {
+  width: 96vw !important; max-width: 96vw !important;
+  max-height: 92dvh; padding: 14px 14px; border-radius: 14px;
+}
+body.is-mobile .modal-head h3, body.is-mobile .st-head h3 { font-size: 16px; }
+body.is-mobile .btn { min-height: 36px; }
+body.is-mobile select,
+body.is-mobile input[type="text"],
+body.is-mobile input[type="number"],
+body.is-mobile input[type="url"] { min-height: 36px; font-size: 13px; }
+body.is-mobile .st-team { overflow-x: auto; }
+body.is-mobile .tut-tbl-wrap { overflow-x: auto; }
+
+body.is-mobile #topbar {
+  top: max(6px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  height: 34px; border-radius: 10px; max-width: calc(100vw - 260px);
+}
+body.is-mobile #topbar .side { min-width: 0; padding: 0 7px; gap: 4px; }
+body.is-mobile #topbar .chip { width: 4px; height: 18px; }
+body.is-mobile #topbar .tname { max-width: 4.5em; font-size: 11px; }
+body.is-mobile #topbar .scorebox { min-width: 62px; padding: 2px 7px; }
+body.is-mobile #topbar .scorebox .mainscore { font-size: 15px; gap: 4px; }
+body.is-mobile #topbar .scorebox .sep { font-size: 12px; }
+body.is-mobile #topbar .scorebox .zonescore { font-size: 9px; }
+body.is-mobile #topbar .clock { min-width: 56px; padding: 0 7px; }
+body.is-mobile #topbar .clock .t { font-size: 10.5px; }
+body.is-mobile #topbar .clock .t small { display: none; }
+body.is-mobile #zoneBadge { padding: 0 7px; font-size: 10px; }
+
+body.is-mobile #killbar {
+  top: max(42px, calc(env(safe-area-inset-top) + 38px)); left: 50%; transform: translateX(-50%);
+  padding: 2px 9px;
+}
+body.is-mobile #topbarRestore {
+  top: max(6px, env(safe-area-inset-top)); padding: 3px 10px; font-size: 10.5px;
+}
+body.is-mobile #killbar .krow { font-size: 10px; gap: 7px; }
+body.is-mobile #killbar .ksrow { display: none; }
+
+body.is-mobile #feed {
+  right: auto; left: max(8px, env(safe-area-inset-left));
+  top: max(8px, env(safe-area-inset-top)); bottom: auto;
+  width: min(176px, 27vw); max-height: 92px; overflow: hidden; gap: 3px;
+}
+body.is-mobile .fitem { font-size: 10px; padding: 2.5px 6px; line-height: 1.25; }
+body.is-mobile #previewHint { bottom: auto; top: max(54px, calc(env(safe-area-inset-top) + 48px)); font-size: 11px; padding: 4px 10px; }
+
+body.is-mobile .roster {
+  width: min(192px, 44vw); top: max(44px, calc(env(safe-area-inset-top) + 40px));
+  max-height: calc(100dvh - 86px); overflow-y: auto; gap: 5px;
+}
+body.is-mobile #rosterA { left: max(6px, env(safe-area-inset-left)); }
+body.is-mobile #rosterB { right: max(6px, env(safe-area-inset-right)); }
+body.is-mobile .ucard { padding: 5px 6px; border-radius: 8px; }
+body.is-mobile .ucard .row1 { font-size: 11px; margin-bottom: 2px; }
+body.is-mobile .ucard .tag, body.is-mobile .ucard .kda { font-size: 9.5px; }
+body.is-mobile .ucard .bwrap { height: 5px; }
+body.is-mobile .ucard .meta { font-size: 9.5px; margin-top: 2px; }
+body.is-mobile .ucard .cdbar { display: none; }
+
+body.is-mobile #statsModal .panel { padding: 10px 12px; max-height: 94dvh; }
+body.is-mobile .match-end-hero { padding: 8px 10px; margin-bottom: 8px; gap: 8px; }
+body.is-mobile .match-end-title { font-size: 15px; }
+body.is-mobile .match-end-sub { font-size: 11px; }
+body.is-mobile .st-head { margin-bottom: 8px; padding-bottom: 6px; }
+body.is-mobile .st-team { margin-top: 8px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+body.is-mobile .st-team-hdr { padding: 5px 9px; font-size: 11.5px; }
+body.is-mobile .st-tbl { font-size: 11px; }
+body.is-mobile .st-tbl th, body.is-mobile .st-tbl td { padding: 4px 6px; }
+body.is-mobile .st-barwrap { min-width: 64px; }
+body.is-mobile .st-rating { min-width: 38px; font-size: 11px; padding: 1px 5px; }
+
+body.is-mobile #controls {
+  left: 6px; right: 6px; bottom: max(6px, env(safe-area-inset-bottom));
+  height: auto; flex-wrap: wrap; gap: 6px; padding: 8px 10px;
+}
+body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
+
+@media (max-width: 640px) {
+  .cgrid, .cgrid3 { grid-template-columns: 1fr; }
+  body.is-mobile #topbar { max-width: calc(100vw - 12px); top: max(40px, calc(env(safe-area-inset-top) + 36px)); }
+  body.is-mobile #topbarRestore { top: max(40px, calc(env(safe-area-inset-top) + 36px)); }
+  body.is-mobile #killbar { top: max(76px, calc(env(safe-area-inset-top) + 72px)); }
+  body.is-mobile #feed { top: max(98px, calc(env(safe-area-inset-top) + 94px)); width: min(180px, 48vw); }
+  body.is-mobile #mVitalsBar { top: max(6px, env(safe-area-inset-top)); bottom: auto; left: max(8px, env(safe-area-inset-left)); right: auto; transform: none; width: 126px; }
+  body.is-mobile #mSkillCluster:not(.custom-layout) { transform: scale(0.88); transform-origin: right bottom; }
+  body.is-mobile #mJoyBase { width: 96px; height: 96px; }
+  body.is-mobile #mJoyKnob { width: 42px; height: 42px; }
+}
+@media (max-height: 440px) {
+  body.is-mobile #mSkillCluster:not(.custom-layout) { transform: scale(0.88); transform-origin: right bottom; }
+  body.is-mobile #mJoyBase { width: 96px; height: 96px; }
+  body.is-mobile #mJoyKnob { width: 42px; height: 42px; }
+  body.is-mobile #mVitalsBar { width: 158px; bottom: max(6px, env(safe-area-inset-bottom)); }
+}
 </style>
 </head>
 <body data-screen="home">
@@ -1051,7 +1459,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 </div>
 
 <!-- 顶部比分条与击杀条 -->
-<div id="topbar" title="点击切换导播视角">
+<div id="topbar" title="局内点击隐藏/显示计分板 · 回放点击切换导播视角">
   <div class="side L"><div class="chip" style="background:var(--teamA)"></div><div class="tname" id="nameA">蓝方 A 队</div></div>
   <div class="scorebox">
     <div class="mainscore"><span id="scoreA">0</span><span class="sep">:</span><span id="scoreB">0</span></div>
@@ -1064,10 +1472,11 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
   </div>
   <div id="zoneBadge"><span id="zoneDot"></span><span id="zoneTxt">占点中立</span></div>
 </div>
-<div id="killbar">
+<div id="killbar" title="点击隐藏/显示计分板">
   <div class="krow"><span class="ka">蓝方击杀 <b id="killsA">0</b></span><span class="vs">⚔</span><span class="kb">红方击杀 <b id="killsB">0</b></span></div>
   <div class="ksrow"><span>击杀得分 <b class="ka" id="killScoreA">0</b></span><span>·</span><span>击杀得分 <b class="kb" id="killScoreB">0</b></span></div>
 </div>
+<button id="topbarRestore" type="button" title="点击恢复显示顶部计分板">▼ 显示比分</button>
 <div id="replayBadge">↺ 精彩回放 · 0.5×</div>
 
 <!-- 两侧角色状态卡（游玩时默认隐藏，按 Tab 呼出） -->
@@ -1115,6 +1524,51 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       <div class="ab-hint" id="abHintLine">点击画面锁定视角 · <kbd>Esc</kbd> 解锁 · <kbd id="abTabKeyHint">Tab</kbd> 开关战绩</div>
     </div>
   </div>
+</div>
+
+<!-- 移动端触控操作层（荒野乱斗式轮盘+浮框瞄准 / 王者式指向头像选择） -->
+<div id="mobileHud">
+  <div id="mUtilBtns">
+    <button class="btn" id="btnMobCam" type="button" title="切换视角远近">👁 中</button>
+    <button class="btn" id="btnMobFull" type="button" title="切换全屏">⛶</button>
+    <button class="btn" id="btnMobRoster" type="button">战绩</button>
+    <button class="btn" id="btnMobSettings" type="button">⚙</button>
+    <button class="btn danger" id="btnMobStop" type="button">⏹</button>
+  </div>
+  <div id="mOrientBanner">
+    <span>📱 横屏游玩视野更佳</span>
+    <button class="btn gold" id="btnMobLandscape" type="button">横屏全屏</button>
+    <button class="btn" id="btnMobOrientDismiss" type="button">×</button>
+  </div>
+  <div id="mStatusPill"></div>
+  <div id="mVitalsBar">
+    <div class="ab-bar-track">
+      <div class="ab-bar-hp" id="mHpFill" style="width:100%"></div>
+      <div class="ab-bar-sh" id="mShFill" style="width:0%"></div>
+      <div class="ab-bar-txt" id="mHpTxt">100/100</div>
+    </div>
+    <div class="ab-sp-track"><div class="ab-sp-fill" id="mSpFill" style="width:0%"></div></div>
+  </div>
+  <div id="mJoyZone">
+    <div id="mJoyBase"><span id="mJoyLabel"></span><div id="mJoyKnob"></div></div>
+  </div>
+  <button id="mActiveCancelBtn" type="button"><span>✕</span><small>取消蓄力</small></button>
+  <div id="mSkillCluster"></div>
+  <div id="mAimPad"><div id="mAimKnob"></div></div>
+  <div id="mPortraitPicker"></div>
+  <div id="mCancelZone"><span>✕</span><small>取消</small></div>
+</div>
+
+<!-- 移动端自定义拖拽布局编辑器 -->
+<div id="mobileLayoutEditor">
+  <div id="mleToolbar">
+    <span id="mleSelectedLbl">拖动控件调整位置</span>
+    <input type="range" id="mleItemScale" min="70" max="145" value="100" style="width:110px;accent-color:#facc15;">
+    <button class="btn primary" id="btnMleSave" type="button">保存布局</button>
+    <button class="btn" id="btnMleReset" type="button">恢复默认</button>
+    <button class="btn danger" id="btnMleCancel" type="button">取消</button>
+  </div>
+  <div id="mleStage"></div>
 </div>
 
 <!-- 回放模式底部控制栏（仅 replay 模式显示） -->
@@ -1207,6 +1661,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       <button class="btn" id="btnEmptyTutorial" type="button">📖 教程与规则</button>
       <button class="btn" id="btnEmptyBench" type="button">🧪 本地评测</button>
       <button class="btn" id="btnEmptySettings" type="button">⚙ 设置与账号</button>
+      <button class="btn" id="btnEmptyFull" type="button">⛶ 全屏模式</button>
       <button class="btn" id="btnEmptyOpen" type="button">📂 回放查看器</button>
       <button class="btn" id="btnEmptyLatest" type="button" style="display:none">加载最新回放</button>
     </div>
@@ -1222,7 +1677,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
     </div>
     <div class="cgrid">
       <label class="cfield">地图<select id="cmMap"><option value="default">Default · 原图</option><option value="riverside">Riverside · 河岸</option><option value="crosshair">Crosshair · 十字</option></select></label>
-      <label class="cfield">己方队名<input id="cmTeamName" maxlength="12" placeholder="留空使用默认队名"></label>
+      <label class="cfield">己方队名<input id="cmTeamName" type="text" maxlength="12" placeholder="留空使用默认队名"></label>
       <label class="cfield">你的席位
         <select id="cmSeat">
           <option value="0" selected>蓝方 A1 (0号位)</option>
@@ -1339,8 +1794,27 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       </div>
     </div>
     <div class="csec">
-      <div class="csec-title">画面与音频</div>
+      <div class="csec-title">设备操控与性能</div>
       <div class="cgrid">
+        <label class="cfield">操作模式（PC / 移动端）
+          <select id="setInputMode">
+            <option value="auto">自动识别（推荐）</option>
+            <option value="touch">移动端触屏模式（固定俯视角+轮盘）</option>
+            <option value="desktop">PC 键鼠模式</option>
+          </select>
+        </label>
+        <label class="cfield">渲染性能档位
+          <select id="setPerfMode">
+            <option value="auto">自动（移动端自动省电降档）</option>
+            <option value="low">流畅优先（关闭阴影与后处理）</option>
+            <option value="high">画质优先（开启阴影与后处理）</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="csec">
+      <div class="csec-title">画面与音频</div>
+      <div class="cgrid3">
         <label class="cfield">显示帧率上限
           <select id="setFpsSel">
             <option value="0">屏幕刷新率</option>
@@ -1354,17 +1828,72 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
             <input type="range" id="setVolume" min="0" max="100" style="flex:1">
           </div>
         </label>
+        <label class="cfield">全屏显示
+          <button type="button" class="btn" id="btnSetFull" style="width:100%;">⛶ 进入全屏</button>
+        </label>
       </div>
-      <label class="cfield-check">
+      <label class="cfield pc-only-setting" style="margin-top:8px;">PC 狙击枪操作模式
+        <select id="setPcSniperMode">
+          <option value="hold" selected>按住瞄准，松开发射（默认 · 提前松开入窗立即早射）</option>
+          <option value="toggle">点击起蓄，再次点击早射（替代）</option>
+        </select>
+      </label>
+      <label class="cfield-check pc-only-setting">
         <input type="checkbox" id="setComfortChk">
         <span>防晕 3D 模式（锁定俯仰角，自由鼠标指向瞄准，左右边缘停留 1 秒后加速至 0.5 秒/次步进转向 30°）</span>
       </label>
-      <label class="cfield-check">
+      <label class="cfield-check pc-only-setting">
         <input type="checkbox" id="setTargetHudChk" checked>
         <span>指向性技能长按时在底部显示头像选目标栏（可鼠标移入或按 1/2/3 锁定）</span>
       </label>
     </div>
-    <div class="csec">
+    <div class="csec" id="setMobileCtrlSec">
+      <div class="csec-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>📱 移动端操作与布局</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn primary" id="btnMobEditLayout" style="padding:3px 10px;font-size:11.5px;">🎛 自定义拖拽布局</button>
+          <button type="button" class="btn" id="btnMobResetCfg" style="padding:3px 9px;font-size:11.5px;">恢复默认</button>
+        </div>
+      </div>
+      <div class="cgrid">
+        <label class="cfield">镜头视角远近（局内也可点右上角切换）
+          <select id="setMobCamPreset">
+            <option value="near">近（角色清晰）</option>
+            <option value="mid" selected>中（推荐平衡）</option>
+            <option value="far">远（更广视野）</option>
+          </select>
+        </label>
+        <label class="cfield">技能按键预设布局
+          <select id="setMobLayoutPreset">
+            <option value="fan" selected>经典扇形（推荐）</option>
+            <option value="grid">紧凑双排</option>
+            <option value="wide">大间距防误触</option>
+            <option value="custom">自定义拖拽布局</option>
+          </select>
+        </label>
+        <label class="cfield">移动轮盘大小
+          <div class="mob-range-row"><input type="range" id="setMobJoyScale" min="75" max="135" value="100"><span class="mob-range-val" id="setMobJoyScaleVal">100%</span></div>
+        </label>
+        <label class="cfield">技能按钮整体大小
+          <div class="mob-range-row"><input type="range" id="setMobSkillScale" min="75" max="135" value="100"><span class="mob-range-val" id="setMobSkillScaleVal">100%</span></div>
+        </label>
+        <label class="cfield">瞄准浮框框量（主/副武器统一半径）
+          <div class="mob-range-row"><input type="range" id="setMobAimPad" min="56" max="115" value="78"><span class="mob-range-val" id="setMobAimPadVal">78px</span></div>
+        </label>
+        <label class="cfield">拖动触发死区（越大越防误触）
+          <div class="mob-range-row"><input type="range" id="setMobDeadzone" min="14" max="36" value="22"><span class="mob-range-val" id="setMobDeadzoneVal">22px</span></div>
+        </label>
+      </div>
+      <label class="cfield-check" style="margin-top:8px;">
+        <input type="checkbox" id="setMobLockPitch" checked>
+        <span>锁定俯仰角（默认开启 · 关闭后可上下拖动右半屏空白处调整俯仰角）</span>
+      </label>
+      <label class="cfield-check" style="margin-top:6px;">
+        <input type="checkbox" id="setMobLockYaw">
+        <span>锁定镜头方向（默认关闭 · 未锁定时可左右拖动右半屏空白处旋转镜头方向）</span>
+      </label>
+    </div>
+    <div class="csec pc-only-setting" id="setPcKeybindsSec">
       <div class="csec-title" style="display:flex;justify-content:space-between;align-items:center;">
         <span>键位自定义（点击按键后按下新键，Esc 取消）</span>
         <button type="button" class="btn" id="btnResetKeybinds" style="padding:3px 9px;font-size:11.5px;">恢复默认</button>
@@ -1434,8 +1963,14 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       <div class="csec" style="margin-top:6px;">
         <div class="csec-title">创建新房间</div>
         <div class="cgrid3">
+          <label class="cfield">房间模式
+            <select id="olRoomMode">
+              <option value="pve" selected>对战 AI（红方 3 AI · 人机 ELO）</option>
+              <option value="pvp">真人对战（两队各≥1真人 · 真人 ELO）</option>
+            </select>
+          </label>
           <label class="cfield">地图<select id="olRoomMap"><option value="default">Default · 原图</option><option value="riverside">Riverside · 河岸</option><option value="crosshair">Crosshair · 十字</option></select></label>
-          <label class="cfield">己方队名<input id="olRoomTeamName" maxlength="12" placeholder="留空使用默认队名"></label>
+          <label class="cfield">己方队名<input id="olRoomTeamName" type="text" maxlength="12" placeholder="留空使用默认队名"></label>
           <label class="cfield">房间名称
             <input id="olRoomTitle" type="text" value="欢乐竞技房" maxlength="20">
           </label>
@@ -1443,7 +1978,6 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
             <select id="olRoomPreset">
               <option value="coop3v3" selected>3人联机 vs 3 AI (3 Bot)</option>
               <option value="coop_2v3_1bot">2人+1AI vs 3 AI (4 Bot上限)</option>
-              <option value="pvp6">6人纯真人互打 (0 Bot)</option>
             </select>
           </label>
           <label class="cfield"><span><input type="checkbox" id="olRoomWhole"> 整队参加（AI 对手）</span>
@@ -1465,7 +1999,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
             <input type="checkbox" id="olRoomBp" checked>
             <span>开启开局 BP 换装 (10s投票+10s换装)</span>
           </label>
-          <div style="display:flex;align-items:flex-end;justify-content:flex-end;gap:8px;grid-column:span 2;">
+          <div style="display:flex;align-items:flex-end;justify-content:flex-end;gap:8px;grid-column:1 / -1;">
             <button class="btn" id="btnOlRefresh" type="button" disabled>刷新</button>
             <button class="btn gold" id="btnOlCreate" type="button" disabled>+ 创建房间</button>
           </div>
@@ -1545,11 +2079,11 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       </div>
 
       <div id="olRename" style="display:flex;gap:8px;align-items:end;margin-bottom:8px">
-        <label class="cfield">己方队名<input id="olInRoomTeamName" maxlength="12" placeholder="留空使用默认队名"></label>
+        <label class="cfield">己方队名<input id="olInRoomTeamName" type="text" maxlength="12" placeholder="留空使用默认队名"></label>
         <button type="button" class="btn" id="olRenameBtn">更新己方队名</button>
       </div>
       <div id="olHostControls" style="display:none;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;border-radius:9px;background:rgba(255,255,255,0.04);margin-bottom:6px;font-size:12px;">
-        <span>房主配置：</span><label class="cfield">地图<select id="olInRoomMap"><option value="default">Default · 原图</option><option value="riverside">Riverside · 河岸</option><option value="crosshair">Crosshair · 十字</option></select></label><label><input type="checkbox" id="olPresetWhole"> 整队参加</label><label>AI 对手 <select id="olPresetBot"></select></label>
+        <span>房主配置：</span><label class="cfield">模式<select id="olInRoomMode"><option value="pve">对战 AI</option><option value="pvp">真人对战</option></select></label><label class="cfield">地图<select id="olInRoomMap"><option value="default">Default · 原图</option><option value="riverside">Riverside · 河岸</option><option value="crosshair">Crosshair · 十字</option></select></label><label id="olPresetWholeWrap"><input type="checkbox" id="olPresetWhole"> 整队参加</label><label id="olPresetBotWrap">AI 对手 <select id="olPresetBot"></select></label>
         <select id="olInRoomSeries" style="padding:4px 7px;font-size:12px;">
           <option value="bo1">单局 (BO1)</option>
           <option value="bo3">系列赛 (BO3 · 换边)</option>
@@ -1569,12 +2103,12 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       <!-- 红蓝左右分栏 -->
       <div class="room-teams">
         <div class="team-col">
-          <div class="team-col-hdr A"><span id="olSideA">蓝方 A 队</span><small>左侧阵营</small></div>
+          <div class="team-col-hdr A"><span id="olSideA">蓝方 A 队</span><small id="olSideASub">左侧阵营</small></div>
           <div id="olTeamACol" class="team-col"></div>
         </div>
         <div class="room-vs">VS</div>
         <div class="team-col">
-          <div class="team-col-hdr B"><span id="olSideB">红方 B 队</span><small>右侧阵营</small></div>
+          <div class="team-col-hdr B"><span id="olSideB">红方 B 队</span><small id="olSideBSub">右侧阵营</small></div>
           <div id="olTeamBCol" class="team-col"></div>
         </div>
       </div>
@@ -1807,12 +2341,95 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
     <div class="st-head">
       <div>
         <h3 style="display:inline-block" id="tutorialTitle">📖 玩法教程与完整规则</h3>
-        <span class="st-sub">HexArena 3v3 · v3.4 规则速查 · 20 刻 = 1 秒</span>
+        <span class="st-sub">HexArena 3v3 · v3.4 规则指南</span>
       </div>
       <button class="btn" id="btnTutorialClose" type="button">关闭</button>
     </div>
 
-    <div class="replay-actions" id="tutTabs" aria-label="教程分区筛选">
+    <div id="tutDepthToggle" role="group" aria-label="教程详略切换">
+      <button class="btn" type="button" data-tut-depth="brief" aria-pressed="true">⚡ 简略教程（默认 · 新手速览）</button>
+      <button class="btn" type="button" data-tut-depth="detail" aria-pressed="false">📘 详细教程（完整机制与数值）</button>
+    </div>
+
+    <!-- 简略教程（默认）：面向新玩家，不含武器/技能繁琐数值 -->
+    <div id="tutBriefView">
+      <section class="tut-card">
+        <div class="tut-card-hdr">
+          <h4 class="tut-card-title"><span class="round-no">01</span>核心玩法与地图目标</h4>
+          <span class="adv-sec-sub">3v3 占点 + 击杀得分 · 绕后背刺 · 抢夺河道道具</span>
+        </div>
+        <div class="tut-card-body">
+          <div class="tut-grid">
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-info">怎么赢</span>占领区域 + 击杀拿分</div>
+              <p>双方 3v3 在六边形竞技场内实时对抗，结束时<b>总积分更高的一方获胜</b>。击杀敌人与己方人数占优地站稳地图占领区都能持续加分。</p>
+              <p>连续击杀或久居占领区会累积<b>悬赏分</b>，终结高赏金对手能瞬间拉回分差。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">战场要素</span>道具、地形与背刺</div>
+              <p>地图两侧会定期刷新<b>生命道具</b>（回满血、短暂无敌并治疗队友）与<b>充能道具</b>（全队涨大招能量并给拾取者解控与霸体）。</p>
+              <p>绕到敌人背后攻击会触发高额<b>背刺伤害</b>（有护盾时免疫背刺）；普通移动无法涉水，但冲刺和弹道可以跨水，激光还能穿墙；回到己方出生点可快速回血并获得减伤。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="tut-card">
+        <div class="tut-card-hdr gold">
+          <h4 class="tut-card-title"><span class="round-no">02</span>自由配装思路</h4>
+          <span class="adv-sec-sub">体型 + 主/副武器 + 位移 + 防御 + 大招</span>
+        </div>
+        <div class="tut-card-body">
+          <div class="tut-grid">
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-info">体型定位</span>决定坦度、移速与体积</div>
+              <p><b>重装</b>血厚、适合前排承伤与占点；<b>均衡</b>攻防兼备、万金油；<b>轻盈</b>极速灵活、体积小易躲弹道，擅长绕后偷袭。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-gold">主 / 副武器</span>双持互补，主手带专属小技能</div>
+              <p><b>能量弹</b>远程消耗并减速、擅长打穿护盾；<b>狙击枪</b>蓄力远程爆发并附带减疗；<b>利刃</b>近战高伤、可边走边挥且强化后能清弹眩晕；<b>法杖</b>治疗友军并能铺设眩晕陷阱兼给队友解重伤。</p>
+              <p>主武器决定你的专属小技能，副武器冷却更长且无小技能，用来补足远程/近战/回复短板。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">位移 &amp; 防御</span>解减速、拉扯与反制</div>
+              <p><b>位移技能</b>开启瞬间都会清除减速：<b>冲刺</b>短距跨水突进/脱身，<b>隐匿</b>隐身绕后并躲避追踪大招，<b>疾行</b>持续高速拉扯。</p>
+              <p><b>防御技能</b>用于抗压反打：<b>偏转力场</b>正面举盾减伤并反弹常规弹道，<b>应急护盾</b>给友方或自己套临时盾免疫背刺，<b>野蛮生长</b>脱战持续回血。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-bad">大招</span>能量攒满释放，一锤定音</div>
+              <p><b>致命激光</b>穿墙扫射并增益沿途友军和己方能量弹；<b>死亡宣告</b>锁敌发射绕墙追踪弹；<b>鬼魅一击</b>闪现敌后眩晕并进入高速吸血强攻；<b>神秘祝福</b>全队回血并保单名友军短时间免死与霸体。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="tut-card">
+        <div class="tut-card-hdr mint">
+          <h4 class="tut-card-title"><span class="round-no">03</span>上手操控与联机模式</h4>
+          <span class="adv-sec-sub">PC 键鼠 · 移动端触屏 · 离线与在线房间</span>
+        </div>
+        <div class="tut-card-body">
+          <div class="tut-grid">
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">PC 键鼠操控</span></div>
+              <p><kbd>WASD</kbd> 移动，鼠标瞄准，左/右键释放主/副武器（<b>狙击枪默认按住瞄准、松开发射</b>，可在设置切回点按模式），<kbd>Q</kbd> / <kbd>Shift</kbd> / <kbd>E</kbd> / <kbd>R</kbd> 分别释放武器小技能 / 位移 / 防御 / 大招，<kbd>Tab</kbd> 查看战绩。</p>
+              <p>长按指向性技能可预览射程并用鼠标或 <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 选目标；容易 3D 晕眩可在设置开启「防晕 3D 模式」。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-info">移动端触屏 &amp; 联机模式</span></div>
+              <p>手机端采用俯视角：<b>左轮盘移动</b>（激光期间兼任激光转向），<b>右侧技能拖动瞄准松手释放</b>，拖进取消圆框可取消；指向性技能按住弹出目标头像轮盘，轻点自动锁定最近有效目标。默认可拖动右半屏空白处水平旋转镜头方向，点击顶部计分板可隐藏/恢复，设置中支持自定义按键布局、视角远近以及分别锁定俯仰角/镜头方向。</p>
+              <p>在线联机分为<b>对战 AI</b>（我方组队打红方 3 AI）与<b>真人对战</b>（两队均含真人），两套排位分独立计算，支持单局与 BO3 换边及开局 BP 换装。</p>
+            </div>
+          </div>
+          <div class="tut-brief-note">
+            💡 想查阅精确伤害、冷却、射程、移速叠加公式、穿墙/跨水/偏转与取消返还等全部底层细节？点击顶部「<b>📘 详细教程（完整机制与数值）</b>」切换查看。
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 详细教程：完整规则、全部底层机制与精确数值 -->
+    <div class="replay-actions" id="tutTabs" aria-label="教程分区筛选" hidden>
       <button class="btn" type="button" data-tut-tab="all" aria-pressed="true">全部总览</button>
       <button class="btn" type="button" data-tut-tab="core" aria-pressed="false">1. 核心与地图</button>
       <button class="btn" type="button" data-tut-tab="loadout" aria-pressed="false">2. 配装与技能</button>
@@ -1820,287 +2437,298 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
       <button class="btn" type="button" data-tut-tab="online" aria-pressed="false">4. 联机与排位</button>
     </div>
 
-    <div class="tut-kpi-grid">
-      <div class="tut-kpi">
-        <span class="tut-kpi-lbl">标准赛制时长</span>
-        <span class="tut-kpi-val">3000 刻 · 2.5 分钟</span>
-        <span class="tut-kpi-sub">3v3 实时对抗 · 支持 BO1 / BO3 换边</span>
+    <div id="tutDetailView" hidden>
+      <div class="tut-kpi-grid">
+        <div class="tut-kpi">
+          <span class="tut-kpi-lbl">标准赛制时长</span>
+          <span class="tut-kpi-val">3000 刻 · 2.5 分钟</span>
+          <span class="tut-kpi-sub">3v3 实时对抗 · 20 刻 = 1 秒 · BO1 / BO3</span>
+        </div>
+        <div class="tut-kpi gold">
+          <span class="tut-kpi-lbl">击杀与赏金</span>
+          <span class="tut-kpi-val">+10 基础 / +15 赏金</span>
+          <span class="tut-kpi-sub">击杀 +3 赏金 · 占点区存活 6s +1 赏金</span>
+        </div>
+        <div class="tut-kpi rose">
+          <span class="tut-kpi-lbl">朝向背刺机制</span>
+          <span class="tut-kpi-val">1.5× 背刺伤害</span>
+          <span class="tut-kpi-sub">目标背后 120° 扇形 · 护盾期间免疫</span>
+        </div>
+        <div class="tut-kpi mint">
+          <span class="tut-kpi-lbl">大招能量门槛</span>
+          <span class="tut-kpi-val">100 SP 满能释放</span>
+          <span class="tut-kpi-sub">同目标 20s 内不可连点同一大招</span>
+        </div>
       </div>
-      <div class="tut-kpi gold">
-        <span class="tut-kpi-lbl">击杀与赏金</span>
-        <span class="tut-kpi-val">+10 基础 / +15 赏金</span>
-        <span class="tut-kpi-sub">击杀 +3 赏金 · 占点区存活 6s +1 赏金</span>
-      </div>
-      <div class="tut-kpi rose">
-        <span class="tut-kpi-lbl">朝向背刺机制</span>
-        <span class="tut-kpi-val">1.5× 背刺伤害</span>
-        <span class="tut-kpi-sub">目标背后 120° 扇形 · 护盾期间免疫</span>
-      </div>
-      <div class="tut-kpi mint">
-        <span class="tut-kpi-lbl">大招能量门槛</span>
-        <span class="tut-kpi-val">100 SP 满能释放</span>
-        <span class="tut-kpi-sub">同目标 20s 内不可连点同一大招</span>
-      </div>
+
+      <!-- 1. 核心玩法、胜负与地图机制 -->
+      <section class="tut-card" data-tut-sec="core">
+        <div class="tut-card-hdr">
+          <h4 class="tut-card-title"><span class="round-no">01</span>核心玩法、胜负与地图机制</h4>
+          <span class="adv-sec-sub">积分 · 赏金 · 地形跨水 · 道具优先 · 单刻互斥 · 移速叠加</span>
+        </div>
+        <div class="tut-card-body">
+          <div class="tut-grid">
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-info">对局与积分</span>胜负判定与占点速率</div>
+              <p>3v3 实时对抗，单局 <b>2.5 分钟</b>（<span class="num-hi">3000 刻</span>，快速模式 1800 刻，<b>20 刻 = 1 秒</b>），总积分高者胜。支持 BO1 单局与 BO3 换边系列赛。</p>
+              <p>每次击杀敌方基础 <span class="num-hi">+10 分</span>；占领圆形区域（半径 180 格）按区内净多存活人数持续加分：净多 <b>1 / 2 / 3</b> 人分别为每 <b>1.5s / 1.0s / 0.8s</b> 加 1 分。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-gold">赏金与防滚雪球</span>连杀赏金、复活加速与团灭补偿</div>
+              <p>每击杀 1 人赏金 <b>+3 分</b>，在占领区内每存活 <b>6 秒</b> 赏金 <b>+1 分</b>（上限 <span class="num-hi">+15 分</span>），阵亡时击杀方额外获得其赏金。</p>
+              <p>阵亡 <b>5 秒</b>（100 刻）后在己方出生点随机位置复活，获得 <b>4 秒 +50% 出征加速</b>（执行攻击/施法或受控即提前结束）；己方三人同时阵亡（团灭）时全队每人额外 <b>+15 SP</b>。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">地图、出生点与地形交互</span>墙体与水体规则</div>
+              <p>Default 为原图，Riverside 占领区偏左，Crosshair 中央有柱体和十字掩体。己方出生点（半径 180 格）内拥有 <b>50% 减伤</b>与每秒 <b>30% 最大血量</b>回复。</p>
+              <p><b>水体</b>阻挡常规移动，但<b>冲刺</b>可跨水（若冲刺终点落水，到入水点距离 &gt; 4× 到最近陆地距离则拉至最近陆地，否则回退入水点）；所有子弹与激光均可跨水。<b>墙体</b>阻挡移动与普通/狙击子弹，仅<b>致命激光</b>穿墙，<b>死亡宣告</b>会自动绕墙寻路。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">道具刷新与拾取优先级</span>25 格半径 · 就近优先</div>
+              <p>道具每 <b>30 秒</b>刷新，拾取半径 <b>25 格</b>；多名单位同时在拾取圈内时由<b>离道具中心最近者</b>拾取（等距随机）。</p>
+              <p><span class="bdg bdg-ok">生命道具</span> 开局 30s 初刷，拾取者回满血 + <b>2s 无敌</b>，队友回 <b>30% 最大血量</b>（队友回血受重伤影响）；<span class="bdg bdg-info">充能道具</span> 开局 15s 初刷，拾取者 <b>+30 SP</b> + <b>净化眩晕/减速</b> + <b>4s 不可阻挡</b>，队友 <b>+10 SP</b>。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-bad">单刻行动、前后摇与延迟</span>动作互斥与受控规则</div>
+              <p>同一刻内攻击/施法与移动<b>互斥</b>，动作完成后进入后摇（<code>recovery_t &gt; 0</code>）期间不可移动或施法；仅<b>挥刀前摇</b>允许边走边挥（移速 ×0.5），<b>偏转力场</b>不锁移动但移速 ×0.5。</p>
+              <p>来自目标背后 <b>120° 扇形</b>的伤害造成 <span class="num-hi">1.5 倍背刺伤害</span>（护盾存在期间免疫背刺）。AI 操作固定有 <b>3 刻（150ms）</b>指令延迟，真人玩家当刻即时生效。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-warn">移速叠加公式</span>加减法先合并再乘倍率</div>
+              <p>各类加速/减速在 <b>100%</b> 基础上按加减法叠加（不同来源叠加，同来源取更强/更久；<b>强力击减速</b>与<b>能量弹减速</b>可独立叠加），总和钳位至 <b>[20%, 240%]</b>。</p>
+              <p>最后再乘以动作状态倍率：刀前摇 <b>×0.5</b>、偏转力场 <b>×0.5</b>（同时触发为 <b>×0.25</b>）。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 体型、武器、技能与大招配置 -->
+      <section class="tut-card" data-tut-sec="loadout">
+        <div class="tut-card-hdr gold">
+          <h4 class="tut-card-title"><span class="round-no">02</span>体型、武器、技能与大招配置</h4>
+          <span class="adv-sec-sub">3 体型 · 4 主/副武器 · 3 位移 · 3 防御 · 4 大招</span>
+        </div>
+        <div class="tut-card-body">
+          <div class="tut-subhdr">
+            <span class="tut-subhdr-l">体型选择（3 选 1）</span>
+            <span class="adv-sec-sub">决定最大生命值、基础移速与碰撞半径</span>
+          </div>
+          <div class="tut-tbl-wrap">
+            <table class="st-tbl">
+              <thead>
+                <tr><th>体型</th><th>生命值 (HP)</th><th>移动速度</th><th class="num">碰撞半径</th><th>定位特点</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="bdg bdg-info">重装</span></td>
+                  <td><div class="tut-bar-cell"><span><b>150</b> 血</span><div class="st-bar"><i style="width:100%;background:#22c55e"></i></div></div></td>
+                  <td><div class="tut-bar-cell"><span>4.0 格/刻</span><div class="st-bar"><i style="width:53.3%;background:#38bdf8"></i></div></div></td>
+                  <td class="num"><b>15</b></td>
+                  <td>前排承伤与占点核心，容错最高</td>
+                </tr>
+                <tr>
+                  <td><span class="bdg bdg-gold">均衡</span></td>
+                  <td><div class="tut-bar-cell"><span><b>100</b> 血</span><div class="st-bar"><i style="width:66.7%;background:#22c55e"></i></div></div></td>
+                  <td><div class="tut-bar-cell"><span>5.0 格/刻</span><div class="st-bar"><i style="width:66.7%;background:#38bdf8"></i></div></div></td>
+                  <td class="num"><b>10</b></td>
+                  <td>攻防与机动均衡，适配绝大多数配装</td>
+                </tr>
+                <tr>
+                  <td><span class="bdg bdg-warn">轻盈</span></td>
+                  <td><div class="tut-bar-cell"><span><b>60</b> 血</span><div class="st-bar"><i style="width:40%;background:#22c55e"></i></div></div></td>
+                  <td><div class="tut-bar-cell"><span>7.5 格/刻</span><div class="st-bar"><i style="width:100%;background:#38bdf8"></i></div></div></td>
+                  <td class="num"><b>6</b></td>
+                  <td>极速拉扯与绕后背刺，弹道规避能力极强</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="tut-subhdr">
+            <span class="tut-subhdr-l">主 / 副武器与主武器小技能 (Q)</span>
+            <span class="adv-sec-sub">副手 CD × 2 且无小技能 · 主副共享 0.5s (10刻) 公共 CD</span>
+          </div>
+          <div class="tut-tbl-wrap">
+            <table class="st-tbl">
+              <thead>
+                <tr><th>武器</th><th>基础数值 / CD</th><th>普攻机制与前后摇</th><th>主武器小技能 (Q)</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><b>能量弹</b></td>
+                  <td class="st-kda">10 伤 · 0.9s<br><span class="st-cc-sub">射程 500 格 · 速 20 · 半径 5</span></td>
+                  <td>后摇 <b>2 刻</b>；命中减速 <b>20%</b>（1.2s）。目标有护盾时护盾与本体各承伤 <b>50%</b>；若剩余护盾不足一半则全破盾并将余伤转入本体（命中本体可打断野蛮生长高速回血）。</td>
+                  <td><span class="bdg bdg-info">过载武器 · 12s</span> 4s 内主普攻伤害升至 <b>14</b>、CD 缩至 <b>0.6s</b>、后摇缩至 <b>1 刻</b>、减速升至 <b>30%</b>（仍共享 0.5s 主副公共 CD）。</td>
+                </tr>
+                <tr>
+                  <td><b>狙击枪</b></td>
+                  <td class="st-kda">21→35 伤 · 2.5s<br><span class="st-cc-sub">射程 480→800 · 弹速 30→50</span></td>
+                  <td>前摇 <b>16 刻</b>（每刻最多转 10°）：第 1~7 刻仅瞄准转向，第 <b>8~15 刻</b>可提前早射，第 16 刻自动击发；击发后摇 <b>4 刻</b>，主动取消后摇 <b>2 刻</b>。早射或主动取消均按 <code>(16-c)/8</code> 线性返还至多 <b>20% CD</b>（主狙 10→0 刻 / 副狙 20→0 刻，被晕打断不返 CD）。命中附带 <b>1.6~4.0s 40% 减疗重伤</b>。</td>
+                  <td><span class="bdg bdg-bad">双重射击 · 10s</span> 4s 内下次主狙射击后开启 <b>6 刻二枪窗口</b>（第 1~3 刻瞄准、第 4~5 刻可早射、第 6 刻自动发射）；二枪<b>可穿透且不可被偏转</b>，每穿透 1 名目标或偏转力场伤害衰减 <b>40%</b>（×60%），威力继承首枪蓄力。若首枪前超时或取消，返还 <b>2s</b> CD。</td>
+                </tr>
+                <tr>
+                  <td><b>刀</b></td>
+                  <td class="st-kda">35 伤 · 1.8s<br><span class="st-cc-sub">60 格 · 150° 扇形</span></td>
+                  <td>前摇 <b>4 刻</b>（移速 ×0.5，每刻最多转 30°，唯一可边移动边前摇的武器），后摇 <b>4 刻</b>；对前方 60 格 150° 扇形造成 35 点近战伤害。</td>
+                  <td><span class="bdg bdg-warn">强力击 · 8s</span> 强化期移速 <b>+25%</b>，3s 内下次主刀变为 <b>35 基础伤 + 20 吸血伤</b>（吸血受重伤影响），附带 <b>1 刻眩晕</b>、<b>2s 30% 减速</b>（正面偏转力场可格挡其眩晕与减速）并清除范围内敌方普通与穿透子弹（不含死亡宣告）。</td>
+                </tr>
+                <tr>
+                  <td><b>法杖</b></td>
+                  <td class="st-kda">8+8% 治疗 · 2.5s<br><span class="st-cc-sub">射程 400 格</span></td>
+                  <td>后摇 <b>4 刻</b>；可对自己或 400 格内友方释放，回复 <b>8 + 8% 最大血量</b>（受重伤减疗影响）。</td>
+                  <td><span class="bdg bdg-ok">魔能陷阱 · 10s</span> 后摇 <b>4 刻</b>，在 600 格内生成 <b>0.5s 公开落点预警</b>，引爆后眩晕 <b>32 格半径</b>内敌人 <b>2s</b>；范围内所有友军（含自身）<b>解除重伤</b>、回复 <b>10 + 5% 最大血量</b>并获 <b>2s +30% 移速</b>。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="tut-subhdr">
+            <span class="tut-subhdr-l">位移、防御与大招配置</span>
+            <span class="adv-sec-sub">位移开启瞬间清除减速 · 大招需 100 SP</span>
+          </div>
+          <div class="tut-tbl-wrap">
+            <table class="st-tbl">
+              <thead>
+                <tr><th>类别</th><th>技能名称</th><th>冷却 / 消耗</th><th>完整机制与交互细则</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="bdg bdg-info">位移</span></td>
+                  <td><b>冲刺</b></td>
+                  <td class="st-kda">12s CD</td>
+                  <td>3 刻位移 <b>60 格</b>，可跨水体，期间及结束后 <b>0.5s 免减速</b>（开启瞬间清除减速；按当前正向加速状态线性返还至多 <b>50%</b> 冷却）。</td>
+                </tr>
+                <tr>
+                  <td><span class="bdg bdg-info">位移</span></td>
+                  <td><b>隐匿</b></td>
+                  <td class="st-kda">21s CD</td>
+                  <td>隐身 <b>4s</b>，敌方视角完全不可见；攻击/施法/受控即显形，可使<b>死亡宣告</b>丢失锁定目标、使<b>鬼魅一击</b>前摇落空（开启瞬间清除减速）。</td>
+                </tr>
+                <tr>
+                  <td><span class="bdg bdg-info">位移</span></td>
+                  <td><b>疾行</b></td>
+                  <td class="st-kda">21s CD</td>
+                  <td><b>5s</b> 内移动速度 <b>+50%</b>（开启瞬间清除减速）。</td>
+                </tr>
+                <tr class="team-sep">
+                  <td><span class="bdg bdg-ok">防御</span></td>
+                  <td><b>偏转力场</b></td>
+                  <td class="st-kda">16s CD</td>
+                  <td>延迟 1 刻后展开 <b>0.7s</b> 正面 150° 护盾（移速 ×0.5），格挡 <b>80% 伤害</b>并反弹常规弹道（反弹弹继承剩余射程、伤害、重伤与减速，反弹能量弹速度 <b>+20%</b>，且偏转者自身不吃重伤）。正面挡伤结束返还 <b>4s CD</b>；可格挡 80% 激光伤害（不反弹）；免疫<b>魔能陷阱</b>眩晕（不触发 4s 返 CD）；<b>无法反弹双重射击二枪</b>、对<b>死亡宣告</b>无效、<b>不免疫鬼魅一击眩晕</b>。</td>
+                </tr>
+                <tr>
+                  <td><span class="bdg bdg-ok">防御</span></td>
+                  <td><b>应急护盾</b></td>
+                  <td class="st-kda">24s CD</td>
+                  <td>为 <b>160 格</b>内友方或自身延迟 <b>0.6s</b> 施加 <b>35 点临时盾</b>持续 <b>4s</b>（护盾不叠加，取较大值；目标超出 160 格时自动回落给自己）；护盾期间免疫背刺。</td>
+                </tr>
+                <tr>
+                  <td><span class="bdg bdg-ok">防御</span></td>
+                  <td><b>野蛮生长</b></td>
+                  <td class="st-kda">30s CD</td>
+                  <td><b>5s</b> 平滑回血：仅当前 <b>3s</b> 内本体生命未受伤害且未使用造成伤害的攻击/技能时维持 <b>16 血/s</b>，否则降为 <b>10 血/s</b>（受重伤减疗影响）。</td>
+                </tr>
+                <tr class="team-sep">
+                  <td><span class="bdg bdg-gold">大招</span></td>
+                  <td><b>致命激光</b></td>
+                  <td class="st-kda">100 SP</td>
+                  <td><b>1s</b> 公开预警蓄力后发射 <b>3s</b> 长 <b>1400 格</b>、宽 <b>80 格</b>（半宽 40）的穿墙激光，每刻 <b>10 伤</b>（同能量弹 50/50 分摊护盾）并销毁普通子弹（不含死宣）。蓄力与发射期每刻可转 <b>0.2°</b>，蓄力期再按大招键可取消并返 <b>60 SP</b>。光束内友军（不含施法者）获 <b>+20% 移速</b>（离束保留 3s）与每 2 刻 <b>+1 护盾</b>（保留 3s，与外部盾取大）；己方普通能量弹穿束升级为<b>过载能量弹</b>（14 伤、30% 减速）。</td>
+                </tr>
+                <tr>
+                  <td><span class="bdg bdg-gold">大招</span></td>
+                  <td><b>死亡宣告</b></td>
+                  <td class="st-kda">100 SP</td>
+                  <td><b>1s</b> 前摇锁定 <b>800 格</b>内敌人发射绕墙追踪弹（速度 <b>20 格/刻</b>、半径 <b>8 格</b>、最长追踪 <b>10s</b>），无视偏转；命中目标造成 <b>130 基础伤</b>，可被其他敌方替挡（非目标仅受 <b>40 基础伤</b>）；目标隐匿则丢失锁定；仅击杀被锁定目标时返 <b>50 SP</b>。</td>
+                </tr>
+                <tr>
+                  <td><span class="bdg bdg-gold">大招</span></td>
+                  <td><b>鬼魅一击</b></td>
+                  <td class="st-kda">100 SP</td>
+                  <td><b>0.8s</b> 前摇锁定 <b>600 格</b>内敌方，施法完成后闪现至其身后并眩晕 <b>2s</b>（无视偏转力场，仍受不可阻挡克制）；前摇期目标跑出 600 格依然生效，仅目标阵亡或隐匿时施法失败并返 <b>60 SP</b>。随后获至多 <b>4s +50% 移速与 50% 吸血</b>（吸血受重伤与已损血量限制，目标死亡则增益提前结束），增益期间击杀奖励 <b>20 SP</b>。</td>
+                </tr>
+                <tr>
+                  <td><span class="bdg bdg-gold">大招</span></td>
+                  <td><b>神秘祝福</b></td>
+                  <td class="st-kda">100 SP</td>
+                  <td>瞬发全队回复 <b>30% 最大血量</b>，同时为指定 <b>600 格</b>内友方（超距自动回落给自己）净化眩晕/减速，并赋予 <b>5s 不可阻挡与免死</b>（血量锁底 ≥ 1 HP）。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="replay-note" style="margin-bottom:0">
+            <b>SP 能量获取</b>：自然回复 <b>1 SP/s</b>、击杀 <b>+5</b>、助攻 <b>+3</b>、己方阵亡全队每人 <b>+6</b>、团灭全队每人额外 <b>+15</b>、大招前摇被打断或目标失效返还 <b>60 SP</b>。同一目标 <b>20s</b> 内不可被连续指定同一大招。
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 实机操控（PC 与移动端） -->
+      <section class="tut-card" data-tut-sec="control">
+        <div class="tut-card-hdr mint">
+          <h4 class="tut-card-title"><span class="round-no">03</span>实机操控（PC 键鼠 &amp; 移动端触屏）</h4>
+          <span class="adv-sec-sub">支持自定义键位、PC 狙击双模式、移动端拖拽布局与视角调节</span>
+        </div>
+        <div class="tut-card-body">
+          <div class="tut-key-grid">
+            <div class="tut-key-item"><span>相对镜头移动</span><kbd>WASD</kbd></div>
+            <div class="tut-key-item"><span>转向 / 瞄准</span><kbd>鼠标</kbd></div>
+            <div class="tut-key-item"><span>主武器 / 治疗</span><kbd>左键</kbd></div>
+            <div class="tut-key-item"><span>副武器攻击</span><kbd>右键</kbd></div>
+            <div class="tut-key-item"><span>主武器小技能</span><kbd>Q</kbd></div>
+            <div class="tut-key-item"><span>位移技能</span><kbd>Shift</kbd></div>
+            <div class="tut-key-item"><span>防御技能</span><kbd>E</kbd></div>
+            <div class="tut-key-item"><span>释放大招</span><kbd>R</kbd></div>
+            <div class="tut-key-item"><span>呼出计分板</span><kbd>Tab</kbd></div>
+            <div class="tut-key-item"><span>解锁光标 / 退出</span><kbd>Esc</kbd></div>
+            <div class="tut-key-item"><span>快速锁定目标</span><kbd>1 / 2 / 3</kbd></div>
+            <div class="tut-key-item"><span>隐藏顶部比分</span><span class="bdg bdg-info">点击计分板</span></div>
+          </div>
+          <div class="tut-grid">
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-gold">PC 狙击双模式 &amp; 防晕 3D</span></div>
+              <p><b>狙击枪（默认按住模式）</b>：按住左/右键起蓄瞄准，松开即击发；若在第 1~7 刻提前松手，系统会在第 8 刻进入窗口瞬间自动早射。可在设置切换为「点击起蓄，再次点击早射」替代模式。</p>
+              <p><b>防晕 3D 模式</b>：锁定俯仰角、自由鼠标指向瞄准；指针停留左右边缘 <b>1 秒</b>后步进 <b>30°</b> 转向（连转 3 次内加速至 <b>0.5 秒/次</b>）。<kbd>Shift</kbd> 冲刺优先朝键盘移动方向。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">PC 指向性技能 &amp; 移动端触屏</span></div>
+              <p><b>PC 指向性技能</b>：长按预览射程并弹出底部头像栏，可用鼠标指点或按 <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 锁定目标；<b>鬼魅一击</b>闪现成功会同步一帧朝向目标。</p>
+              <p><b>移动端触屏</b>：左轮盘移动（激光期间接管转向），右侧方向技能按住拖动出死区显真实射程/扇形预览、松手释放，拖入圆形取消框可取消；狙击拖动出死区后站定蓄力、松手发射（提前松手入窗早射，也可点取消圆框）；指向性技能按住弹出头像轮盘、轻点锁最近。移动时可直接多指点击界面按钮；默认锁定俯仰角、不锁定镜头方向（可拖动右半屏空白处旋转视角），设置中支持近/中/远视角、自定义拖拽布局、框量调节及分别开关俯仰角/镜头方向锁定。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 联机大厅、BP 换装、BO3 连续对局与排位规则 -->
+      <section class="tut-card" data-tut-sec="online">
+        <div class="tut-card-hdr rose">
+          <h4 class="tut-card-title"><span class="round-no">04</span>联机大厅、BP 换装、BO3 连续对局与排位规则</h4>
+          <span class="adv-sec-sub">对战 AI / 真人对战双模式 · 最多 4 Bot · 真人 / 人机 / AI 三榜独立</span>
+        </div>
+        <div class="tut-card-body">
+          <div class="tut-grid">
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-info">房间模式与特邀 AI 限制</span></div>
+              <p>联机房间分为<b>对战 AI（红方固定 3 AI · 显示人机 ELO）</b>与<b>真人对战（两队各至少 1 名真人 · 显示真人 ELO）</b>，房主可在房内切换模式（切至对战 AI 需红方无真人；切至真人对战会自动移出特邀 AI）。</p>
+              <p>每房最多 <b>4 个 AI Bot</b>；特邀队伍<b>日冕 / 月蚀</b>仅在对战 AI 模式的红方对手位可用。满 6 席且有非房主超 <b>15 秒未准备</b>会自动移出。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-gold">BO3 连续赛与回放录制</span></div>
+              <p>BO3 系列赛每小局结束后在统计界面停留最多 <b>10 秒</b>后自动换边开下一局，全员点击「开始下一局」可立刻开战；整场结束后回到房间，所有非房主须重新准备。</p>
+              <p>默认不记录回放，勾选「记录并生成本局回放」后赛后可查看或下载回放文件。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-warn">按序排队 &amp; 单号防多开</span></div>
+              <p>仅点击「开始对战」后占用服务器对局配额；满载时严格按先来后到排队开局。正式环境默认禁止同账号多开，新窗口登录会把旧窗口踢回主界面。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">开局 BP 与三榜独立 ELO</span></div>
+              <p>开启 BP 时双方先见初始配装并有 <b>10 秒</b>投票选择 1 名本队换装位，再给被选人最多 <b>10 秒</b>换装。</p>
+              <p>排位分为<b>真人 ELO</b>（仅 6 真人 3v3）、<b>人机 ELO</b>（蓝方含真人对抗红方 3 AI）与 <b>AI Bot 天梯榜</b>（仅 C++ 程序打榜），三榜互不污染。</p>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
-
-    <!-- 1. 核心玩法、胜负与地图机制 -->
-    <section class="tut-card" data-tut-sec="core">
-      <div class="tut-card-hdr">
-        <h4 class="tut-card-title"><span class="round-no">01</span>核心玩法、胜负与地图机制</h4>
-        <span class="adv-sec-sub">积分规则 · 赏金与团灭补偿 · 道具刷新 · 背刺与延迟</span>
-      </div>
-      <div class="tut-card-body">
-        <div class="tut-grid">
-          <div class="tut-box">
-            <div class="tut-box-hdr"><span class="bdg bdg-info">对局与积分</span>胜负判定与占点速率</div>
-            <p>3v3 实时对抗，单局 <b>2.5 分钟</b>（<span class="num-hi">3000 刻</span>，<b>20 刻 = 1 秒</b>），总积分高者胜。支持 BO1 单局与 BO3 换边系列赛。</p>
-            <p>每次击杀敌方基础 <span class="num-hi">+10 分</span>；占领地图上的圆形区域时，按净多人数持续加分：净多 <b>1 / 2 / 3</b> 人分别为每 <b>1.5s / 1.0s / 0.8s</b> 加 1 分。</p>
-          </div>
-          <div class="tut-box">
-            <div class="tut-box-hdr"><span class="bdg bdg-gold">赏金与防滚雪球</span>连杀赏金、复活加速与团灭补偿</div>
-            <p>角色每击杀 1 人赏金 <b>+3 分</b>，在占领区内每存活 <b>6 秒</b> 赏金 <b>+1 分</b>（上限 <span class="num-hi">+15 分</span>），阵亡时击杀方额外获得其赏金。</p>
-            <p>阵亡 <b>5 秒</b>（100 刻）后在出生点随机位置复活，并获得 <b>4 秒 +50% 出征加速</b>（执行攻击/施法或受控即提前结束）；己方三人同时阵亡（团灭）时全队每人额外 <b>+15 SP</b>。</p>
-          </div>
-          <div class="tut-box">
-            <div class="tut-box-hdr"><span class="bdg bdg-ok">地图与道具</span>出生点庇护与河道刷新</div>
-            <p>Default 为原图，Riverside 的占领区偏左，Crosshair 中央有柱体和十字掩体。出生点内拥有 <b>50% 减伤</b>与每秒 <b>30% 最大血量</b>回复。</p>
-            <p>每 <b>30 秒</b>刷新道具：<span class="bdg bdg-ok">生命道具</span> 开局 30s 初刷，拾取者回满血 + 2s 无敌，队友回 30% 最大血量；<span class="bdg bdg-info">充能道具</span> 开局 15s 初刷，拾取者 +30 SP + 4s 不可阻挡，队友 +10 SP。</p>
-          </div>
-          <div class="tut-box">
-            <div class="tut-box-hdr"><span class="bdg bdg-bad">朝向与响应</span>背刺判定与人机延迟</div>
-            <p>来自目标背后 <b>120° 扇形</b>的伤害造成 <span class="num-hi">1.5 倍背刺伤害</span>（护盾存在期间免疫背刺）。</p>
-            <p>AI 操作固定有 <b>3 刻（150ms）</b>指令延迟，真人玩家操作当刻即时生效。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 2. 体型、武器、技能与大招配置 -->
-    <section class="tut-card" data-tut-sec="loadout">
-      <div class="tut-card-hdr gold">
-        <h4 class="tut-card-title"><span class="round-no">02</span>体型、武器、技能与大招配置</h4>
-        <span class="adv-sec-sub">3 体型 · 4 主/副武器 · 3 位移 · 3 防御 · 4 大招</span>
-      </div>
-      <div class="tut-card-body">
-        <div class="tut-subhdr">
-          <span class="tut-subhdr-l">体型选择（3 选 1）</span>
-          <span class="adv-sec-sub">决定最大生命值、基础移速与碰撞半径</span>
-        </div>
-        <div class="tut-tbl-wrap">
-          <table class="st-tbl">
-            <thead>
-              <tr><th>体型</th><th>生命值 (HP)</th><th>移动速度</th><th class="num">碰撞半径</th><th>定位特点</th></tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><span class="bdg bdg-info">重装</span></td>
-                <td><div class="tut-bar-cell"><span><b>150</b> 血</span><div class="st-bar"><i style="width:100%;background:#22c55e"></i></div></div></td>
-                <td><div class="tut-bar-cell"><span>4.0 格/刻</span><div class="st-bar"><i style="width:53.3%;background:#38bdf8"></i></div></div></td>
-                <td class="num"><b>15</b></td>
-                <td>前排承伤与占点核心，容错最高</td>
-              </tr>
-              <tr>
-                <td><span class="bdg bdg-gold">均衡</span></td>
-                <td><div class="tut-bar-cell"><span><b>100</b> 血</span><div class="st-bar"><i style="width:66.7%;background:#22c55e"></i></div></div></td>
-                <td><div class="tut-bar-cell"><span>5.0 格/刻</span><div class="st-bar"><i style="width:66.7%;background:#38bdf8"></i></div></div></td>
-                <td class="num"><b>10</b></td>
-                <td>攻防与机动均衡，适配绝大多数配装</td>
-              </tr>
-              <tr>
-                <td><span class="bdg bdg-warn">轻盈</span></td>
-                <td><div class="tut-bar-cell"><span><b>60</b> 血</span><div class="st-bar"><i style="width:40%;background:#22c55e"></i></div></div></td>
-                <td><div class="tut-bar-cell"><span>7.5 格/刻</span><div class="st-bar"><i style="width:100%;background:#38bdf8"></i></div></div></td>
-                <td class="num"><b>6</b></td>
-                <td>极速拉扯与绕后背刺，弹道规避能力极强</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div class="tut-subhdr">
-          <span class="tut-subhdr-l">主 / 副武器与主武器小技能 (Q)</span>
-          <span class="adv-sec-sub">副手 CD × 2 且无小技能 · 主副共享 0.5s 公共 CD</span>
-        </div>
-        <div class="tut-tbl-wrap">
-          <table class="st-tbl">
-            <thead>
-              <tr><th>武器</th><th>基础数值 / CD</th><th>普攻机制与效果</th><th>主武器小技能 (Q)</th></tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><b>能量弹</b></td>
-                <td class="st-kda">10 伤 · 0.9s<br><span class="st-cc-sub">射程 500 格</span></td>
-                <td>命中减速 <b>20%</b>（1.2s）；目标有盾时，护盾与本体各承伤 <b>50%</b>。</td>
-                <td><span class="bdg bdg-info">过载武器 · 12s</span> 4s 内主普攻伤害升至 14，CD 缩至 <b>0.6s</b>，减速升至 <b>30%</b>。</td>
-              </tr>
-              <tr>
-                <td><b>狙击枪</b></td>
-                <td class="st-kda">21→35 伤 · 2.5s<br><span class="st-cc-sub">射程 480→800 格</span></td>
-                <td>前摇 16 刻，每刻最多转 10°，第 8~15 刻可提前击发，第 16 刻自动击发，主动取消后摇 2 刻；弹速 <b>30→50</b>，命中附带 <b>1.6~4.0s 40% 减疗重伤</b>。</td>
-                <td><span class="bdg bdg-bad">双重射击 · 10s</span> 4s 内下一次主狙射击开启 6 刻二枪准备。第 4~5 刻可提前击发，穿透伤害逐次衰减，威力受首枪蓄力影响。</td>
-              </tr>
-              <tr>
-                <td><b>刀</b></td>
-                <td class="st-kda">35 伤 · 1.8s<br><span class="st-cc-sub">60 格 · 150° 扇形</span></td>
-                <td>前摇 <b>4 刻</b>（移速 ×0.5，每刻最多转 30°，可移动挥刀），对前方 60 格 150° 扇形造成 35 点近战伤害。</td>
-                <td><span class="bdg bdg-warn">强力击 · 8s</span> 强化期移速 +25%，3s 内下次主攻 <b>35 基础伤 + 20 吸血伤</b>，附带 1 刻眩晕、2s 30% 减速并消除范围内敌方普通子弹。</td>
-              </tr>
-              <tr>
-                <td><b>法杖</b></td>
-                <td class="st-kda">8+8% 治疗 · 2.5s<br><span class="st-cc-sub">射程 400 格</span></td>
-                <td>为自身或 400 格内友方回复 <b>8 + 8% 最大血量</b>。</td>
-                <td><span class="bdg bdg-ok">魔能陷阱 · 10s</span> 600 格内 <b>0.5s 延迟</b>后眩晕 <b>32 格半径</b>内敌人 <b>2s</b>。范围内友军解除重伤，回复 10 + 5% 最大血量，移速 +30% 持续 2s。</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div class="tut-subhdr">
-          <span class="tut-subhdr-l">位移、防御与大招配置</span>
-          <span class="adv-sec-sub">位移开启瞬间清除减速 · 大招需 100 SP</span>
-        </div>
-        <div class="tut-tbl-wrap">
-          <table class="st-tbl">
-            <thead>
-              <tr><th>类别</th><th>技能名称</th><th>冷却 / 消耗</th><th>详细效果说明</th></tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><span class="bdg bdg-info">位移</span></td>
-                <td><b>冲刺</b></td>
-                <td class="st-kda">12s CD</td>
-                <td>3 刻位移 <b>60 格</b>，可跨水体，期间及结束后 <b>0.5s 免减速</b>（开启瞬间清除减速，按正向状态加速线性返还至多 50% 冷却）。</td>
-              </tr>
-              <tr>
-                <td><span class="bdg bdg-info">位移</span></td>
-                <td><b>隐匿</b></td>
-                <td class="st-kda">21s CD</td>
-                <td>隐身 <b>4s</b>，攻击/施法/受控显形，可使<b>死亡宣告</b>丢失目标（开启瞬间清除减速）。</td>
-              </tr>
-              <tr>
-                <td><span class="bdg bdg-info">位移</span></td>
-                <td><b>疾行</b></td>
-                <td class="st-kda">21s CD</td>
-                <td><b>5s</b> 内移动速度 <b>+50%</b>（开启瞬间清除减速）。</td>
-              </tr>
-              <tr class="team-sep">
-                <td><span class="bdg bdg-ok">防御</span></td>
-                <td><b>偏转力场</b></td>
-                <td class="st-kda">16s CD</td>
-                <td>延迟 1 刻后展开 <b>0.7s</b> 正面 150° 护盾，移速 -50%，格挡 <b>80% 伤害</b>并反弹常规弹道；正面挡伤结束返还 <b>4s CD</b>；不免疫鬼魅眩晕。</td>
-              </tr>
-              <tr>
-                <td><span class="bdg bdg-ok">防御</span></td>
-                <td><b>应急护盾</b></td>
-                <td class="st-kda">24s CD</td>
-                <td>为 <b>160 格</b>内友方/自身延迟 0.6s 施加 <b>35 点临时盾</b>持续 <b>4s</b>，护盾期间免疫背刺。</td>
-              </tr>
-              <tr>
-                <td><span class="bdg bdg-ok">防御</span></td>
-                <td><b>野蛮生长</b></td>
-                <td class="st-kda">30s CD</td>
-                <td><b>5s</b> 平滑回血：前 3s 本体未扣血且未主动攻击时 <b>16 血/s</b>，否则 <b>10 血/s</b>。</td>
-              </tr>
-              <tr class="team-sep">
-                <td><span class="bdg bdg-gold">大招</span></td>
-                <td><b>致命激光</b></td>
-                <td class="st-kda">100 SP</td>
-                <td><b>1s</b> 蓄力后发射 <b>3s</b> 1400 格穿墙激光，每刻 <b>10 伤</b>并消弹。准备及发射期间每刻可转 0.2°，准备时再次按大招键取消并返还 60 SP。光束为友军加速、充盾，强化己方能量弹。</td>
-              </tr>
-              <tr>
-                <td><span class="bdg bdg-gold">大招</span></td>
-                <td><b>死亡宣告</b></td>
-                <td class="st-kda">100 SP</td>
-                <td><b>1s</b> 前摇锁定 <b>800 格</b>内敌人发射追踪弹，对目标 <b>130 伤</b>，击杀返 <b>50 SP</b>。</td>
-              </tr>
-              <tr>
-                <td><span class="bdg bdg-gold">大招</span></td>
-                <td><b>鬼魅一击</b></td>
-                <td class="st-kda">100 SP</td>
-                <td><b>0.8s</b> 前摇闪现至 <b>600 格</b>内目标身后眩晕 <b>2s</b>（无视偏转），获 <b>至多 4s 移速 +50% 与 50% 吸血</b>，目标死亡提前结束，增益期间击杀奖励为 20 SP。</td>
-              </tr>
-              <tr>
-                <td><span class="bdg bdg-gold">大招</span></td>
-                <td><b>神秘祝福</b></td>
-                <td class="st-kda">100 SP</td>
-                <td>瞬发全队回复 <b>30% 最大血量</b>，指定 <b>600 格</b>内友方解控并获得 <b>5s 不可阻挡与免死</b>。</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="replay-note" style="margin-bottom:0">
-          <b>SP 能量获取</b>：自然回复 <b>1 SP/s</b>、击杀 <b>+5</b>、助攻 <b>+3</b>、己方阵亡全队每人 <b>+6</b>、团灭全队每人额外 <b>+15</b>、大招前摇被打断返还 <b>60 SP</b>。同一目标 <b>20s</b> 内不可被连续指定同一大招。
-        </div>
-      </div>
-    </section>
-
-    <!-- 3. 实机操控、防晕与头像选目标 -->
-    <section class="tut-card" data-tut-sec="control">
-      <div class="tut-card-hdr mint">
-        <h4 class="tut-card-title"><span class="round-no">03</span>实机操控、防晕与头像选目标</h4>
-        <span class="adv-sec-sub">键位可在「设置」中自定义 · 冲刺跟随移动方向</span>
-      </div>
-      <div class="tut-card-body">
-        <div class="tut-key-grid">
-          <div class="tut-key-item"><span>相对镜头移动</span><kbd>WASD</kbd></div>
-          <div class="tut-key-item"><span>转向 / 瞄准</span><kbd>鼠标</kbd></div>
-          <div class="tut-key-item"><span>主武器 / 治疗</span><kbd>左键</kbd></div>
-          <div class="tut-key-item"><span>副武器攻击</span><kbd>右键</kbd></div>
-          <div class="tut-key-item"><span>主武器小技能</span><kbd>Q</kbd></div>
-          <div class="tut-key-item"><span>位移技能</span><kbd>Shift</kbd></div>
-          <div class="tut-key-item"><span>防御技能</span><kbd>E</kbd></div>
-          <div class="tut-key-item"><span>释放大招</span><kbd>R</kbd></div>
-          <div class="tut-key-item"><span>呼出计分板</span><kbd>Tab</kbd></div>
-          <div class="tut-key-item"><span>解锁光标 / 退出</span><kbd>Esc</kbd></div>
-          <div class="tut-key-item"><span>快速锁定目标</span><kbd>1 / 2 / 3</kbd></div>
-          <div class="tut-key-item"><span>冲刺朝向</span><span class="bdg bdg-info">按移动键方向</span></div>
-        </div>
-        <div class="tut-grid">
-          <div class="tut-box">
-            <div class="tut-box-hdr"><span class="bdg bdg-ok">防晕 3D 模式</span>自由指针瞄准 + 边缘步进转向</div>
-            <p>锁定俯仰角与光标自由指向瞄准；仅当指针停留在屏幕<b>左右接近边缘</b>区域（避开底部 HUD 区域）保持 <b>1 秒</b>后触发每次 <b>30°</b> 步进转向，并在随后 3 次内从 1 秒/次逐步加速至 <b>0.5 秒/次</b>。</p>
-            <p>注：使用 <kbd>Shift</kbd> <b>冲刺</b>时朝向当前键盘移动方向，未按移动键时朝瞄准方向。</p>
-          </div>
-          <div class="tut-box">
-            <div class="tut-box-hdr"><span class="bdg bdg-gold">指向性技能辅助</span>鬼魅一击转镜 &amp; 头像选目标</div>
-            <p><b>鬼魅一击</b>成功闪现到目标背后时，镜头会同步一帧朝向目标方便接招。</p>
-            <p>长按指向性技能可预览射程，既可用鼠标直接在战场指点目标，也可移入底部浮现的头像栏或按 <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> 键锁定目标（阵亡 / 隐匿 / 超距目标自动灰显）。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 4. 联机大厅、BP 换装、BO3 连续对局与排位规则 -->
-    <section class="tut-card" data-tut-sec="online">
-      <div class="tut-card-hdr rose">
-        <h4 class="tut-card-title"><span class="round-no">04</span>联机大厅、BP 换装、BO3 连续对局与排位规则</h4>
-        <span class="adv-sec-sub">左右阵营 · 最多 4 Bot · 按序排队 · 真人 / 人机 / AI 三榜独立</span>
-      </div>
-      <div class="tut-card-body">
-        <div class="tut-grid">
-          <div class="tut-box">
-            <div class="tut-box-hdr"><span class="bdg bdg-info">房间、踢人与回放录制</span></div>
-            <p>红蓝左右分栏，每房最多 <b>4 个 AI Bot</b>；仅点击「开始对战」后占用服务器负载。房主可踢出玩家，房间坐满 6 席且有非房主超过 <b>15 秒未准备</b>会自动移出。</p>
-            <p>默认不记录回放，勾选「记录并生成本局回放」后才会在赛后显示查看/下载按钮。</p>
-          </div>
-          <div class="tut-box">
-            <div class="tut-box-hdr"><span class="bdg bdg-gold">BO3 连续赛与整场结束</span></div>
-            <p>BO3 系列赛每小局结束后在统计界面停留最多 <b>10 秒</b>后自动换边开下一局，所有真人玩家都点击「准备下一局」可立即开始。</p>
-            <p>整场 BO1/BO3 结束后没有「再来一局」快捷按钮，回到房间后所有非房主须重新准备。</p>
-          </div>
-          <div class="tut-box">
-            <div class="tut-box-hdr"><span class="bdg bdg-warn">严格按序排队 &amp; 单号防多开</span></div>
-            <p>服务器负载暂满时进入队列，严格按先来后到开局（不跳过队首）。</p>
-            <p>正式环境默认禁止同账号多开网页联机，新窗口登录会把旧窗口踢回主界面。</p>
-          </div>
-          <div class="tut-box">
-            <div class="tut-box-hdr"><span class="bdg bdg-ok">开局 BP 与双榜 ELO</span></div>
-            <p>开启 BP 时双方先见初始配装并有 <b>10 秒</b>投票选择 1 名本队换装位，再给被选人最多 <b>10 秒</b>换装。</p>
-            <p>人类战绩分为<b>真人 ELO</b>（仅 6 真人 3v3）与<b>人机 ELO</b>（仅含真人方对抗 3 名 AI），混合局不计排位；AI Bot 天梯榜绝不被联机真人污染。</p>
-          </div>
-        </div>
-      </div>
-    </section>
 
     <div class="cfoot">
       <button class="btn primary" id="btnTutorialDone" type="button">我明白了</button>
@@ -2142,6 +2770,6 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
   });
 })();
 </script>
-<script type="module" src="./stage/stage.js?v=20261216.1"></script>
+<script type="module" src="./stage/stage.js?v=20261224.5"></script>
 </body>
 </html>

@@ -70,7 +70,47 @@ try {
   assert.match(start.players[3], /望$/);
   const end = await host(null, 'match_over');
   assert.equal(end.normal, true);
-  console.log('Room and match OK', start.teamNames, end.scoreA, end.scoreB);
+  assert.equal(end.ratingDelta?.mode, 'pve');
+  const postPveElo = end.ratingDelta.after;
+  const postPvpElo = Math.round(end.player.pvp.elo);
+
+  // 对战 AI -> 真人对战：直接可切，踢出月蚀，切换显示 ELO 为真人 ELO
+  const switchedPvp = await host({ type: 'set_room_options', roomMode: 'pvp' }, 'room', d => d.room.roomMode === 'pvp');
+  assert.deepEqual(switchedPvp.room.seats.slice(3), [null, null, null]);
+  assert.equal(switchedPvp.room.seats[0].elo, postPvpElo);
+  await host({ type: 'set_seat_bot', slot: 3, botId: 'corona_0' }, 'error');
+  await host({ type: 'set_lineup', botId: 'eclipse_0' }, 'error');
+
+  // 真人对战：红方允许坐真人，且红方有真人时不可切回对战 AI
+  await second({ type: 'select_seat', slot: 3 }, 'room', d => d.room.seats[3]?.name === 'Beta');
+  await host({ type: 'set_room_options', roomMode: 'pve' }, 'error');
+
+  // 真人对战：两队各至少 1 真人才能开局；若全真人在蓝方、红方全 AI 不可开局
+  await second({ type: 'select_seat', slot: 1 }, 'room', d => d.room.seats[1]?.name === 'Beta');
+  await host({ type: 'set_seat_bot', slot: 3, botId: 'baseline' }, 'room');
+  await host({ type: 'set_seat_bot', slot: 4, botId: 'baseline' }, 'room');
+  await host({ type: 'set_seat_bot', slot: 5, botId: 'baseline' }, 'room');
+  await second({ type: 'toggle_ready' }, 'room', d => d.room.seats[1]?.ready);
+  await host({ type: 'start_match' }, 'error');
+
+  // 红方无真人时可切回对战 AI，且显示 ELO 切回人机 ELO
+  const switchedPve = await host({ type: 'set_room_options', roomMode: 'pve' }, 'room', d => d.room.roomMode === 'pve');
+  assert.equal(switchedPve.room.seats[0].elo, postPveElo);
+
+  // 直接创建真人对战房：蓝红各 1 真人 + 4 AI 可正常开局
+  const pvpCreated = await third({ type: 'create_room', roomMode: 'pvp', enableBp: false }, 'room', d => d.room.roomMode === 'pvp');
+  assert.equal(pvpCreated.room.botCount, 0);
+  await second({ type: 'join_room', roomId: pvpCreated.room.id }, 'room');
+  await second({ type: 'select_seat', slot: 3 }, 'room', d => d.room.seats[3]?.name === 'Beta');
+  await third({ type: 'set_seat_bot', slot: 1, botId: 'baseline' }, 'room');
+  await third({ type: 'set_seat_bot', slot: 2, botId: 'baseline' }, 'room');
+  await third({ type: 'set_seat_bot', slot: 4, botId: 'baseline' }, 'room');
+  await third({ type: 'set_seat_bot', slot: 5, botId: 'baseline' }, 'room');
+  await second({ type: 'toggle_ready' }, 'room', d => d.room.seats[3]?.ready);
+  await third({ type: 'start_match' }, 'match_start');
+  await third(null, 'match_over');
+
+  console.log('Room and match OK', start.teamNames, end.scoreA, end.scoreB, 'pveElo:', postPveElo, 'pvpElo:', postPvpElo);
 } finally {
   for (const ws of sockets) ws.terminate();
   server.kill();

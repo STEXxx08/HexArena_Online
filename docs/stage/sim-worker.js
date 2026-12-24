@@ -9,7 +9,7 @@
 //   new Worker('./stage/sim-worker.js', { type: 'module' })
 
 import { maps, validMap, guest } from './roster.mjs';
-import createHexArenaEngine from '../wasm/hexarena_engine.js?v=20261216.1';
+import createHexArenaEngine from '../wasm/hexarena_engine.js?v=20261224.2';
 
 let engine = null;
 let bots = new Array(6).fill(null); // 每个 AI 席位的 Emscripten Bot 实例
@@ -86,7 +86,7 @@ async function loadBuiltinBotFactory(moduleUrl) {
     .replace(/^\.\//, '');
   const resolved = new URL(relFromRoot, SITE_ROOT).href;
   if (botFactoryCache.has(resolved)) return botFactoryCache.get(resolved);
-  const mod = await import(resolved + '?v=20261215.4');
+  const mod = await import(resolved + '?v=20261224.2');
   const factory = mod.default || mod.createHexArenaBot;
   if (typeof factory !== 'function') {
     throw new Error(`无效的陪练模块: ${moduleUrl}`);
@@ -119,10 +119,13 @@ async function spawnBotInstance(slotCfg) {
     factory = await loadBuiltinBotFactory(url);
   }
   // INVOKE_RUN=1 时，main() 在首次读 stdin 时通过 Asyncify 自动挂起并让 factory() resolve 返回实例
-  return await factory({
-    locateFile: (path, prefix) => `${prefix}${path}?v=20261215.4`,
+  const modOpts = {
     printErr: (txt) => self.postMessage({ type: 'bot_stderr', text: String(txt) }),
-  });
+  };
+  if (!slotCfg.customCode) {
+    modOpts.locateFile = (path, prefix) => (/^(data:|blob:|https?:)/.test(path) ? path : `${prefix}${path}?v=20261224.2`);
+  }
+  return await factory(modOpts);
 }
 
 function cleanupBots() {
@@ -176,7 +179,7 @@ async function startMatch(cfg) {
 
   if (!engine) {
     engine = await createHexArenaEngine({
-      locateFile: (path, prefix) => `${prefix}${path}?v=20261216.1`,
+      locateFile: (path, prefix) => `${prefix}${path}?v=20261224.2`,
     });
   }
   if (matchActive) {

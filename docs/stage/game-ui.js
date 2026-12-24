@@ -15,7 +15,7 @@ import {
   savePlayerState,
   updateLoadoutPreset,
 } from './player-store.js?v=20261207.8';
-import { maps, guest, locked, side, individual, teamOnly } from './roster.mjs?v=20261215.5';
+import { maps, guest, locked, side, individual, teamOnly } from './roster.mjs?v=20261224.1';
 import { BUILTIN_CHARACTER_MAP } from './voxel-characters.js';
 
 const $ = (id) => document.getElementById(id);
@@ -202,6 +202,7 @@ export function setScreen(mode) {
   document.body.classList.toggle('live-mode', mode === 'live');
   if (mode !== 'live') {
     document.body.classList.remove('show-roster');
+    document.body.classList.remove('hide-live-topbar');
   }
   const emptyEl = $('empty');
   if (emptyEl) emptyEl.style.display = mode === 'home' ? 'flex' : '';
@@ -936,6 +937,7 @@ function initOnlineLobbyUI(hooks) {
   let myConnId = null;
   let idleTimer = null;
   let kickCountdownTimer = null;
+  const seatBotDrafts = new Array(6).fill('');
 
   function showPopupAlert(text, title = '⚠ 提示') {
     const am = $('alertModal');
@@ -1118,11 +1120,14 @@ function initOnlineLobbyUI(hooks) {
         titleRow.className = 'rm-title-row';
         const title = document.createElement('strong');
         title.textContent = r.name;
+        const modeBdg = document.createElement('span');
+        modeBdg.className = `bdg ${r.roomMode === 'pvp' ? 'bdg-gold' : 'bdg-info'}`;
+        modeBdg.textContent = r.roomMode === 'pvp' ? '真人对战' : '对战 AI';
         const badge = document.createElement('span');
         const isFull = r.joinable === false || (r.humanCount + r.botCount) >= 6;
         badge.className = `bdg ${isFull ? 'bdg-mute' : 'bdg-ok'}`;
         badge.textContent = isFull ? '已满员' : '等待加入';
-        titleRow.append(title, badge);
+        titleRow.append(title, modeBdg, badge);
 
         const meta = document.createElement('div');
         meta.className = 'rm-meta';
@@ -1161,11 +1166,14 @@ function initOnlineLobbyUI(hooks) {
       dot.className = 'live-dot';
       const title = document.createElement('strong');
       title.textContent = r.name;
+      const modeBdg = document.createElement('span');
+      modeBdg.className = `bdg ${r.roomMode === 'pvp' ? 'bdg-gold' : 'bdg-info'}`;
+      modeBdg.textContent = r.roomMode === 'pvp' ? '真人对战' : '对战 AI';
       const ph = playingPhaseBadge(r);
       const badge = document.createElement('span');
       badge.className = `bdg ${ph.cls}`;
       badge.textContent = ph.text;
-      titleRow.append(dot, title, badge);
+      titleRow.append(dot, title, modeBdg, badge);
       if (r.seriesMode === 'bo3' && r.series) {
         const serBdg = document.createElement('span');
         serBdg.className = 'bdg bdg-mute';
@@ -1249,7 +1257,8 @@ function initOnlineLobbyUI(hooks) {
         }
       } else if (seat?.type === 'human') {
         const hostTag = seat.connId === room.hostConnId ? ' (房主)' : '';
-        infoSpan.append(` · ${seat.name} [${seat.elo || 1500}]${hostTag}`);
+        const eloTag = room.roomMode === 'pve' ? '人机' : '真人';
+        infoSpan.append(` · ${seat.name} [${eloTag} ${seat.elo || 1500}]${hostTag}`);
         if (seat.loadout) {
           const loDiv = document.createElement('div');
           loDiv.className = 'seat-loadout';
@@ -1286,21 +1295,30 @@ function initOnlineLobbyUI(hooks) {
           takeBtn.className = 'btn';
           takeBtn.style.padding = '2px 8px';
           takeBtn.style.fontSize = '11px';
-          takeBtn.disabled = locked(room.seats, s);
+          takeBtn.disabled = locked(room.seats, s, room.roomMode);
           takeBtn.textContent = takeBtn.disabled ? '仅限 AI' : '坐下';
           takeBtn.addEventListener('click', () => client?.selectSeat(s));
           actDiv.appendChild(takeBtn);
 
           if (isHost && room.botCount < room.maxBotsPerRoom) {
             const botSel = document.createElement('select');
+            const allowGuest = room.roomMode === 'pve' && s >= 3;
             for (const bc of botChoices) {
               if (!individual(bc, s)) continue;
-              if (guest(bc.id) && side(room.seats, s).some(p => p?.type === 'human')) continue;
+              if (guest(bc.id) && !allowGuest) continue;
               const op = document.createElement('option');
               op.value = bc.id;
               op.textContent = guest(bc.id) ? '日冕（仅对手）' : bc.name;
               botSel.appendChild(op);
             }
+            if (seatBotDrafts[s] && [...botSel.options].some((o) => o.value === seatBotDrafts[s])) {
+              botSel.value = seatBotDrafts[s];
+            } else {
+              seatBotDrafts[s] = botSel.value;
+            }
+            botSel.addEventListener('change', () => {
+              seatBotDrafts[s] = botSel.value;
+            });
             const addBtn = document.createElement('button');
             addBtn.type = 'button';
             addBtn.className = 'btn gold';
@@ -1324,6 +1342,7 @@ function initOnlineLobbyUI(hooks) {
     $('olLobbyView').style.display = room ? 'none' : '';
     $('olRoomView').style.display = room ? '' : 'none';
     if (roomChanged) {
+      seatBotDrafts.fill('');
       $('olRoomChatList').replaceChildren();
       $('olRoomChatInput').value = '';
       $(room ? 'olRoomChatMount' : 'olLobbyChatMount').append($('olChatBox'));
@@ -1345,9 +1364,12 @@ function initOnlineLobbyUI(hooks) {
     const isHost = room.hostConnId === myConnId;
     const isQueued = room.phase === 'queued';
     const inLobby = !room.inGame && (room.phase || 'lobby') === 'lobby';
+    const isPve = (room.roomMode || 'pve') === 'pve';
     $('olCurRoomName').textContent = room.name;
     $('olSideA').textContent = '蓝方 · ' + (room.teamNames?.[0] || 'A 队');
     $('olSideB').textContent = '红方 · ' + (room.teamNames?.[1] || 'B 队');
+    if ($('olSideASub')) $('olSideASub').textContent = isPve ? '真人阵营 · 人机 ELO' : '左侧阵营 · 真人 ELO';
+    if ($('olSideBSub')) $('olSideBSub').textContent = isPve ? 'AI 对手阵营' : '右侧阵营 · 真人 ELO';
     const mySide = Math.floor(room.seats.findIndex(s => s?.connId === myConnId) / 3);
     $('olRename').hidden = !inLobby || room.series?.active || mySide < 0;
     $('olRename').style.display = $('olRename').hidden ? 'none' : 'flex';
@@ -1357,7 +1379,7 @@ function initOnlineLobbyUI(hooks) {
       nameBox.dataset.side = mySide;
     }
     $('olInRoomMap').value = room.mapId || 'default';
-    $('olCurRoomMeta').textContent = `${maps[room.mapId] || 'Default'} · ${room.seriesMode === 'bo3' ? 'BO3 系列赛' : 'BO1 单局'} · ${room.steps || 3000}刻 · ${room.enableBp ? 'BP开启' : '无BP'}`;
+    $('olCurRoomMeta').textContent = `${isPve ? '对战 AI' : '真人对战'} · ${maps[room.mapId] || 'Default'} · ${room.seriesMode === 'bo3' ? 'BO3 系列赛' : 'BO1 单局'} · ${room.steps || 3000}刻 · ${room.enableBp ? 'BP开启' : '无BP'}`;
     $('olBotCountBadge').textContent = `Bot: ${room.botCount} / ${room.maxBotsPerRoom}`;
 
     if ($('olQueueBanner')) {
@@ -1372,6 +1394,12 @@ function initOnlineLobbyUI(hooks) {
 
     if ($('olHostControls')) {
       $('olHostControls').style.display = isHost && inLobby && !room.series?.active ? 'flex' : 'none';
+      if ($('olInRoomMode')) $('olInRoomMode').value = isPve ? 'pve' : 'pvp';
+      if ($('olPresetWholeWrap')) $('olPresetWholeWrap').style.display = isPve ? '' : 'none';
+      if ($('olPresetBotWrap')) $('olPresetBotWrap').style.display = isPve ? '' : 'none';
+      if ($('btnOlPreset2v3')) $('btnOlPreset2v3').style.display = isPve ? '' : 'none';
+      if ($('btnOlPreset3v3')) $('btnOlPreset3v3').style.display = isPve ? '' : 'none';
+      if ($('btnOlPresetPvp6')) $('btnOlPresetPvp6').style.display = isPve ? 'none' : '';
       if ($('olInRoomSeries')) $('olInRoomSeries').value = room.seriesMode;
       if ($('olInRoomSteps')) $('olInRoomSteps').value = String(room.steps || 3000);
       if ($('olInRoomBp')) $('olInRoomBp').checked = Boolean(room.enableBp);
@@ -1554,6 +1582,9 @@ function initOnlineLobbyUI(hooks) {
         hooks.onOnlineMatchOver?.(res);
       },
       onError: (msg) => {
+        if (currentRoom && $('olInRoomMode')) {
+          $('olInRoomMode').value = currentRoom.roomMode || 'pve';
+        }
         setMsg(msg, true);
         showPopupAlert(msg, '⚠ 操作失败');
       },
@@ -1673,26 +1704,31 @@ function initOnlineLobbyUI(hooks) {
   for (const id of ['olRoomWhole', 'olPresetWhole']) {
     $(id).addEventListener('change', populateRoomBotSelectors);
   }
-  $('olRoomPreset').addEventListener('change', () => {
-    const pvp = $('olRoomPreset').value === 'pvp6';
+  function syncCreateRoomModeUI() {
+    const pvp = $('olRoomMode')?.value === 'pvp';
+    if ($('olRoomPreset')) $('olRoomPreset').disabled = pvp;
     $('olRoomWhole').disabled = $('olRoomBotId').disabled = pvp;
     if (pvp) $('olRoomWhole').checked = false;
     populateRoomBotSelectors();
-  });
+  }
+  $('olRoomMode')?.addEventListener('change', syncCreateRoomModeUI);
+  syncCreateRoomModeUI();
   $('olPresetBot').addEventListener('change', () => {
     if ($('olPresetWhole').checked && $('olPresetBot').value) client?.setLineup($('olPresetBot').value);
   });
   $('btnOlCreate')?.addEventListener('click', () => {
-    if ($('olRoomWhole').checked && !$('olRoomBotId').value) return showPopupAlert('请先选择整队。');
-    $('olPresetWhole').checked = $('olRoomWhole').checked;
+    const roomMode = $('olRoomMode')?.value === 'pvp' ? 'pvp' : 'pve';
+    if (roomMode === 'pve' && $('olRoomWhole').checked && !$('olRoomBotId').value) return showPopupAlert('请先选择整队。');
+    $('olPresetWhole').checked = roomMode === 'pve' && $('olRoomWhole').checked;
     populateRoomBotSelectors();
-    $('olPresetBot').value = $('olRoomBotId').value;
+    if (roomMode === 'pve') $('olPresetBot').value = $('olRoomBotId').value;
     client?.createRoom({
+      roomMode,
       teamName: $('olRoomTeamName').value,
       mapId: $('olRoomMap').value,
       name: ($('olRoomTitle')?.value || '欢乐竞技房').trim().slice(0, 20),
-      preset: $('olRoomPreset')?.value || 'coop3v3',
-      wholeTeam: $('olRoomWhole').checked,
+      preset: roomMode === 'pvp' ? 'pvp6' : ($('olRoomPreset')?.value || 'coop3v3'),
+      wholeTeam: roomMode === 'pve' && $('olRoomWhole').checked,
       botId: $('olRoomBotId')?.value || 'baseline',
       seriesMode: $('olRoomSeries')?.value || 'bo1',
       steps: parseInt($('olRoomSteps')?.value, 10) || 3000,
@@ -1708,9 +1744,29 @@ function initOnlineLobbyUI(hooks) {
   $('btnOlCancelQueue')?.addEventListener('click', () => client?.cancelQueue());
   $('btnOlNextGame')?.addEventListener('click', () => client?.startNextSeriesGame());
   $('btnOlAbortSeries')?.addEventListener('click', () => client?.abortSeries());
-  $('btnOlReady')?.addEventListener('click', () => client?.toggleReady(getMyOnlineProfile()));
-  $('btnOlStart')?.addEventListener('click', () => client?.startRoomMatch());
+  $('btnOlReady')?.addEventListener('click', () => {
+    hooks.requestMobileFullscreen?.();
+    client?.toggleReady(getMyOnlineProfile());
+  });
+  $('btnOlStart')?.addEventListener('click', () => {
+    hooks.requestMobileFullscreen?.();
+    client?.startRoomMatch();
+  });
 
+  const setTutorialDepth = (depth = 'brief') => {
+    const isDetail = depth === 'detail';
+    const toggle = $('tutDepthToggle');
+    if (toggle) {
+      for (const btn of toggle.querySelectorAll('[data-tut-depth]')) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.tutDepth === (isDetail ? 'detail' : 'brief')));
+      }
+    }
+    if ($('tutBriefView')) $('tutBriefView').hidden = isDetail;
+    if ($('tutDetailView')) $('tutDetailView').hidden = !isDetail;
+    if ($('tutTabs')) $('tutTabs').hidden = !isDetail;
+    const panel = $('tutorialModal')?.querySelector('.panel');
+    if (panel) panel.scrollTop = 0;
+  };
   const setTutorialTab = (tab = 'all') => {
     const tabs = $('tutTabs');
     if (tabs) {
@@ -1718,17 +1774,18 @@ function initOnlineLobbyUI(hooks) {
         btn.setAttribute('aria-pressed', String(btn.dataset.tutTab === tab));
       }
     }
-    const modal = $('tutorialModal');
-    if (modal) {
-      for (const sec of modal.querySelectorAll('[data-tut-sec]')) {
+    const detail = $('tutDetailView');
+    if (detail) {
+      for (const sec of detail.querySelectorAll('[data-tut-sec]')) {
         sec.hidden = tab !== 'all' && sec.dataset.tutSec !== tab;
       }
-      const panel = modal.querySelector('.panel');
-      if (panel) panel.scrollTop = 0;
     }
+    const panel = $('tutorialModal')?.querySelector('.panel');
+    if (panel) panel.scrollTop = 0;
   };
   $('btnEmptyTutorial')?.addEventListener('click', () => {
     setTutorialTab('all');
+    setTutorialDepth('brief');
     $('tutorialModal')?.classList.add('on');
   });
   $('btnTutorialClose')?.addEventListener('click', () => $('tutorialModal')?.classList.remove('on'));
@@ -1736,12 +1793,25 @@ function initOnlineLobbyUI(hooks) {
   $('tutorialModal')?.addEventListener('click', (e) => {
     if (e.target === $('tutorialModal')) $('tutorialModal')?.classList.remove('on');
   });
+  $('tutDepthToggle')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-tut-depth]');
+    if (btn) setTutorialDepth(btn.dataset.tutDepth);
+  });
   $('tutTabs')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-tut-tab]');
     if (btn) setTutorialTab(btn.dataset.tutTab);
   });
 
   $('olRenameBtn').addEventListener('click', () => client?.setTeamName($('olInRoomTeamName').value));
+  $('olInRoomMode')?.addEventListener('change', () => {
+    const nextMode = $('olInRoomMode').value;
+    if (nextMode === 'pve' && currentRoom && side(currentRoom.seats, 3).some((s) => s?.type === 'human')) {
+      $('olInRoomMode').value = currentRoom.roomMode || 'pvp';
+      showPopupAlert('切换到对战 AI 模式需要红方没有真人玩家。', '⚠ 无法切换模式');
+      return;
+    }
+    client?.setRoomOptions({ roomMode: nextMode });
+  });
   $('olInRoomMap').addEventListener('change', () => client?.setRoomOptions({ mapId: $('olInRoomMap').value }));
   $('olInRoomSeries')?.addEventListener('change', () => {
     client?.setRoomOptions({ seriesMode: $('olInRoomSeries').value });
@@ -2449,12 +2519,45 @@ export function initGameUI(hooks) {
     renderKeybindList();
   }, true);
 
+  function syncFullscreenButtons() {
+    const active = Boolean(hooks.isFullscreenActive?.());
+    if ($('btnEmptyFull')) $('btnEmptyFull').textContent = active ? '🗗 退出全屏' : '⛶ 全屏模式';
+    if ($('btnSetFull')) $('btnSetFull').textContent = active ? '🗗 退出全屏' : '⛶ 进入全屏';
+  }
+  document.addEventListener('fullscreenchange', syncFullscreenButtons);
+  document.addEventListener('webkitfullscreenchange', syncFullscreenButtons);
+  syncFullscreenButtons();
+
+  function syncMobileSettingsUI() {
+    const cfg = hooks.getMobileCfg?.();
+    if (!cfg) return;
+    if ($('setMobCamPreset')) $('setMobCamPreset').value = cfg.camPreset || 'mid';
+    if ($('setMobLockPitch')) $('setMobLockPitch').checked = Boolean(cfg.lockCamPitch);
+    if ($('setMobLockYaw')) $('setMobLockYaw').checked = Boolean(cfg.lockCamYaw);
+    if ($('setMobLayoutPreset')) $('setMobLayoutPreset').value = cfg.layoutPreset || 'fan';
+    const joyPct = Math.round((cfg.joyScale || 1) * 100);
+    if ($('setMobJoyScale')) $('setMobJoyScale').value = String(joyPct);
+    if ($('setMobJoyScaleVal')) $('setMobJoyScaleVal').textContent = `${joyPct}%`;
+    const skPct = Math.round((cfg.skillScale || 1) * 100);
+    if ($('setMobSkillScale')) $('setMobSkillScale').value = String(skPct);
+    if ($('setMobSkillScaleVal')) $('setMobSkillScaleVal').textContent = `${skPct}%`;
+    if ($('setMobAimPad')) $('setMobAimPad').value = String(cfg.aimPadRadius || 78);
+    if ($('setMobAimPadVal')) $('setMobAimPadVal').textContent = `${cfg.aimPadRadius || 78}px`;
+    if ($('setMobDeadzone')) $('setMobDeadzone').value = String(cfg.dragDeadzone || 22);
+    if ($('setMobDeadzoneVal')) $('setMobDeadzoneVal').textContent = `${cfg.dragDeadzone || 22}px`;
+  }
+
   function syncSettingsControls() {
     if ($('setFpsSel') && $('fpsSel')) $('setFpsSel').value = $('fpsSel').value;
     if ($('setVolume') && $('volume')) $('setVolume').value = $('volume').value;
     if ($('setMuteBtn') && $('btnMute')) $('setMuteBtn').textContent = $('btnMute').textContent;
     if ($('setComfortChk')) $('setComfortChk').checked = Boolean(hooks.getComfortMode?.());
     if ($('setTargetHudChk')) $('setTargetHudChk').checked = Boolean(hooks.getTargetHudEnabled?.() ?? true);
+    if ($('setPcSniperMode')) $('setPcSniperMode').value = hooks.getPcSniperMode?.() || 'hold';
+    if ($('setInputMode')) $('setInputMode').value = hooks.getInputModePref?.() || 'auto';
+    if ($('setPerfMode')) $('setPerfMode').value = hooks.getPerfModePref?.() || 'auto';
+    syncFullscreenButtons();
+    syncMobileSettingsUI();
   }
 
   function openSettings() {
@@ -2540,6 +2643,64 @@ export function initGameUI(hooks) {
   });
   $('setTargetHudChk')?.addEventListener('change', () => {
     hooks.setTargetHudEnabled?.($('setTargetHudChk').checked);
+  });
+  $('setInputMode')?.addEventListener('change', () => {
+    hooks.setInputModePref?.($('setInputMode').value);
+    syncMobileSettingsUI();
+  });
+  $('setPerfMode')?.addEventListener('change', () => {
+    hooks.setPerfModePref?.($('setPerfMode').value);
+  });
+  $('btnEmptyFull')?.addEventListener('click', () => {
+    hooks.toggleFullscreen?.();
+    setTimeout(syncFullscreenButtons, 80);
+  });
+  $('btnSetFull')?.addEventListener('click', () => {
+    hooks.toggleFullscreen?.();
+    setTimeout(syncFullscreenButtons, 80);
+  });
+  $('setPcSniperMode')?.addEventListener('change', () => {
+    hooks.setPcSniperMode?.($('setPcSniperMode').value);
+  });
+  $('setMobLockPitch')?.addEventListener('change', () => {
+    hooks.setMobileCfg?.({ lockCamPitch: $('setMobLockPitch').checked });
+    syncMobileSettingsUI();
+  });
+  $('setMobLockYaw')?.addEventListener('change', () => {
+    hooks.setMobileCfg?.({ lockCamYaw: $('setMobLockYaw').checked });
+    syncMobileSettingsUI();
+  });
+  $('setMobCamPreset')?.addEventListener('change', () => {
+    hooks.setMobileCfg?.({ camPreset: $('setMobCamPreset').value });
+    syncMobileSettingsUI();
+  });
+  $('setMobLayoutPreset')?.addEventListener('change', () => {
+    const v = $('setMobLayoutPreset').value;
+    hooks.setMobileCfg?.(v === 'custom' ? { layoutPreset: 'custom' } : { layoutPreset: v });
+    syncMobileSettingsUI();
+  });
+  $('setMobJoyScale')?.addEventListener('input', () => {
+    hooks.setMobileCfg?.({ joyScale: Number($('setMobJoyScale').value) / 100 });
+    syncMobileSettingsUI();
+  });
+  $('setMobSkillScale')?.addEventListener('input', () => {
+    hooks.setMobileCfg?.({ skillScale: Number($('setMobSkillScale').value) / 100 });
+    syncMobileSettingsUI();
+  });
+  $('setMobAimPad')?.addEventListener('input', () => {
+    hooks.setMobileCfg?.({ aimPadRadius: Number($('setMobAimPad').value) });
+    syncMobileSettingsUI();
+  });
+  $('setMobDeadzone')?.addEventListener('input', () => {
+    hooks.setMobileCfg?.({ dragDeadzone: Number($('setMobDeadzone').value) });
+    syncMobileSettingsUI();
+  });
+  $('btnMobEditLayout')?.addEventListener('click', () => {
+    hooks.openMobileLayoutEditor?.(() => syncMobileSettingsUI());
+  });
+  $('btnMobResetCfg')?.addEventListener('click', () => {
+    hooks.resetMobileCfg?.();
+    syncMobileSettingsUI();
   });
 
   $('btnInGameRoster')?.addEventListener('click', () => toggleInGameRoster());

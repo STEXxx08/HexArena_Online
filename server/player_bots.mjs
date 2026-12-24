@@ -332,7 +332,7 @@ export function startPlayerBots(
   }
 
   function joinRoom(conn, room) {
-    const emptyIdx = room.seats.findIndex((seat) => seat === null);
+    const emptyIdx = room.seats.findIndex((seat, i) => seat === null && !locked(room.seats, i, room.roomMode));
     if (emptyIdx < 0) return false;
     conn.dispatch({
       type: 'join_room',
@@ -472,7 +472,7 @@ export function startPlayerBots(
     const activeJoinRoomIds = new Set();
     for (const room of rooms.values()) {
       if (!isWaiting(room) || isRoomWindingDown(room)) continue;
-      const emptySeats = room.seats.filter((seat, i) => seat === null && !locked(room.seats, i)).length;
+      const emptySeats = room.seats.filter((seat, i) => seat === null && !locked(room.seats, i, room.roomMode)).length;
       if (emptySeats <= 0) continue;
 
       activeJoinRoomIds.add(room.id);

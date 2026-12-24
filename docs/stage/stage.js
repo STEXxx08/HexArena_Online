@@ -1,7 +1,7 @@
 // HexArena 3v3 · Three.js 明亮草地木箱风 3D 渲染器、双持体素武器动画与平滑多视角转播
 // 世界坐标转换：1 米 = 40 格 = 4000 毫格；wx = x / 4000，wz = y / 4000，Y 轴向上。
 
-import { individual, guest, lineupMember, lineupName, memberName, teamName } from './roster.mjs?v=20261215.5';
+import { individual, guest, lineupMember, lineupName, memberName, teamName } from './roster.mjs?v=20261224.1';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -22,13 +22,19 @@ import {
 } from './voxel-characters.js';
 import {
   createLiveTransport, OnlineRoomClient, downloadReplayFile, readLocalBotFile,
-} from './live-transport.js?v=20261215.5';
+} from './live-transport.js?v=20261224.2';
 import {
   closeBpModal, getCharSpecById, getKeybinds, hideMatchEndOverlay, initGameUI,
   isKeyFor, isMoveKey, isRemappingKey, openBpSwap, openBpVote, setScreen,
   showMatchEndOverlay, toggleInGameRoster, updateHeroActionBar,
-} from './game-ui.js?v=20261215.5';
+} from './game-ui.js?v=20261224.5';
 import { loadAllLocalBots, loadPlayerState } from './player-store.js?v=20261207.8';
+import {
+  DEFAULT_MOBILE_CFG, MOBILE_CAM_PRESETS, MobileControlsController, bindMultiTouchTap, detectMobileDevice,
+  isFullscreenActive, loadInputModePref, saveInputModePref, loadPerfModePref, savePerfModePref,
+  loadMobileCfg, saveMobileCfg, resolveTouchMode, resolveLowPerfMode, requestMobileFullscreen,
+  toggleMobileFullscreen,
+} from './mobile-controls.js?v=20261224.5';
 
 let liveTransport = null;
 let activeOnlineClient = null;
@@ -147,8 +153,11 @@ const mainShadowLight = makeShadowLight(0xfff8e7, 2.1, [-18, 36, 16], true);
 const fillShadowLight = makeShadowLight(0xdbeafe, 0.78, [22, 26, -16], false);
 
 function applyLiveRenderQuality(isLive) {
+  const lowPerf = !IS_RENDER_URL && Boolean(liveState?.lowPerfMode);
+  renderer.shadowMap.enabled = !lowPerf;
+  mainShadowLight.castShadow = !lowPerf;
   fillShadowLight.castShadow = false;
-  const maxDpr = IS_RENDER_URL ? 2 : 1.5;
+  const maxDpr = IS_RENDER_URL ? 2 : (lowPerf ? 1.25 : 1.5);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
   resize();
 }
@@ -2575,6 +2584,7 @@ const LIVE_MIN_PITCH = 0.32;     // 低仰角开阔视野，同时相机高于�
 const LIVE_MAX_PITCH = 0.91;     // 俯视控制极限，仍保留足够前方视野并可脚边施法
 const LIVE_DEFAULT_PITCH = 0.52; // ~30°
 const LIVE_COMFORT_PITCH = 0.52; // ~30°，防晕 3D 模式锁定俯仰角，平稳无上下晃动
+const LIVE_MOBILE_PITCH = 0.98;  // ~56°，移动端荒野乱斗式固定俯视角
 const COMFORT_EDGE_ZONE = 0.12;        // 左右屏幕各 12% 接近边缘区域触发转向
 const COMFORT_BOTTOM_EXCLUDE = 0.86;   // 屏幕底部 14%（含 HUD 与头像栏）不触发转向
 const COMFORT_SNAP_ANGLE = Math.PI / 6; // 防晕模式：每次步进转动 30°
@@ -2599,6 +2609,10 @@ function liveForwardYaw(slot) {
 }
 
 function liveDefaultPitch() {
+  if (liveState.touchMode) {
+    const preset = MOBILE_CAM_PRESETS[mobileCtrl?.getConfig()?.camPreset] || MOBILE_CAM_PRESETS.mid;
+    return preset.pitch;
+  }
   return liveState.comfortMode ? LIVE_COMFORT_PITCH : LIVE_DEFAULT_PITCH;
 }
 
@@ -2625,14 +2639,30 @@ function spectatorFollowZoom(st, idx, zone) {
 
 // 正常观战 / 高光受害者 POV 共用机位：固定从本方半场斜上方俯瞰，只跟随位置、不随角色朝向旋转。
 // pull∈[0,1]：被观战者阵亡时平滑拉远，焦点移向存活选手重心让观众看到其余战斗，复活后拉回。
-function computeFollowView(st, idx, pull, yaw = null, pitch = null, comfort = false) {
+function computeFollowView(st, idx, pull, yaw = null, pitch = null, comfort = false, touchTopDown = false) {
   const u = st.units[idx];
   const ux = wx(u.x), uz = wz(u.y);
   const zSign = idx < 3 ? -1 : 1;
   let tx = ux, ty = 0.6, tz = uz - zSign * 2.0;
   // 俯角略压低（~33°），更好展示角色前方视野与战场纵深
   let ox = 0, oy = 11.0, oz = zSign * 17.0;
-  if (yaw != null) {
+  if (touchTopDown) {
+    // 移动端俯视角（近/中/远三档）：按 lockCamYaw / lockCamPitch 决定是否跟随当前旋转角
+    const mCfg = mobileCtrl?.getConfig();
+    const fYaw = (!mCfg?.lockCamYaw && yaw != null) ? yaw : liveForwardYaw(idx);
+    const camCfg = MOBILE_CAM_PRESETS[mCfg?.camPreset] || MOBILE_CAM_PRESETS.mid;
+    const pAng = (!mCfg?.lockCamPitch && pitch != null) ? clamp(pitch, LIVE_MIN_PITCH, 1.18) : camCfg.pitch;
+    const aspectBoost = clamp(1.45 / Math.max(0.55, camera.aspect || 1.77), 1.0, 1.75);
+    const dist = camCfg.dist * aspectBoost;
+    const horiz = Math.cos(pAng) * dist;
+    const ahead = camCfg.ahead;
+    ty = 0.55;
+    oy = Math.sin(pAng) * dist;
+    ox = -Math.cos(fYaw) * horiz;
+    oz = -Math.sin(fYaw) * horiz;
+    tx = ux + Math.cos(fYaw) * ahead;
+    tz = uz + Math.sin(fYaw) * ahead;
+  } else if (yaw != null) {
     // 手操模式：机位受鼠标 yaw/pitch 控制；防晕 3D 模式锁定俯仰角并保持角色居中、视野稳定
     const dist = 20.0;
     const pAng = comfort ? LIVE_COMFORT_PITCH : clamp(pitch ?? LIVE_DEFAULT_PITCH, LIVE_MIN_PITCH, LIVE_MAX_PITCH);
@@ -2919,6 +2949,11 @@ function updateCamera(st, tau, dtReal, camOverride) {
   const liveFollow = liveState.active && !activeReplayMeta && mode.startsWith('follow') &&
     parseInt(mode.slice(6), 10) === liveState.humanSlot;
   if (liveFollow) {
+    if (liveState.touchMode) {
+      const mCfg = mobileCtrl?.getConfig();
+      if (mCfg?.lockCamYaw) liveState.camYaw = liveForwardYaw(liveState.humanSlot);
+      if (mCfg?.lockCamPitch) liveState.camPitch = liveDefaultPitch();
+    }
     camState.followYaw = liveState.camYaw;
   }
 
@@ -2967,7 +3002,7 @@ function updateCamera(st, tau, dtReal, camOverride) {
     const isHumanLive = liveFollow && idx === liveState.humanSlot;
     const yaw = isHumanLive ? liveState.camYaw : null;
     const pitch = isHumanLive ? liveState.camPitch : null;
-    const fv = computeFollowView(st, idx, camState.followPull, yaw, pitch, isHumanLive && liveState.comfortMode);
+    const fv = computeFollowView(st, idx, camState.followPull, yaw, pitch, isHumanLive && liveState.comfortMode, isHumanLive && liveState.touchMode);
     desiredTarget.set(fv.tx, fv.ty, fv.tz);
     desiredPos.set(fv.px, fv.py, fv.pz);
   }
@@ -3056,6 +3091,7 @@ function updateUI(st, tau) {
   if (liveState.active && R) {
     const isSpec = liveState.humanSlot < 0;
     updateHeroActionBar(isSpec ? null : R.players[liveState.humanSlot], isSpec ? null : st.units[liveState.humanSlot], isSpec);
+    mobileCtrl?.updateHud(isSpec ? null : R.players[liveState.humanSlot], isSpec ? null : st.units[liveState.humanSlot], isSpec);
   }
 
   $('scoreA').textContent = st.scoreA;
@@ -3583,7 +3619,7 @@ function renderAt(tau, camOverride = null, dtReal = 0.016, audioRate = 0) {
   updateActionRange(st);
   if (audioRate > 0) advanceStageAudio(ti, audioRate);
   updateUI(st, tau);
-  if (liveState.active) {
+  if (liveState.active || liveState.lowPerfMode) {
     renderer.render(scene, camera);
   } else {
     grade.uniforms.uSeed.value = ti % 997;
@@ -3854,12 +3890,20 @@ const liveState = {
   aimDist: livePitchToAimDist(LIVE_DEFAULT_PITCH),
   wasAlive: true,
   pointerLocked: false,
+  touchMode: false,
+  lowPerfMode: false,
+  inputModePref: loadInputModePref(),
+  perfModePref: loadPerfModePref(),
+  touchAimMdeg: 0,
   comfortMode: false,
   comfortTurnTimer: 0,
   comfortTurnDir: 0,
   comfortTurnCount: 0,
   snapCamOnce: false,
   targetHudEnabled: true,
+  pcSniperMode: 'hold',
+  pcSniperHold: null,
+  pcPendingSniperEarly: null,
   lastUnlockWall: 0,
   aimReady: false,
   lastMoveSent: '',
@@ -3908,7 +3952,19 @@ const previewBeamMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THRE
 const previewBeam = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.11), previewBeamMat);
 previewBeam.rotation.x = -Math.PI / 2;
 previewBeam.position.y = 0.06;
-previewGrp.add(previewFloor, previewRangeRing, previewTargetRing, previewBeam);
+// 150° 扇形预览（用于刀的真实 60 格 150° 挥砍范围与偏转力场 150° 防护扇形）
+const SECTOR_150_RAD = (150 * Math.PI) / 180;
+const previewSectorMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.24, depthWrite: false });
+const previewSector = new THREE.Mesh(new THREE.CircleGeometry(1, 36, -SECTOR_150_RAD / 2, SECTOR_150_RAD), previewSectorMat);
+previewSector.rotation.x = -Math.PI / 2;
+previewSector.position.y = 0.055;
+previewSector.visible = false;
+const previewSectorArcMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, side: THREE.DoubleSide, transparent: true, opacity: 0.86, depthWrite: false });
+const previewSectorArc = new THREE.Mesh(new THREE.RingGeometry(0.94, 1.0, 36, 1, -SECTOR_150_RAD / 2, SECTOR_150_RAD), previewSectorArcMat);
+previewSectorArc.rotation.x = -Math.PI / 2;
+previewSectorArc.position.y = 0.065;
+previewSectorArc.visible = false;
+previewGrp.add(previewFloor, previewRangeRing, previewTargetRing, previewBeam, previewSector, previewSectorArc);
 previewGrp.visible = false;
 scene.add(previewGrp);
 
@@ -4210,6 +4266,10 @@ $('draftSkip').addEventListener('click', (event) => {
 
 const camFwdVec = new THREE.Vector3();
 function getMoveFromKeys() {
+  if (liveState.touchMode && mobileCtrl) {
+    const tm = mobileCtrl.getMoveInput();
+    if (tm.moving) return tm;
+  }
   const kb = getKeybinds();
   let up = 0, rt = 0;
   if (liveState.keys.has(kb.moveUp)) up += 1;
@@ -4248,7 +4308,7 @@ async function flushLiveInputs() {
       const mv = getMoveFromKeys();
       liveState.lastMoveSent = `${mv.moving}|${mv.moveDir}`;
       liveState.lastMoveWall = performance.now();
-      const aimValid = liveState.pointerLocked || liveState.aimReady || liveState.mouseX >= 0;
+      const aimValid = liveState.touchMode || liveState.pointerLocked || liveState.aimReady || liveState.mouseX >= 0;
       const aimDir = computeAimMdeg();
       if (aimValid) {
         liveState.lastAimSent = String(aimDir);
@@ -4284,7 +4344,7 @@ function syncLiveMovement(force = false) {
 }
 
 function syncLiveAim(force = false) {
-  if (!liveState.active || (!liveState.pointerLocked && liveState.mouseX < 0) || !R || !R.states.length) return;
+  if (!liveState.active || (!liveState.touchMode && !liveState.pointerLocked && liveState.mouseX < 0) || !R || !R.states.length) return;
   const dir = computeAimMdeg();
   const st = R.states[R.n];
   const me = st?.units[liveState.humanSlot];
@@ -4341,6 +4401,9 @@ function sendLiveInput(action = null) {
 }
 
 function computeAimMdeg() {
+  if (liveState.touchMode) {
+    return ((liveState.touchAimMdeg % 360000) + 360000) % 360000;
+  }
   if (liveState.pointerLocked) {
     let deg = ((liveState.camYaw * 180) / Math.PI) % 360;
     if (deg < 0) deg += 360;
@@ -4575,6 +4638,114 @@ function renderTargetPickerBar(st, cfg, activeSlot) {
 }
 
 function updateTargetPreview(st, tau) {
+  if (liveState.active && liveState.touchMode && mobileCtrl) {
+    $('targetPickerBar')?.classList.remove('on');
+    const mp = mobileCtrl.getPreviewState();
+    const me = st?.units?.[liveState.humanSlot];
+    if (!mp || !me || !me.alive) {
+      previewGrp.visible = false;
+      previewSector.visible = false;
+      previewSectorArc.visible = false;
+      return;
+    }
+    const mx = wx(me.x), mz = wz(me.y);
+    previewGrp.visible = true;
+    previewSector.visible = false;
+    previewSectorArc.visible = false;
+
+    if (mp.mode === 'sector') {
+      // 真实扇形（刀：60 格 150°；偏转力场：150° 正面护盾）
+      const rad = mdegToRad(mp.mdeg || 0);
+      const rWorld = wx(mp.range || 7000);
+      previewRangeRing.visible = false;
+      previewFloor.visible = false;
+      previewBeam.visible = false;
+      previewTargetRing.visible = false;
+      previewSector.visible = true;
+      previewSector.position.set(mx, 0.055, mz);
+      previewSector.scale.setScalar(rWorld);
+      previewSector.rotation.z = -rad;
+      previewSectorMat.color.setHex(mp.color || 0x38bdf8);
+      previewSectorArc.visible = true;
+      previewSectorArc.position.set(mx, 0.065, mz);
+      previewSectorArc.scale.setScalar(rWorld);
+      previewSectorArc.rotation.z = -rad;
+      previewSectorArcMat.color.setHex(mp.color || 0x7dd3fc);
+      return;
+    }
+
+    const ringDist = wx(mp.maxDist || mp.maxRange || mp.range || 50000);
+    const showRing = !mp.hideRangeRing;
+    previewRangeRing.visible = showRing;
+    previewFloor.visible = showRing;
+    if (showRing) {
+      previewRangeRing.position.set(mx, 0.05, mz);
+      previewRangeRing.scale.setScalar(ringDist);
+      previewRangeMat.color.setHex(mp.color || 0x38bdf8);
+      previewFloor.position.set(mx, 0.035, mz);
+      previewFloor.scale.setScalar(ringDist);
+      previewFloorMat.color.setHex(mp.color || 0x38bdf8);
+    }
+
+    if (mp.mode === 'line' || mp.mode === 'dir') {
+      const rad = mdegToRad(mp.mdeg || 0);
+      const len = Math.max(0.35, wx(mp.range || 50000));
+      const widthScale = Math.max(1.0, wx(mp.width || 1000) / 0.11);
+      const tx = mx + Math.cos(rad) * len;
+      const tz = mz + Math.sin(rad) * len;
+      previewBeam.visible = true;
+      previewBeam.position.set((mx + tx) * 0.5, 0.06, (mz + tz) * 0.5);
+      previewBeam.rotation.z = -rad;
+      previewBeam.scale.set(len, widthScale, 1);
+      previewBeamMat.color.setHex(mp.color || 0x38bdf8);
+      previewTargetRing.visible = !mp.hideRangeRing;
+      if (previewTargetRing.visible) {
+        previewTargetRing.position.set(tx, 0.07, tz);
+        previewTargetRing.scale.setScalar(mp.showEndDot ? 0.42 : Math.max(0.28, wx(mp.width || 800) * 0.6));
+        previewTargetMat.color.setHex(mp.color || 0x38bdf8);
+      }
+    } else if (mp.mode === 'ground') {
+      const rad = mdegToRad(mp.mdeg || 0);
+      const len = wx(mp.distUnits || 0);
+      const tx = mx + Math.cos(rad) * len;
+      const tz = mz + Math.sin(rad) * len;
+      previewTargetRing.visible = true;
+      previewTargetRing.position.set(tx, 0.07, tz);
+      previewTargetRing.scale.setScalar(wx(mp.blastRadius || 3200) * (1.0 + 0.06 * Math.sin(tau * 0.6)));
+      previewTargetMat.color.setHex(mp.color || 0xa855f7);
+      previewBeam.visible = len > 0.08;
+      if (previewBeam.visible) {
+        previewBeam.position.set((mx + tx) * 0.5, 0.06, (mz + tz) * 0.5);
+        previewBeam.rotation.z = -rad;
+        previewBeam.scale.set(len, 1, 1);
+        previewBeamMat.color.setHex(mp.color || 0xa855f7);
+      }
+    } else if ((mp.mode === 'enemy' || mp.mode === 'ally') && mp.targetSlot >= 0 && st.units[mp.targetSlot]?.alive) {
+      const tg = st.units[mp.targetSlot];
+      const tx = wx(tg.x), tz = wz(tg.y);
+      const rad = Math.max((unitObjs[mp.targetSlot]?.rad || 0.3) * 1.55, 0.55);
+      previewTargetRing.visible = true;
+      previewTargetRing.position.set(tx, 0.07, tz);
+      previewTargetRing.scale.setScalar(rad * (1.0 + 0.07 * Math.sin(tau * 0.6)));
+      previewTargetMat.color.setHex(mp.color || 0xfacc15);
+      const len = Math.hypot(tx - mx, tz - mz);
+      previewBeam.visible = len > 0.08;
+      if (previewBeam.visible) {
+        previewBeam.position.set((mx + tx) * 0.5, 0.06, (mz + tz) * 0.5);
+        previewBeam.rotation.z = -Math.atan2(tz - mz, tx - mx);
+        previewBeam.scale.set(len, 1.15, 1);
+        previewBeamMat.color.setHex(mp.color || 0xfacc15);
+      }
+    } else {
+      previewTargetRing.visible = false;
+      previewBeam.visible = false;
+    }
+    return;
+  }
+  previewRangeRing.visible = true;
+  previewFloor.visible = true;
+  previewSector.visible = false;
+  previewSectorArc.visible = false;
   if (!liveState.active || !targetPreview.active || !targetPreview.showing || !targetPreview.cfg) {
     previewGrp.visible = false;
     $('targetPickerBar')?.classList.remove('on');
@@ -4762,7 +4933,7 @@ function ingestLivePayload(d, now) {
     if (ev.kind === 'kill') (R.killEvents ||= []).push(ev);
     if (!R.evByT.has(ev.t)) R.evByT.set(ev.t, []);
     R.evByT.get(ev.t).push(ev);
-    if (ev.kind === 'phantom' && ev.c === 1 && ev.a === liveState.humanSlot && liveState.humanSlot >= 0) {
+    if (!liveState.touchMode && ev.kind === 'phantom' && ev.c === 1 && ev.a === liveState.humanSlot && liveState.humanSlot >= 0) {
       const stPh = R.states[ev.t] || R.states[R.n];
       const mePh = stPh?.units?.[liveState.humanSlot];
       if (mePh) {
@@ -4788,6 +4959,7 @@ function ingestLivePayload(d, now) {
     // Use confirmed server ticks for live warnings. The picture deliberately
     // follows behind the server and can miss a short charge at low frame rates.
     advanceStageAudio(R.n, 1);
+    if (liveState.active && !liveState.touchMode) tickPcPendingSniperEarly(R.states[R.n]);
   }
 }
 
@@ -4862,10 +5034,15 @@ async function stopLiveMatch(notifyServer = true, opts = {}) {
   liveState.moveDirty = false;
   liveState.pointerLocked = false;
   liveState.aimReady = false;
+  liveState.pcSniperHold = null;
+  liveState.pcPendingSniperEarly = null;
+  document.body.classList.remove('hide-live-topbar');
   if (document.pointerLockElement === canvas) {
     try { document.exitPointerLock?.(); } catch (_) {}
   }
   cancelTargetPreview();
+  mobileCtrl?.resetAll();
+  mobileCtrl?.updateOrientationBanner();
   aimReticle.visible = false;
   $('liveHud').classList.remove('on');
   applyLiveRenderQuality(false);
@@ -4990,7 +5167,64 @@ async function stopLiveMatch(notifyServer = true, opts = {}) {
 const LIVE_INTERP_BUFFER = 1.15;
 const LIVE_COMFORT_STORAGE_KEY = 'hexarena_live_comfort';
 const LIVE_TARGET_HUD_STORAGE_KEY = 'hexarena_target_hud';
+const LIVE_PC_SNIPER_MODE_KEY = 'hexarena_pc_sniper_mode_v1';
 const aimNdc = new THREE.Vector2();
+
+function setPcSniperMode(mode, persist = true) {
+  const m = mode === 'toggle' ? 'toggle' : 'hold';
+  liveState.pcSniperMode = m;
+  liveState.pcSniperHold = null;
+  liveState.pcPendingSniperEarly = null;
+  const sel = $('setPcSniperMode');
+  if (sel) sel.value = m;
+  if (persist) {
+    try { localStorage.setItem(LIVE_PC_SNIPER_MODE_KEY, m); } catch (_) {}
+  }
+  return m;
+}
+try {
+  const savedSniperMode = localStorage.getItem(LIVE_PC_SNIPER_MODE_KEY);
+  setPcSniperMode(savedSniperMode === 'toggle' ? 'toggle' : 'hold', false);
+} catch (_) {
+  setPcSniperMode('hold', false);
+}
+
+function isPcSniperShootable(me, kind) {
+  if (!me || !me.alive) return false;
+  if (kind === 2) {
+    return (me.windup_kind === 3 && me.windup_t <= 8) || (me.windup_kind === 9 && me.windup_t <= 2);
+  }
+  if (kind === 3) {
+    return me.windup_kind === 4 && me.windup_t <= 8;
+  }
+  return false;
+}
+
+function isPcSniperWindup(me, kind) {
+  if (!me || !me.alive) return false;
+  if (kind === 2) return me.windup_kind === 3 || me.windup_kind === 9;
+  if (kind === 3) return me.windup_kind === 4;
+  return false;
+}
+
+function tickPcPendingSniperEarly(st) {
+  const pending = liveState.pcPendingSniperEarly;
+  if (!pending || !st || liveState.humanSlot < 0) return;
+  const me = st.units?.[liveState.humanSlot];
+  if (!me || !me.alive || (me.flags & 1) !== 0) {
+    liveState.pcPendingSniperEarly = null;
+    return;
+  }
+  if (isPcSniperWindup(me, pending.kind)) {
+    pending.sawWindup = true;
+    if (isPcSniperShootable(me, pending.kind)) {
+      sendLiveInput({ kind: pending.kind, arg0: computeAimMdeg(), arg1: 1, arg2: 0 });
+      liveState.pcPendingSniperEarly = null;
+    }
+  } else if (pending.sawWindup || (R && R.n - pending.setTick >= 4)) {
+    liveState.pcPendingSniperEarly = null;
+  }
+}
 
 function setLiveTargetHudEnabled(enabled, persist = true) {
   const on = Boolean(enabled);
@@ -5060,7 +5294,7 @@ function updateLiveComfortCamera(dt) {
     liveState.comfortTurnDir = 0;
     liveState.comfortTurnCount = 0;
   };
-  if (!liveState.active || !liveState.comfortMode || !R || !R.states.length) {
+  if (!liveState.active || liveState.touchMode || !liveState.comfortMode || !R || !R.states.length) {
     resetTurn();
     return;
   }
@@ -5105,7 +5339,7 @@ function updateLiveComfortCamera(dt) {
 }
 
 function requestLivePointerLock() {
-  if (!liveState.active || liveState.comfortMode || document.pointerLockElement === canvas) return;
+  if (!liveState.active || liveState.touchMode || liveState.comfortMode || document.pointerLockElement === canvas) return;
   try {
     const res = canvas.requestPointerLock?.();
     if (res && typeof res.catch === 'function') res.catch(() => {});
@@ -5250,10 +5484,10 @@ function tickLoop(now) {
     if (R) {
       updateLiveComfortCamera(dt);
       renderAt(curTau, null, dt);
-      if (!liveState.pointerLocked && liveState.mouseX >= 0 && hitTestTargetPickerSlot() < 0) {
+      if (!liveState.touchMode && !liveState.pointerLocked && liveState.mouseX >= 0 && hitTestTargetPickerSlot() < 0) {
         updateAimFromClientXY(liveState.mouseX, liveState.mouseY);
       }
-      if (liveState.pointerLocked || liveState.mouseX >= 0) syncLiveAim(false);
+      if (!liveState.touchMode && (liveState.pointerLocked || liveState.mouseX >= 0)) syncLiveAim(false);
     }
     return;
   }
@@ -5419,7 +5653,7 @@ $('volume').addEventListener('input', (event) => {
 });
 
 document.addEventListener('mousemove', (e) => {
-  if (!liveState.active) return;
+  if (!liveState.active || liveState.touchMode) return;
   if (liveState.pointerLocked) {
     const me = R?.states[R.n]?.units[liveState.humanSlot];
     if (me && !me.alive) return;
@@ -5455,7 +5689,7 @@ canvas.addEventListener('contextmenu', (e) => {
 });
 
 canvas.addEventListener('mousedown', (e) => {
-  if (!liveState.active || !R) return;
+  if (!liveState.active || liveState.touchMode || !R) return;
   if (!liveState.pointerLocked) requestLivePointerLock();
   const pl = R.players[liveState.humanSlot];
   const me = R.states[R.n]?.units[liveState.humanSlot];
@@ -5467,8 +5701,14 @@ canvas.addEventListener('mousedown', (e) => {
     if (pl.main === 3) {
       const tg = pickAllyNearestAim(40000);
       sendLiveInput({ kind: 2, arg0: tg, arg1: 0, arg2: 0 });
+    } else if (pl.main === 1 && liveState.pcSniperMode === 'hold') {
+      if (liveState.pcPendingSniperEarly?.kind === 2) liveState.pcPendingSniperEarly = null;
+      liveState.pcSniperHold = { button: 0, kind: 2, setTick: R.n };
+      if (!isPcSniperWindup(me, 2)) {
+        sendLiveInput({ kind: 2, arg0: computeAimMdeg(), arg1: 0, arg2: 0 });
+      }
     } else {
-      const early = (pl.main === 1 && me && (me.windup_kind === 3 || (me.flags & 8192) !== 0)) ? 1 : 0;
+      const early = (pl.main === 1 && me && (me.windup_kind === 3 || me.windup_kind === 9 || (me.flags & 8192) !== 0)) ? 1 : 0;
       sendLiveInput({ kind: 2, arg0: computeAimMdeg(), arg1: early, arg2: 0 });
     }
   } else if (e.button === 2) {
@@ -5480,10 +5720,35 @@ canvas.addEventListener('mousedown', (e) => {
     if (pl.sub === 3) {
       const tg = pickAllyNearestAim(40000);
       sendLiveInput({ kind: 3, arg0: tg, arg1: 0, arg2: 0 });
+    } else if (pl.sub === 1 && liveState.pcSniperMode === 'hold') {
+      if (liveState.pcPendingSniperEarly?.kind === 3) liveState.pcPendingSniperEarly = null;
+      liveState.pcSniperHold = { button: 2, kind: 3, setTick: R.n };
+      if (!isPcSniperWindup(me, 3)) {
+        sendLiveInput({ kind: 3, arg0: computeAimMdeg(), arg1: 0, arg2: 0 });
+      }
     } else {
       const early = (pl.sub === 1 && me && me.windup_kind === 4) ? 1 : 0;
       sendLiveInput({ kind: 3, arg0: computeAimMdeg(), arg1: early, arg2: 0 });
     }
+  }
+});
+
+window.addEventListener('mouseup', (e) => {
+  if (!liveState.active || liveState.touchMode || !R) return;
+  const hold = liveState.pcSniperHold;
+  if (!hold || e.button !== hold.button) return;
+  liveState.pcSniperHold = null;
+  if (liveState.pcSniperMode !== 'hold') return;
+  const me = R.states[R.n]?.units[liveState.humanSlot];
+  if (!me || !me.alive) return;
+  if (isPcSniperShootable(me, hold.kind)) {
+    sendLiveInput({ kind: hold.kind, arg0: computeAimMdeg(), arg1: 1, arg2: 0 });
+  } else {
+    liveState.pcPendingSniperEarly = {
+      kind: hold.kind,
+      setTick: R.n,
+      sawWindup: isPcSniperWindup(me, hold.kind),
+    };
   }
 });
 
@@ -5559,6 +5824,8 @@ window.addEventListener('keydown', (e) => {
     const isNewKey = !liveState.keys.has(e.code);
     liveState.keys.add(e.code);
     if (isNewKey && isMoveKey(e.code)) {
+      liveState.pcSniperHold = null;
+      liveState.pcPendingSniperEarly = null;
       syncLiveMovement(true);
     }
     if (e.repeat && (isKeyFor('skill', e.code) || isKeyFor('moveSkill', e.code) || isKeyFor('defSkill', e.code) || isKeyFor('ult', e.code))) {
@@ -5615,6 +5882,8 @@ window.addEventListener('blur', () => {
   audioSeekPointer = null;
   if (!liveState.active) return;
   liveState.keys.clear();
+  liveState.pcSniperHold = null;
+  liveState.pcPendingSniperEarly = null;
   cancelTargetPreview();
   syncLiveMovement(true);
 });
@@ -5659,8 +5928,12 @@ $('camSel').addEventListener('change', () => {
   if (v === 'smart' || v === 'smart_replay') lastSmartCam = v;
 });
 
-function switchTopbarCamera() {
-  if (!R || liveState.active || document.body.classList.contains('render-mode')) return;
+function handleTopbarTap() {
+  if (!R || document.body.classList.contains('render-mode')) return;
+  if (liveState.active) {
+    document.body.classList.toggle('hide-live-topbar');
+    return;
+  }
   const cur = $('camSel').value;
   if (cur === 'smart_replay' || cur === 'smart') {
     $('camSel').value = 'broadcast';
@@ -5670,8 +5943,11 @@ function switchTopbarCamera() {
   camState.zoomTarget = 1.0;
   if (!playing) renderAt(replayClip.active ? replayClip.clipTau : curTau, null, 0.05);
 }
-$('topbar').addEventListener('click', switchTopbarCamera);
-$('killbar').addEventListener('click', switchTopbarCamera);
+bindMultiTouchTap($('topbar'), handleTopbarTap);
+bindMultiTouchTap($('killbar'), handleTopbarTap);
+bindMultiTouchTap($('topbarRestore'), () => {
+  if (liveState.active) document.body.classList.remove('hide-live-topbar');
+});
 
 function populateCustomBots(bots) {
   const list = (bots && bots.length) ? bots : FALLBACK_BOTS;
@@ -6592,7 +6868,8 @@ async function enterLiveSession(res, opts = {}) {
   setLiveComfortMode(comfortOn);
   const isSpec = res.humanSlot < 0;
   liveState.camYaw = isSpec ? 0 : liveForwardYaw(res.humanSlot);
-  liveState.camPitch = comfortOn ? LIVE_COMFORT_PITCH : LIVE_DEFAULT_PITCH;
+  liveState.camPitch = liveState.touchMode ? liveDefaultPitch() : (comfortOn ? LIVE_COMFORT_PITCH : LIVE_DEFAULT_PITCH);
+  liveState.touchAimMdeg = isSpec ? 0 : Math.round((((liveState.camYaw * 180) / Math.PI) % 360 + 360) % 360 * 1000);
   liveState.aimDist = livePitchToAimDist(liveState.camPitch);
   liveState.wasAlive = true;
   liveState.pointerLocked = false;
@@ -6602,16 +6879,24 @@ async function enterLiveSession(res, opts = {}) {
   liveState.lastMoveSent = '';
   liveState.lastAimSent = '';
   liveState.lastAimWall = 0;
+  liveState.pcSniperHold = null;
+  liveState.pcPendingSniperEarly = null;
+  document.body.classList.remove('hide-live-topbar');
   liveState.inputQueue.length = 0;
   liveState.moveDirty = false;
   applyLiveRenderQuality(true);
   openLiveStream();
   $('camSel').value = isSpec ? 'smart_replay' : ('follow' + res.humanSlot);
   updateHeroActionBar(isSpec ? null : R.players[res.humanSlot], isSpec ? null : R.states[0]?.units[res.humanSlot], isSpec);
+  mobileCtrl?.resetAll();
+  mobileCtrl?.updateHud(isSpec ? null : R.players[res.humanSlot], isSpec ? null : R.states[0]?.units[res.humanSlot], isSpec);
+  mobileCtrl?.updateOrientationBanner();
   renderAt(0, null, 0.016);
-  if (!isSpec) {
+  if (!isSpec && !liveState.touchMode) {
     updateAimFromCameraCenter();
     if (!comfortOn) requestLivePointerLock();
+  } else {
+    aimReticle.visible = false;
   }
 }
 
@@ -6777,11 +7062,273 @@ async function startLiveMatch(existingSeries = null) {
   });
 }
 
+function pickMobileNearestEnemy(maxDist = Infinity) {
+  const st = R?.states?.[R.n];
+  const me = st?.units?.[liveState.humanSlot];
+  if (!me) return -1;
+  const oppTeam = liveState.humanSlot < 3 ? 1 : 0;
+  let best = -1, bestD2 = Infinity;
+  const maxD2 = Number.isFinite(maxDist) ? maxDist * maxDist : Infinity;
+  for (let p = oppTeam * 3; p < oppTeam * 3 + 3; p++) {
+    const u = st.units[p];
+    if (!u || !u.alive || (u.flags & 32) !== 0) continue;
+    const d2 = (u.x - me.x) ** 2 + (u.y - me.y) ** 2;
+    if (d2 <= maxD2 && d2 < bestD2) { bestD2 = d2; best = p; }
+  }
+  return best;
+}
+
+function pickMobileNearestAlly(maxDist) {
+  const st = R?.states?.[R.n];
+  const me = st?.units?.[liveState.humanSlot];
+  if (!me) return liveState.humanSlot;
+  const myTeam = liveState.humanSlot < 3 ? 0 : 1;
+  const maxD2 = maxDist * maxDist;
+  let bestInjured = -1, bestInjD2 = Infinity;
+  let bestAny = liveState.humanSlot, bestAnyD2 = Infinity;
+  for (let p = myTeam * 3; p < myTeam * 3 + 3; p++) {
+    const u = st.units[p];
+    if (!u || !u.alive) continue;
+    const d2 = (u.x - me.x) ** 2 + (u.y - me.y) ** 2;
+    if (d2 > maxD2) continue;
+    if (p !== liveState.humanSlot && u.hp < u.max_hp && d2 < bestInjD2) {
+      bestInjD2 = d2; bestInjured = p;
+    }
+    if (p !== liveState.humanSlot && d2 < bestAnyD2) {
+      bestAnyD2 = d2; bestAny = p;
+    }
+  }
+  if (bestInjured >= 0) return bestInjured;
+  if (me.hp < me.max_hp) return liveState.humanSlot;
+  return bestAny;
+}
+
+function mobileScreenVecToWorldMdeg(sx, sy) {
+  const lockYaw = Boolean(mobileCtrl?.getConfig()?.lockCamYaw);
+  const yaw = liveState.active && liveState.humanSlot >= 0
+    ? (lockYaw ? liveForwardYaw(liveState.humanSlot) : liveState.camYaw)
+    : liveState.camYaw;
+  const fx = Math.cos(yaw), fz = Math.sin(yaw);
+  const rx = -fz, rz = fx;
+  const up = -sy, rt = sx;
+  const mx = fx * up + rx * rt;
+  const my = fz * up + rz * rt;
+  let deg = (Math.atan2(my, mx) * 180) / Math.PI;
+  if (deg < 0) deg += 360;
+  return Math.round(deg * 1000) % 360000;
+}
+
+const mobileCtrl = new MobileControlsController({
+  isPlayableLive: () => Boolean(liveState.active && liveState.humanSlot >= 0 && R),
+  getLiveContext: () => {
+    if (!liveState.active || !R || liveState.humanSlot < 0) return null;
+    const st = R.states[R.n];
+    return { st, pl: R.players[liveState.humanSlot], me: st?.units?.[liveState.humanSlot] };
+  },
+  screenVecToWorldMdeg: mobileScreenVecToWorldMdeg,
+  onMoveChange: () => syncLiveMovement(true),
+  onLiveAimUpdate: (mdeg) => {
+    liveState.touchAimMdeg = mdeg;
+    liveState.aimReady = true;
+    syncLiveAim(false);
+  },
+  getAutoAimMdeg: (spec) => {
+    const st = R?.states?.[R.n];
+    const me = st?.units?.[liveState.humanSlot];
+    if (!me) return liveState.touchAimMdeg || 0;
+    if (spec?.key === 'move') {
+      const mv = mobileCtrl.getMoveInput();
+      if (mv.moving) return mv.moveDir;
+    }
+    const enemySlot = pickMobileNearestEnemy((spec?.range || 60000) * 1.45);
+    if (enemySlot >= 0) {
+      const tg = st.units[enemySlot];
+      let deg = (Math.atan2(tg.y - me.y, tg.x - me.x) * 180) / Math.PI;
+      if (deg < 0) deg += 360;
+      return Math.round(deg * 1000) % 360000;
+    }
+    const mv = mobileCtrl.getMoveInput();
+    if (mv.moving) return mv.moveDir;
+    return ((me.dir % 360000) + 360000) % 360000;
+  },
+  pickNearestValidTarget: (spec) => {
+    if (spec.gesture === 'enemy') return pickMobileNearestEnemy(spec.maxDist);
+    return pickMobileNearestAlly(spec.maxDist);
+  },
+  getTargetCandidates: (spec) => {
+    const st = R?.states?.[R.n];
+    if (!st || liveState.humanSlot < 0) return [];
+    const cfg = { mode: spec.gesture, maxDist: spec.maxDist };
+    return getTargetCandidateSlots(cfg).map((slot) => {
+      const u = st.units[slot];
+      const pl = R.players[slot];
+      const info = getUnitTargetStatus(st, cfg, slot);
+      const hpPct = u && u.alive ? Math.round((Math.max(0, u.hp) / Math.max(1, u.max_hp)) * 100) : 0;
+      return {
+        slot,
+        ok: info.ok,
+        reason: info.reason,
+        distText: info.reason,
+        hpPct,
+        tag: `${slot < 3 ? 'A' : 'B'}${(slot % 3) + 1}`,
+        shortName: (pl?.name || '').slice(0, 6) || `P${slot + 1}`,
+        portraitUrl: pl?.portraitUrl || '',
+      };
+    });
+  },
+  onCastInstant: (spec) => {
+    sendLiveInput({ kind: spec.kind, arg0: 0, arg1: 0, arg2: 0 });
+  },
+  onCastDirectional: (spec, mdeg, opts = {}) => {
+    liveState.touchAimMdeg = mdeg;
+    liveState.aimReady = true;
+    const pl = R?.players?.[liveState.humanSlot];
+    const me = R?.states?.[R.n]?.units?.[liveState.humanSlot];
+    let early = 0;
+    if (opts.forceEarly !== undefined) {
+      early = opts.forceEarly ? 1 : 0;
+    } else {
+      if (spec.kind === 2 && pl?.main === 1 && me && (me.windup_kind === 3 || me.windup_kind === 9 || (me.flags & 8192) !== 0)) early = 1;
+      if (spec.kind === 3 && pl?.sub === 1 && me && me.windup_kind === 4) early = 1;
+    }
+    sendLiveInput({ kind: spec.kind, arg0: mdeg, arg1: early, arg2: 0 });
+  },
+  onCancelSniper: () => {
+    const me = R?.states?.[R.n]?.units?.[liveState.humanSlot];
+    if (!me) return;
+    // 提交常规移动指令（非狙击非空行动）即可触发规则内的主动取消狙击并返还冷却
+    sendLiveInput({ kind: 1, arg0: ((me.dir || 0) % 360000 + 360000) % 360000, arg1: 1000, arg2: 0 });
+  },
+  onCastGround: (spec, mdeg, distUnits) => {
+    const me = R?.states?.[R.n]?.units?.[liveState.humanSlot];
+    if (!me) return;
+    const rad = mdegToRad(mdeg);
+    const x = me.x + Math.round(Math.cos(rad) * distUnits);
+    const y = me.y + Math.round(Math.sin(rad) * distUnits);
+    liveState.touchAimMdeg = mdeg;
+    sendLiveInput({ kind: spec.kind, arg0: x, arg1: y, arg2: 0 });
+  },
+  onCastGroundAuto: (spec) => {
+    const st = R?.states?.[R.n];
+    const me = st?.units?.[liveState.humanSlot];
+    if (!me) return;
+    const enemySlot = pickMobileNearestEnemy(spec.maxDist);
+    if (enemySlot >= 0) {
+      const tg = st.units[enemySlot];
+      sendLiveInput({ kind: spec.kind, arg0: tg.x, arg1: tg.y, arg2: 0 });
+      return;
+    }
+    const rad = mdegToRad(liveState.touchAimMdeg || me.dir || 0);
+    const dist = Math.min(20000, spec.maxDist);
+    sendLiveInput({ kind: spec.kind, arg0: me.x + Math.round(Math.cos(rad) * dist), arg1: me.y + Math.round(Math.sin(rad) * dist), arg2: 0 });
+  },
+  onCastTargeted: (spec, targetSlot) => {
+    sendLiveInput({ kind: spec.kind, arg0: targetSlot, arg1: 0, arg2: 0 });
+  },
+  onToggleRoster: () => toggleInGameRoster(),
+  onOpenSettings: () => $('btnInGameSettings')?.click(),
+  onStopMatch: () => {
+    if (liveState.active) stopLiveMatch(true);
+  },
+  onRotateCam: (dYaw, dPitch) => {
+    if (!liveState.active || !liveState.touchMode) return;
+    if (dYaw) {
+      liveState.camYaw += dYaw;
+      camState.followYaw = liveState.camYaw;
+      if (mobileCtrl.getMoveInput().moving) syncLiveMovement(false);
+    }
+    if (dPitch) {
+      liveState.camPitch = clamp(liveState.camPitch + dPitch, LIVE_MIN_PITCH, 1.18);
+    }
+  },
+  onMobileCfgChanged: () => {
+    if (liveState.active && liveState.touchMode) {
+      liveState.camPitch = liveDefaultPitch();
+      if (mobileCtrl?.getConfig()?.lockCamYaw && liveState.humanSlot >= 0) {
+        liveState.camYaw = liveForwardYaw(liveState.humanSlot);
+      }
+    }
+  },
+});
+
+function applyDeviceAndPerfModes() {
+  const isTouch = resolveTouchMode(liveState.inputModePref);
+  const isLowPerf = resolveLowPerfMode(liveState.perfModePref);
+  const isMobileUi = detectMobileDevice() || isTouch || Math.min(window.innerWidth, window.innerHeight) <= 720;
+  liveState.touchMode = isTouch;
+  liveState.lowPerfMode = isLowPerf;
+  document.body.classList.toggle('is-mobile', isMobileUi);
+  document.body.classList.toggle('touch-controls', isTouch);
+  mobileCtrl.setEnabled(isTouch);
+  if (isTouch) {
+    if (document.pointerLockElement === canvas) {
+      try { document.exitPointerLock?.(); } catch (_) {}
+    }
+    aimReticle.visible = false;
+    if (liveState.active && liveState.humanSlot >= 0) {
+      const mCfg = mobileCtrl?.getConfig();
+      if (mCfg?.lockCamYaw) liveState.camYaw = liveForwardYaw(liveState.humanSlot);
+      if (mCfg?.lockCamPitch) liveState.camPitch = liveDefaultPitch();
+      const st = R?.states?.[R.n];
+      mobileCtrl.updateHud(R?.players?.[liveState.humanSlot], st?.units?.[liveState.humanSlot], false);
+    }
+  }
+  applyLiveRenderQuality(liveState.active);
+}
+applyDeviceAndPerfModes();
+$('mobileHud')?.addEventListener('pointerdown', unlockStageAudio, { passive: true });
+window.addEventListener('resize', () => applyDeviceAndPerfModes());
+
 initGameUI({
   setComfortMode: (on) => setLiveComfortMode(on),
   getComfortMode: () => Boolean(liveState.comfortMode),
   setTargetHudEnabled: (on) => setLiveTargetHudEnabled(on),
   getTargetHudEnabled: () => Boolean(liveState.targetHudEnabled),
+  getPcSniperMode: () => liveState.pcSniperMode,
+  setPcSniperMode: (mode) => setPcSniperMode(mode),
+  toggleFullscreen: () => toggleMobileFullscreen(),
+  isFullscreenActive: () => isFullscreenActive(),
+  getInputModePref: () => liveState.inputModePref,
+  setInputModePref: (mode) => {
+    liveState.inputModePref = saveInputModePref(mode);
+    applyDeviceAndPerfModes();
+  },
+  getPerfModePref: () => liveState.perfModePref,
+  setPerfModePref: (mode) => {
+    liveState.perfModePref = savePerfModePref(mode);
+    applyDeviceAndPerfModes();
+  },
+  getMobileCfg: () => mobileCtrl.getConfig(),
+  setMobileCfg: (patch) => {
+    const next = saveMobileCfg(patch);
+    mobileCtrl.applyConfig(next);
+    if (liveState.active && liveState.touchMode) {
+      if (patch && ('camPreset' in patch || next.lockCamPitch)) liveState.camPitch = liveDefaultPitch();
+      if (next.lockCamYaw && liveState.humanSlot >= 0) {
+        liveState.camYaw = liveForwardYaw(liveState.humanSlot);
+      }
+    }
+    return next;
+  },
+  resetMobileCfg: () => {
+    const next = saveMobileCfg({ ...DEFAULT_MOBILE_CFG });
+    mobileCtrl.applyConfig(next);
+    if (liveState.active && liveState.touchMode) {
+      liveState.camPitch = liveDefaultPitch();
+      if (liveState.humanSlot >= 0) liveState.camYaw = liveForwardYaw(liveState.humanSlot);
+    }
+    return next;
+  },
+  openMobileLayoutEditor: (onSaved) => {
+    $('settingsModal')?.classList.remove('on');
+    mobileCtrl.openLayoutEditor((next) => {
+      if (liveState.active && liveState.touchMode) liveState.camPitch = liveDefaultPitch();
+      onSaved?.(next);
+    });
+  },
+  requestMobileFullscreen: () => {
+    if (liveState.touchMode) requestMobileFullscreen(false);
+  },
   isLivePlaying: () => Boolean(liveState.active),
   stopLiveMatch: (notify) => stopLiveMatch(notify),
   onRegisterLocalBot: (entry) => {
@@ -6915,6 +7462,7 @@ initGameUI({
 $('cmStart').addEventListener('click', async (event) => {
   if (replayLoading || liveStarting) return;
   unlockStageAudio(event);
+  if (liveState.touchMode) requestMobileFullscreen(false);
   liveStarting = true;
   $('cmStart').disabled = true;
   try {

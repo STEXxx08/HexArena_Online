@@ -1,6 +1,7 @@
 {
   "type": "module",
   "scripts": {
+    "dev": "node dev_server.mjs",
     "start": "node online_server.mjs",
     "start:player-bots": "node online_server.mjs --player-bots=config/player-bots.json"
   },
