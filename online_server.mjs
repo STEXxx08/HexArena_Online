@@ -1742,7 +1742,7 @@ async function runSingleMatch(room) {
             slot: ep,
             modeStat: ms, tacticStat: bundle.tacticStats[ep],
           }).rating;
-          if (isRealPlayerSeat(hs)) {
+          {
             const half = serializedHalves[index];
             const parts = performances.get(hs.playerId) || [];
             parts.push({
@@ -1991,7 +1991,7 @@ async function runSingleMatch(room) {
       const lineup = room.seats.map(s => !s ? null : s.type === 'bot'
         ? { botId: s.botId } : { playerId: s.playerId, playerBot: !!s.playerBot });
       for (const [pid, halves] of performances) {
-        const seat = room.seats.findIndex(s => isRealPlayerSeat(s) && s.playerId === pid);
+        const seat = room.seats.findIndex(s => s?.type === 'human' && s.playerId === pid);
         if (seat < 0 || !db.players.has(pid)) continue;
         const team = slotTeam(gm, seat);
         const result = winnerTeam === 'draw' ? 'draw' : winnerTeam === 'ABC'[team] ? 'win' : 'loss';
