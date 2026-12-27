@@ -146,6 +146,13 @@ const CHARACTER_RULES = [
     test: (s) => /(?:^|[^a-z])minimax(?:\d|[^a-z]|$)/i.test(s),
   },
   {
+    id: 'hy4',
+    label: 'Hy4 (混元)',
+    kind: 'glb',
+    url: './assets/characters/hexarena/hy4.glb',
+    test: (s) => /混元/.test(s) || /(?:^|[^a-z])(?:hy|hunyuan)(?:\d|[^a-z]|$)/i.test(s),
+  },
+  {
     id: 'mimo',
     label: 'MiMo',
     kind: 'glb',
