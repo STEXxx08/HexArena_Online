@@ -4,7 +4,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { botSupportsMode, defaultBotForMode, defaultMapForMode, modeDefaultSteps, normalizeMode } from '../docs/stage/roster.mjs';
+import {
+  botSupportsMode, defaultBotForMode, defaultMapForMode, evalPayloadTwoHalf, modeDefaultSteps, normalizeMode,
+} from '../docs/stage/roster.mjs';
 import { isBotEvaluating, sourceHasTurretHint } from './db.mjs';
 import { buildNextSeriesHistory, runHeadlessBotMatch } from './engine_proc.mjs';
 import { SandboxBot } from './sandbox_bot.mjs';
@@ -15,6 +17,7 @@ import {
   DEFAULT_RD,
   DEFAULT_VOL,
   computeCalibrationPriority,
+  crownPairwiseResults,
   globalBradleyTerryRefit,
   pickNextPlacementOpponent,
   shouldSkipProactiveCalibration,
@@ -240,6 +243,50 @@ function recordBotResult(rating, opponent, score) {
   if (score === 1) rating.wins++;
   else if (score === 0) rating.losses++;
   else rating.draws++;
+}
+
+function crownStandingsFromResult(result) {
+  const hold = Array.isArray(result?.crownHold) ? result.crownHold : [0, 0, 0];
+  return [
+    { primary: result?.scoreA ?? 0, secondary: hold[0] ?? 0 },
+    { primary: result?.scoreB ?? 0, secondary: hold[1] ?? 0 },
+    { primary: result?.scoreC ?? 0, secondary: hold[2] ?? 0 },
+  ];
+}
+
+function recordCrownTriadResults(ratings, standings) {
+  const snap = ratings.map((r) => ({ elo: r.elo ?? DEFAULT_ELO, rd: r.rd ?? DEFAULT_RD }));
+  const calcs = ratings.map((_, idx) => crownPairwiseResults(idx, standings, snap));
+  for (let i = 0; i < ratings.length; i++) {
+    Object.assign(ratings[i], updateGlicko2(ratings[i], calcs[i].results));
+    ratings[i].games++;
+    if (calcs[i].outcome === 'win') ratings[i].wins++;
+    else if (calcs[i].outcome === 'loss') ratings[i].losses++;
+    else ratings[i].draws++;
+  }
+  return calcs;
+}
+
+function buildCrownPairwiseMatchRecords(teamIds, standings, t) {
+  const cmp = (a, b) => (a.primary !== b.primary ? (a.primary > b.primary ? 1 : -1) : (a.secondary !== b.secondary ? (a.secondary > b.secondary ? 1 : -1) : 0));
+  const out = [];
+  for (let i = 0; i < 3; i++) {
+    for (let j = i + 1; j < 3; j++) {
+      if (!teamIds[i] || !teamIds[j] || teamIds[i] === teamIds[j]) continue;
+      const c = cmp(standings[i], standings[j]);
+      out.push({
+        t,
+        mode: 'crown',
+        botA: teamIds[i],
+        botB: teamIds[j],
+        scoreA: standings[i].primary,
+        scoreB: standings[j].primary,
+        winner: c > 0 ? 'A' : (c < 0 ? 'B' : 'draw'),
+        weight: 0.5,
+      });
+    }
+  }
+  return out;
 }
 
 export class CompilerQueue {
@@ -705,10 +752,87 @@ export class CompilerQueue {
       this.db.resolveBotBinary(bot.id));
   }
 
-  _pickThirdCrownBot(botId, oppId) {
-    const anchor = defaultBotForMode('crown');
-    const cands = this._placementCandidates('crown').filter((b) => b.id !== botId && b.id !== oppId);
-    return cands.find((b) => b.id === anchor) || cands[0] || this.db.bots.get(oppId) || this.db.bots.get(botId);
+  _pickCrownTriadOpponents(bot, candidates, playedIds, modeMatches, explicitOppId = null, explicitThirdId = null) {
+    let opp1 = explicitOppId ? (this.db.bots.get(explicitOppId) || null) : null;
+    if (!opp1 || opp1.id === bot.id) {
+      const ref1 = pickNextPlacementOpponent(bot, candidates, playedIds, { matches: modeMatches });
+      opp1 = ref1 ? (this.db.bots.get(ref1.id) || null) : null;
+    }
+    let opp2 = explicitThirdId ? (this.db.bots.get(explicitThirdId) || null) : null;
+    if (!opp2 || opp2.id === bot.id || (opp1 && opp2.id === opp1.id)) {
+      const cands2 = candidates.filter((c) => c.id !== bot.id && (!opp1 || c.id !== opp1.id));
+      const played2 = new Set(playedIds);
+      if (opp1) played2.add(opp1.id);
+      const ref2 = pickNextPlacementOpponent(bot, cands2, played2, { matches: modeMatches });
+      opp2 = ref2 ? (this.db.bots.get(ref2.id) || null) : null;
+      if (!opp2 && cands2.length > 0) {
+        opp2 = this.db.bots.get(cands2[0].id) || null;
+      }
+    }
+    return [opp1, opp2];
+  }
+
+  _crownRotOrder(teamBots, teamBins, roundIdx) {
+    const rot = ((roundIdx % 3) + 3) % 3;
+    const order = [rot, (rot + 1) % 3, (rot + 2) % 3];
+    return {
+      order,
+      bots: order.map((idx) => teamBots[idx]),
+      bins: order.map((idx) => teamBins[idx]),
+      botIndexInSeat: order.indexOf(0),
+    };
+  }
+
+  _crownTriadPaths(seatBots, seatBins) {
+    return seatBots.flatMap((b, i) => this.db.rankedPaths(b.id, seatBins[i], 2));
+  }
+
+  async _runPayloadFullGame({ botA, binA, botB, binB, mapId, seed, steps, seriesHistory, shouldAbort }) {
+    // 上半场：A 攻（3 席）vs B 守（2 席 + 炮台）
+    const h0 = await this.matchRunner({
+      engineBin: this.engineBin,
+      mode: 'payload',
+      mapId,
+      botPaths: [binA, binA, binA, binB, binB],
+      botAPath: binA,
+      botBPath: binB,
+      botAName: botA.name,
+      botBName: botB.name,
+      seed,
+      steps,
+      seriesHistory,
+      shouldAbort,
+    });
+    if (shouldAbort?.()) throw new Error('aborted_for_live_load');
+    // 下半场：换边，B 攻（3 席）vs A 守（2 席 + 炮台）
+    const h1 = await this.matchRunner({
+      engineBin: this.engineBin,
+      mode: 'payload',
+      mapId,
+      botPaths: [binB, binB, binB, binA, binA],
+      botAPath: binB,
+      botBPath: binA,
+      botAName: botB.name,
+      botBName: botA.name,
+      seed,
+      steps,
+      seriesHistory: null,
+      shouldAbort,
+    });
+    const ev = evalPayloadTwoHalf(
+      { best: h0.cartBest ?? h0.cartProgress ?? 0, finished: h0.cartFinished ?? -1, defScore: h0.scoreB ?? 0 },
+      { best: h1.cartBest ?? h1.cartProgress ?? 0, finished: h1.cartFinished ?? -1, defScore: h1.scoreB ?? 0 },
+    );
+    return {
+      mode: 'payload',
+      winner: ev.winner === 0 ? 'A' : (ev.winner === 1 ? 'B' : 'draw'),
+      scoreA: ev.bestA,
+      scoreB: ev.bestB,
+      half0: h0,
+      half1: h1,
+      timeouts: (h0.timeouts || 0) + (h1.timeouts || 0),
+      finalLoadouts: h1.finalLoadouts || h0.finalLoadouts || null,
+    };
   }
 
   _matchPaths(bot, binary, opponent, otherBinary, asBlue, mode = 'classic') {
@@ -718,31 +842,13 @@ export class CompilerQueue {
       const b = asBlue ? [otherBinary, otherBinary] : [binary, binary];
       return [...a, ...b];
     }
-    if (gm === 'crown') {
-      const a = this.db.rankedPaths(bot.id, binary, 2);
-      const b = this.db.rankedPaths(opponent.id, otherBinary, 2);
-      const third = this._pickThirdCrownBot(bot.id, opponent.id);
-      const thirdBin = third ? this.db.resolveBotBinary(third.id) : otherBinary;
-      const c = third ? this.db.rankedPaths(third.id, thirdBin || otherBinary, 2) : [otherBinary, otherBinary];
-      return asBlue ? [...a, ...b, ...c] : [...b, ...a, ...c];
-    }
     if (!this.db.lineups?.has(bot.id) && !this.db.lineups?.has(opponent.id)) return undefined;
     const a = this.db.rankedPaths(bot.id, binary, 3);
     const b = this.db.rankedPaths(opponent.id, otherBinary, 3);
     return asBlue ? a.concat(b) : b.concat(a);
   }
 
-  _scoreFromMatchResult(result, mode, asBlue) {
-    if (normalizeMode(mode) === 'crown') {
-      const mySc = asBlue ? (result.scoreA ?? 0) : (result.scoreB ?? 0);
-      const oppSc = asBlue ? (result.scoreB ?? 0) : (result.scoreA ?? 0);
-      if (mySc !== oppSc) return mySc > oppSc ? 1 : 0;
-      const hold = Array.isArray(result.crownHold) ? result.crownHold : [0, 0, 0];
-      const myH = asBlue ? hold[0] : hold[1];
-      const oppH = asBlue ? hold[1] : hold[0];
-      if (myH !== oppH) return myH > oppH ? 1 : 0;
-      return 0.5;
-    }
+  _scoreFromMatchResult(result, _mode, asBlue) {
     return result.winner === 'draw' ? 0.5 : Number(result.winner === (asBlue ? 'A' : 'B'));
   }
 
@@ -751,49 +857,106 @@ export class CompilerQueue {
     const mapId = defaultMapForMode(mode);
     const rating = getBotRating(bot);
     const modeMatches = this.db.botMatches.filter((m) => normalizeMode(m.mode || 'classic') === mode);
-    const opponent = pickNextPlacementOpponent(bot, this._placementCandidates(mode), new Set(), {
+    const candidates = this._placementCandidates(mode);
+    const opponent = pickNextPlacementOpponent(bot, candidates, new Set(), {
       matches: modeMatches,
       forceClose: true,
     });
     if (!opponent) return { rating, done: 0 };
 
+    let third = null;
+    if (mode === 'crown') {
+      const [, opp2] = this._pickCrownTriadOpponents(bot, candidates, new Set(), modeMatches, opponent.id);
+      third = opp2;
+      if (!third) return { rating, done: 0 };
+    }
+
+    const totalChecks = mode === 'crown' ? 3 : UPDATE_CHECK_GAMES;
     const seed = (Date.now() >>> 0) || 1;
     const checks = [];
+    let doneGames = 0;
     let prevResult = null;
-    for (let i = 0; i < UPDATE_CHECK_GAMES; i++) {
-      progress('placing', 'placing', checks.length);
+    for (let i = 0; i < totalChecks; i++) {
+      progress('placing', 'placing', doneGames);
       const asBlue = i % 2 === 0;
       const seriesHistory = i > 0 ? buildNextSeriesHistory(prevResult, i, true) : null;
+      const rSeed = ((seed ^ (i * 2654435761)) >>> 0) || (i + 1);
+      const stepLimit = Math.min(this.matchSteps, UPDATE_CHECK_STEPS);
       try {
-        const result = await this.matchRunner({
-          engineBin: this.engineBin,
-          mode,
-          mapId,
-          botPaths: this._matchPaths(bot, outBin, opponent, opponent.binaryPath, asBlue, mode),
-          botAPath: asBlue ? outBin : opponent.binaryPath,
-          botBPath: asBlue ? opponent.binaryPath : outBin,
-          botAName: asBlue ? bot.name : opponent.name,
-          botBName: asBlue ? opponent.name : bot.name,
-          seed: ((seed ^ (i * 2654435761)) >>> 0) || (i + 1),
-          steps: Math.min(this.matchSteps, UPDATE_CHECK_STEPS),
-          seriesHistory,
-          shouldAbort: () => wasDeleted() || !this.db.bots.has(opponent.id),
-        });
-        if (wasDeleted() || !this.db.bots.has(opponent.id) || result.timeouts >= 15) break;
-        prevResult = result;
-        const score = this._scoreFromMatchResult(result, mode, asBlue);
-        checks.push({ elo: opponent.elo, rd: opponent.rd, score });
+        if (mode === 'crown') {
+          const thirdBin = this.db.resolveBotBinary(third.id);
+          if (!thirdBin) break;
+          const rot = this._crownRotOrder([bot, opponent, third], [outBin, opponent.binaryPath, thirdBin], i);
+          const result = await this.matchRunner({
+            engineBin: this.engineBin,
+            mode,
+            mapId,
+            botPaths: this._crownTriadPaths(rot.bots, rot.bins),
+            botAPath: rot.bins[0],
+            botBPath: rot.bins[1],
+            botAName: rot.bots[0].name,
+            botBName: rot.bots[1].name,
+            seed: rSeed,
+            steps: stepLimit,
+            seriesHistory,
+            shouldAbort: () => wasDeleted() || !this.db.bots.has(opponent.id) || !this.db.bots.has(third.id),
+          });
+          if (wasDeleted() || !this.db.bots.has(opponent.id) || !this.db.bots.has(third.id) || result.timeouts >= 15) break;
+          prevResult = result;
+          const standings = crownStandingsFromResult(result);
+          const seatRatings = rot.bots.map((b) => ({ elo: b.elo ?? DEFAULT_ELO, rd: b.rd ?? DEFAULT_RD }));
+          const calc = crownPairwiseResults(rot.botIndexInSeat, standings, seatRatings);
+          checks.push(...calc.results);
+          doneGames++;
+        } else if (mode === 'payload') {
+          const result = await this._runPayloadFullGame({
+            botA: asBlue ? bot : opponent,
+            binA: asBlue ? outBin : opponent.binaryPath,
+            botB: asBlue ? opponent : bot,
+            binB: asBlue ? opponent.binaryPath : outBin,
+            mapId,
+            seed: rSeed,
+            steps: Math.min(stepLimit, 2400),
+            seriesHistory,
+            shouldAbort: () => wasDeleted() || !this.db.bots.has(opponent.id),
+          });
+          if (wasDeleted() || !this.db.bots.has(opponent.id) || result.timeouts >= 15) break;
+          prevResult = result;
+          const score = this._scoreFromMatchResult(result, mode, asBlue);
+          checks.push({ elo: opponent.elo, rd: opponent.rd, score });
+          doneGames++;
+        } else {
+          const result = await this.matchRunner({
+            engineBin: this.engineBin,
+            mode,
+            mapId,
+            botPaths: this._matchPaths(bot, outBin, opponent, opponent.binaryPath, asBlue, mode),
+            botAPath: asBlue ? outBin : opponent.binaryPath,
+            botBPath: asBlue ? opponent.binaryPath : outBin,
+            botAName: asBlue ? bot.name : opponent.name,
+            botBName: asBlue ? opponent.name : bot.name,
+            seed: rSeed,
+            steps: stepLimit,
+            seriesHistory,
+            shouldAbort: () => wasDeleted() || !this.db.bots.has(opponent.id),
+          });
+          if (wasDeleted() || !this.db.bots.has(opponent.id) || result.timeouts >= 15) break;
+          prevResult = result;
+          const score = this._scoreFromMatchResult(result, mode, asBlue);
+          checks.push({ elo: opponent.elo, rd: opponent.rd, score });
+          doneGames++;
+        }
       } catch (_) {
         break;
       }
     }
 
-    if (checks.length === UPDATE_CHECK_GAMES) {
+    if (doneGames === totalChecks && checks.length > 0) {
       // 只提高这次校验的灵敏度，保留正式战绩与记载的 RD，短局也不改变陪练的评分。
       const prior = { ...rating, rd: Math.max(rating.rd, UPDATE_CHECK_RD) };
       rating.elo = updateGlicko2(prior, checks).elo;
     }
-    return { rating, done: checks.length };
+    return { rating, done: doneGames };
   }
 
   async _placeNewBot(bot, outBin, total, progress, wasDeleted) {
@@ -824,11 +987,65 @@ export class CompilerQueue {
     let doneCount = 0;
     const modeHist = this.db.botMatches.filter((m) => normalizeMode(m.mode || 'classic') === mode);
     while (doneCount < total) {
-      const seriesLen = Math.min(2, total - doneCount);
+      const groupSize = mode === 'crown' ? 3 : 2;
+      const seriesLen = Math.min(groupSize, total - doneCount);
       const candidates = this._placementCandidates(mode).map((c) => {
         const sim = opponentRatings.get(c);
         return sim ? { ...c, ...sim } : c;
       });
+      if (mode === 'crown') {
+        const [opp1, opp2] = this._pickCrownTriadOpponents(
+          { id: bot.id, ratingSince: bot.ratingSince || 0, ...rating },
+          candidates,
+          played,
+          [...modeHist, ...matches],
+        );
+        if (!opp1 || !opp2) break;
+        const bin1 = this.db.resolveBotBinary(opp1.id);
+        const bin2 = this.db.resolveBotBinary(opp2.id);
+        if (!bin1 || !bin2) break;
+        played.add(opp1.id);
+        played.add(opp2.id);
+
+        let prevResult = null;
+        const baseSeed = ((Date.now() ^ (doneCount * 2654435761)) >>> 0) || (doneCount + 1);
+        for (let r = 0; r < seriesLen; r++) {
+          progress('placing', 'placing', doneCount);
+          const rot = this._crownRotOrder([bot, opp1, opp2], [outBin, bin1, bin2], r);
+          const seriesHistory = r > 0 ? buildNextSeriesHistory(prevResult, r, true) : null;
+          const seed = ((baseSeed ^ (r * 9973)) >>> 0) || (r + 1);
+          const result = await this.matchRunner({
+            engineBin: this.engineBin,
+            mode,
+            mapId,
+            botPaths: this._crownTriadPaths(rot.bots, rot.bins),
+            botAPath: rot.bins[0],
+            botBPath: rot.bins[1],
+            botAName: rot.bots[0].name,
+            botBName: rot.bots[1].name,
+            seed,
+            steps: defaultSteps,
+            seriesHistory,
+            shouldAbort: wasDeleted,
+          });
+          if (wasDeleted()) return;
+          if (!this.db.bots.has(opp1.id) || !this.db.bots.has(opp2.id)) break;
+          prevResult = result;
+
+          const r1 = opponentRatings.get(opp1) || getBotRating(opp1);
+          const r2 = opponentRatings.get(opp2) || getBotRating(opp2);
+          const baseRatings = [rating, r1, r2];
+          const seatRatings = rot.order.map((idx) => baseRatings[idx]);
+          const standings = crownStandingsFromResult(result);
+          recordCrownTriadResults(seatRatings, standings);
+          opponentRatings.set(opp1, r1);
+          opponentRatings.set(opp2, r2);
+          matches.push(...buildCrownPairwiseMatchRecords(rot.bots.map((b) => b.id), standings, Date.now()));
+          doneCount++;
+        }
+        continue;
+      }
+
       const oppRef = pickNextPlacementOpponent(
         { id: bot.id, ratingSince: bot.ratingSince || 0, ...rating },
         candidates,
@@ -842,24 +1059,36 @@ export class CompilerQueue {
       let prevResult = null;
       const baseSeed = ((Date.now() ^ (doneCount * 2654435761)) >>> 0) || (doneCount + 1);
       for (let r = 0; r < seriesLen; r++) {
-        progress('placing', 'placing', matches.length);
+        progress('placing', 'placing', doneCount);
         const asBlue = r % 2 === 0;
         const seriesHistory = r > 0 ? buildNextSeriesHistory(prevResult, r, true) : null;
         const seed = ((baseSeed ^ (r * 9973)) >>> 0) || (r + 1);
-        const result = await this.matchRunner({
-          engineBin: this.engineBin,
-          mode,
-          mapId,
-          botPaths: this._matchPaths(bot, outBin, opp, opp.binaryPath, asBlue, mode),
-          botAPath: asBlue ? outBin : opp.binaryPath,
-          botBPath: asBlue ? opp.binaryPath : outBin,
-          botAName: asBlue ? bot.name : opp.name,
-          botBName: asBlue ? opp.name : bot.name,
-          seed,
-          steps: defaultSteps,
-          seriesHistory,
-          shouldAbort: wasDeleted,
-        });
+        const result = mode === 'payload'
+          ? await this._runPayloadFullGame({
+              botA: asBlue ? bot : opp,
+              binA: asBlue ? outBin : opp.binaryPath,
+              botB: asBlue ? opp : bot,
+              binB: asBlue ? opp.binaryPath : outBin,
+              mapId,
+              seed,
+              steps: defaultSteps,
+              seriesHistory,
+              shouldAbort: wasDeleted,
+            })
+          : await this.matchRunner({
+              engineBin: this.engineBin,
+              mode,
+              mapId,
+              botPaths: this._matchPaths(bot, outBin, opp, opp.binaryPath, asBlue, mode),
+              botAPath: asBlue ? outBin : opp.binaryPath,
+              botBPath: asBlue ? opp.binaryPath : outBin,
+              botAName: asBlue ? bot.name : opp.name,
+              botBName: asBlue ? opp.name : bot.name,
+              seed,
+              steps: defaultSteps,
+              seriesHistory,
+              shouldAbort: wasDeleted,
+            });
         if (wasDeleted()) return;
         if (!this.db.bots.has(opp.id)) break;
         prevResult = result;
@@ -881,7 +1110,7 @@ export class CompilerQueue {
         doneCount++;
       }
     }
-    return { rating, opponentRatings, matches, done: matches.length };
+    return { rating, opponentRatings, matches, done: doneCount };
   }
 
   async _compileWasmOptional(bot, botDir, srcPath) {
@@ -958,17 +1187,22 @@ export class CompilerQueue {
     const mode = this._botMode(bot);
     const mapId = defaultMapForMode(mode);
     const modeMatches = this.db.botMatches.filter((m) => normalizeMode(m.mode || 'classic') === mode);
+    const candidates = this._placementCandidates(mode);
 
     let opp = null;
-    if (job.opponentId) {
+    let opp2 = null;
+    if (mode === 'crown') {
+      [opp, opp2] = this._pickCrownTriadOpponents(bot, candidates, new Set(), modeMatches, job.opponentId || null, job.thirdOpponentId || null);
+    } else if (job.opponentId) {
       opp = this.db.bots.get(job.opponentId) || null;
     } else {
-      opp = pickNextPlacementOpponent(bot, this._placementCandidates(mode), new Set(), {
+      opp = pickNextPlacementOpponent(bot, candidates, new Set(), {
         matches: modeMatches,
       });
     }
     const oppBin = opp ? this.db.resolveBotBinary(opp.id) : null;
-    if (!opp || !oppBin || opp.id === bot.id) {
+    const opp2Bin = opp2 ? this.db.resolveBotBinary(opp2.id) : null;
+    if (!opp || !oppBin || opp.id === bot.id || (mode === 'crown' && (!opp2 || !opp2Bin || opp2.id === bot.id || opp2.id === opp.id))) {
       if (isExtra) {
         this._recordExtraSummary({
           ...this._serializeJob(job),
@@ -982,7 +1216,9 @@ export class CompilerQueue {
 
     // 锁定本组系列赛对手，避免让路恢复后中途换人
     const resolvedOppId = opp.id;
-    const totalRounds = Math.max(1, job.seriesGames ?? (job.kind === 'calibrate' ? 2 : 1));
+    const resolvedOpp2Id = opp2 ? opp2.id : null;
+    const defaultSeries = job.kind === 'calibrate' ? (mode === 'crown' ? 3 : 2) : 1;
+    const totalRounds = Math.max(1, job.seriesGames ?? defaultSeries);
     const startRound = Math.max(0, job.roundIdx || 0);
     const rated = job.rated !== false;
     const steps = job.steps || (mode === 'payload' ? Math.min(this.matchSteps, 2400) : this.matchSteps);
@@ -998,6 +1234,7 @@ export class CompilerQueue {
           this._insertExtraJob({
             ...job,
             opponentId: resolvedOppId,
+            ...(resolvedOpp2Id ? { thirdOpponentId: resolvedOpp2Id } : {}),
             roundIdx: r,
             prevResult,
             baseSeed,
@@ -1013,23 +1250,84 @@ export class CompilerQueue {
       const seriesHistory = r > 0 ? buildNextSeriesHistory(prevResult, r, true) : null;
 
       try {
-        const mRes = await this.matchRunner({
-          engineBin: this.engineBin,
-          mode,
-          mapId,
-          botPaths: this._matchPaths(bot, botBin, opp, oppBin, asBlue, mode),
-          botAPath: asBlue ? botBin : oppBin,
-          botBPath: asBlue ? oppBin : botBin,
-          botAName: asBlue ? bot.name : opp.name,
-          botBName: asBlue ? opp.name : bot.name,
-          seed,
-          steps,
-          seriesHistory,
-          shouldAbort: () => {
-            const l = this.getActiveLoad();
-            return l.activePlayers > 0 || l.activeBots > 0 || !this.db.bots.has(bot.id) || !this.db.bots.has(opp.id);
-          },
-        });
+        if (mode === 'crown') {
+          const rot = this._crownRotOrder([bot, opp, opp2], [botBin, oppBin, opp2Bin], r);
+          const mRes = await this.matchRunner({
+            engineBin: this.engineBin,
+            mode,
+            mapId,
+            botPaths: this._crownTriadPaths(rot.bots, rot.bins),
+            botAPath: rot.bins[0],
+            botBPath: rot.bins[1],
+            botAName: rot.bots[0].name,
+            botBName: rot.bots[1].name,
+            seed,
+            steps,
+            seriesHistory,
+            shouldAbort: () => {
+              const l = this.getActiveLoad();
+              return l.activePlayers > 0 || l.activeBots > 0 || !this.db.bots.has(bot.id) || !this.db.bots.has(opp.id) || !this.db.bots.has(opp2.id);
+            },
+          });
+          if (!this.db.bots.has(bot.id) || !this.db.bots.has(opp.id) || !this.db.bots.has(opp2.id)) return;
+          prevResult = mRes;
+          const standings = crownStandingsFromResult(mRes);
+          let botOutcome = 'draw';
+          if (rated) {
+            const calcs = recordCrownTriadResults(rot.bots, standings);
+            botOutcome = calcs[rot.botIndexInSeat].outcome;
+            this.db.botMatches.push(...buildCrownPairwiseMatchRecords(rot.bots.map((b) => b.id), standings, Date.now()));
+            this.db.dirtyForRefit = true;
+            this.db.scheduleSave();
+          } else {
+            const seatSnap = rot.bots.map((b) => ({ elo: b.elo ?? DEFAULT_ELO, rd: b.rd ?? DEFAULT_RD }));
+            botOutcome = crownPairwiseResults(rot.botIndexInSeat, standings, seatSnap).outcome;
+          }
+          roundSummaries.push({
+            roundIdx: r,
+            rotation: rot.order,
+            seed,
+            scoreA: mRes.scoreA,
+            scoreB: mRes.scoreB,
+            scoreC: mRes.scoreC,
+            winner: mRes.winner,
+            botOutcome,
+          });
+          continue;
+        }
+
+        const mRes = mode === 'payload'
+          ? await this._runPayloadFullGame({
+              botA: asBlue ? bot : opp,
+              binA: asBlue ? botBin : oppBin,
+              botB: asBlue ? opp : bot,
+              binB: asBlue ? oppBin : botBin,
+              mapId,
+              seed,
+              steps,
+              seriesHistory,
+              shouldAbort: () => {
+                const l = this.getActiveLoad();
+                return l.activePlayers > 0 || l.activeBots > 0 || !this.db.bots.has(bot.id) || !this.db.bots.has(opp.id);
+              },
+            })
+          : await this.matchRunner({
+              engineBin: this.engineBin,
+              mode,
+              mapId,
+              botPaths: this._matchPaths(bot, botBin, opp, oppBin, asBlue, mode),
+              botAPath: asBlue ? botBin : oppBin,
+              botBPath: asBlue ? oppBin : botBin,
+              botAName: asBlue ? bot.name : opp.name,
+              botBName: asBlue ? opp.name : bot.name,
+              seed,
+              steps,
+              seriesHistory,
+              shouldAbort: () => {
+                const l = this.getActiveLoad();
+                return l.activePlayers > 0 || l.activeBots > 0 || !this.db.bots.has(bot.id) || !this.db.bots.has(opp.id);
+              },
+            });
         if (!this.db.bots.has(bot.id) || !this.db.bots.has(opp.id)) return;
 
         prevResult = mRes;
@@ -1070,6 +1368,7 @@ export class CompilerQueue {
           this._insertExtraJob({
             ...job,
             opponentId: resolvedOppId,
+            ...(resolvedOpp2Id ? { thirdOpponentId: resolvedOpp2Id } : {}),
             roundIdx: r,
             prevResult,
             baseSeed,
@@ -1209,10 +1508,18 @@ export class CompilerQueue {
       }
     }
 
-    // 按优先级挑选一只 RD > 75 或局数 < 10 的 ready bot 进行 2 局换边系列赛校准
+    // 按优先级挑选一只 RD > 75 或局数 < 10 的 ready bot 进行校准（皇冠 3 队轮换 3 局，经典/攻防换边 2 局）
     const needCalib = this._rankedCalibrationCandidates();
     if (needCalib.length > 0) {
-      this.queue.push({ kind: 'calibrate', botId: needCalib[0].bot.id, seriesGames: 2, roundIdx: 0, createdAt: Date.now() });
+      const target = needCalib[0].bot;
+      const targetMode = this._botMode(target);
+      this.queue.push({
+        kind: 'calibrate',
+        botId: target.id,
+        seriesGames: targetMode === 'crown' ? 3 : 2,
+        roundIdx: 0,
+        createdAt: Date.now(),
+      });
       this._kick();
     }
   }

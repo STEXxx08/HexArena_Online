@@ -18,9 +18,9 @@ function E(mu, muJ, phiJ) {
 }
 
 /**
- * Glicko-2 单周期更新。
+ * Glicko-2 单周期更新（支持单条对局权重 weight，默认 1；用于三方皇冠每条两两对比 0.5 权重以保持单局总信息量=1）。
  * @param {{ elo?: number, rd?: number, vol?: number }} entity
- * @param {Array<{ elo: number, rd: number, score: number }>} results  score: 1=win, 0.5=draw, 0=loss
+ * @param {Array<{ elo: number, rd: number, score: number, weight?: number }>} results  score: 1=win, 0.5=draw, 0=loss
  * @returns {{ elo: number, rd: number, vol: number }}
  */
 export function updateGlicko2(entity, results) {
@@ -40,12 +40,13 @@ export function updateGlicko2(entity, results) {
   let vInv = 0;
   let deltaSum = 0;
   for (const r of results) {
+    const w = Number.isFinite(r.weight) && r.weight > 0 ? r.weight : 1;
     const muJ = ((r.elo ?? DEFAULT_ELO) - DEFAULT_ELO) / GLICKO_SCALE;
     const phiJ = Math.max(30, r.rd ?? DEFAULT_RD) / GLICKO_SCALE;
     const gPhi = g(phiJ);
     const eVal = E(mu, muJ, phiJ);
-    vInv += gPhi * gPhi * eVal * (1 - eVal);
-    deltaSum += gPhi * (r.score - eVal);
+    vInv += w * gPhi * gPhi * eVal * (1 - eVal);
+    deltaSum += w * gPhi * (r.score - eVal);
   }
   const v = 1 / Math.max(1e-9, vInv);
   const delta = v * deltaSum;
@@ -93,6 +94,96 @@ export function updateGlicko2(entity, results) {
     rd: Math.round(Math.max(35, Math.min(DEFAULT_RD, phiPrime * GLICKO_SCALE)) * 10) / 10,
     vol: Math.round(sigmaPrime * 100000) / 100000,
   };
+}
+
+/**
+ * 计算三方皇冠（2v2v2）单局的守恒 Glicko-2 结果（按与第一名的分差比例分配原始加减分，单局总权重 = 1.0）：
+ * - 唯一第一（如 400-300-200）：第 1 名 share = +1，第 2/3 名按距第一名的分差比 share = -d2/(d2+d3), -d3/(d2+d3)
+ *   （例：400-300-200 -> +1, -1/3, -2/3 -> 同分段约 +30 / -10 / -20）；
+ *   若得分全同则回退按 secondary（持冠时长/BO3总分）算分差。
+ * - 两人并列第一（如 400-400-200 且次指标也相同）：并列第一各 share = +0.5（战绩记 draw），第 3 名 share = -1（记 loss）
+ * - 三方全平：share = 0 / 0 / 0（全员 draw）
+ * - 将 share 映射为 Glicko-2 目标得分 score = 0.5 + 0.5 * share，对手取另两队平均 ELO/RD，
+ *   自然保留 ELO 差倍率与后续局内 Rating 倍率，且原始分数严格零和守恒。
+ * @param {number} myIdx  0 | 1 | 2
+ * @param {Array<{ primary: number, secondary?: number }>} standings
+ * @param {Array<{ elo: number, rd: number }>} teamRatings
+ */
+export function crownPairwiseResults(myIdx, standings, teamRatings) {
+  const cmp = (a, b) => {
+    const pa = a?.primary ?? 0;
+    const pb = b?.primary ?? 0;
+    if (pa !== pb) return pa > pb ? 1 : -1;
+    const sa = a?.secondary ?? 0;
+    const sb = b?.secondary ?? 0;
+    if (sa !== sb) return sa > sb ? 1 : -1;
+    return 0;
+  };
+  const n = Math.min(standings.length, teamRatings.length);
+  if (n <= 1) return { results: [], outcome: 'draw', avgScore: 0.5, share: 0 };
+
+  // 找出所有并列第一的队伍索引
+  let topIndices = [0];
+  for (let i = 1; i < n; i++) {
+    const c = cmp(standings[i], standings[topIndices[0]]);
+    if (c > 0) topIndices = [i];
+    else if (c === 0) topIndices.push(i);
+  }
+
+  const shares = new Array(n).fill(0);
+  let outcome = 'loss';
+  if (topIndices.length === n) {
+    // 三方全平
+    outcome = 'draw';
+  } else if (topIndices.length > 1) {
+    // 两人并列第一、一人落后：两个平局、一个失败；并列第一平分 +1，落后者 -1
+    const winShare = 1 / topIndices.length;
+    const losers = [];
+    for (let i = 0; i < n; i++) {
+      if (topIndices.includes(i)) shares[i] = winShare;
+      else losers.push(i);
+    }
+    const loseShare = -1 / losers.length;
+    for (const i of losers) shares[i] = loseShare;
+    outcome = topIndices.includes(myIdx) ? 'draw' : 'loss';
+  } else {
+    // 唯一第一：第一名 +1，其余按与第一名的分差比例分摊 -1
+    const winIdx = topIndices[0];
+    shares[winIdx] = 1;
+    const losers = [];
+    for (let i = 0; i < n; i++) if (i !== winIdx) losers.push(i);
+    const pTop = standings[winIdx]?.primary ?? 0;
+    const sTop = standings[winIdx]?.secondary ?? 0;
+    let gaps = losers.map((i) => Math.max(0, pTop - (standings[i]?.primary ?? 0)));
+    let gapSum = gaps.reduce((a, b) => a + b, 0);
+    if (gapSum <= 0) {
+      gaps = losers.map((i) => Math.max(0, sTop - (standings[i]?.secondary ?? 0)));
+      gapSum = gaps.reduce((a, b) => a + b, 0);
+    }
+    for (let k = 0; k < losers.length; k++) {
+      shares[losers[k]] = gapSum > 0 ? -(gaps[k] / gapSum) : -(1 / losers.length);
+    }
+    outcome = myIdx === winIdx ? 'win' : 'loss';
+  }
+
+  // 对手实力取另两队平均 ELO 与 RD
+  let sumElo = 0;
+  let sumRd = 0;
+  let oppCnt = 0;
+  for (let j = 0; j < n; j++) {
+    if (j === myIdx) continue;
+    sumElo += teamRatings[j]?.elo ?? DEFAULT_ELO;
+    sumRd += teamRatings[j]?.rd ?? DEFAULT_RD;
+    oppCnt++;
+  }
+  const score = Math.max(0, Math.min(1, 0.5 + 0.5 * shares[myIdx]));
+  const results = [{
+    elo: oppCnt > 0 ? sumElo / oppCnt : DEFAULT_ELO,
+    rd: oppCnt > 0 ? sumRd / oppCnt : DEFAULT_RD,
+    score,
+    weight: 1,
+  }];
+  return { results, outcome, avgScore: score, share: shares[myIdx] };
 }
 
 /**
@@ -381,8 +472,8 @@ export function globalBradleyTerryRefit(botsMap, matches, anchorId = 'baseline',
   const idxOf = new Map(ids.map((id, i) => [id, i]));
   const n = ids.length;
   const wins = new Float64Array(n);
-  const games = new Uint32Array(n);
-  const pairGames = new Map(); // "i:j" (i<j) -> count
+  const games = new Float64Array(n);
+  const pairGames = new Map(); // "i:j" (i<j) -> weighted count
 
   for (const m of matches) {
     const ia = idxOf.get(m.botA);
@@ -390,13 +481,14 @@ export function globalBradleyTerryRefit(botsMap, matches, anchorId = 'baseline',
     if (ia === undefined || ib === undefined || ia === ib) continue;
     const playedAt = m.t ?? 0;
     if (playedAt < (botsMap.get(m.botA).ratingSince || 0) || playedAt < (botsMap.get(m.botB).ratingSince || 0)) continue;
+    const w = Number.isFinite(m.weight) && m.weight > 0 ? m.weight : 1;
     const sa = m.winner === 'A' ? 1 : (m.winner === 'B' ? 0 : 0.5);
-    wins[ia] += sa;
-    wins[ib] += 1 - sa;
-    games[ia]++;
-    games[ib]++;
+    wins[ia] += w * sa;
+    wins[ib] += w * (1 - sa);
+    games[ia] += w;
+    games[ib] += w;
     const key = ia < ib ? `${ia}:${ib}` : `${ib}:${ia}`;
-    pairGames.set(key, (pairGames.get(key) || 0) + 1);
+    pairGames.set(key, (pairGames.get(key) || 0) + w);
   }
 
   // 只有当已有足够多选手完成对局且锚点自身已入图（>=4 局）时才运行全局拟合，

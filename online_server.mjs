@@ -36,7 +36,9 @@ import {
   startPlayerBots,
 } from './server/player_bots.mjs';
 import { encodeBinaryFrame } from './server/protocol.mjs';
-import { DEFAULT_ELO, DEFAULT_RD, DEFAULT_VOL, scaleEloDeltaByRating, updateGlicko2 } from './server/rating.mjs';
+import {
+  DEFAULT_ELO, DEFAULT_RD, DEFAULT_VOL, crownPairwiseResults, scaleEloDeltaByRating, updateGlicko2,
+} from './server/rating.mjs';
 import { SandboxBot } from './server/sandbox_bot.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1893,27 +1895,22 @@ async function runSingleMatch(room) {
         db.ensurePlayerFields(pl);
         const myTm = slotTeam(gm, s);
         let matchResults = [];
-        let avgScore = 0.5;
+        let outcome = 'draw';
         if (gm === 'crown') {
-          const myTag = seat.teamTag || roomTeamTagForSlot(gm, s);
-          const myStand = tagStanding(myTag);
-          for (let oppTm = 0; oppTm < nTeams; oppTm++) {
-            if (oppTm === myTm) continue;
-            let sc = 0.5;
+          const standings = Array.from({ length: nTeams }, (_, tm) => {
             if (isBo3Final) {
-              const oppTag = room.seats[oppTm * 2]?.teamTag || roomTeamTagForSlot(gm, oppTm * 2);
-              const oppStand = tagStanding(oppTag);
-              if (myStand.wins !== oppStand.wins) sc = myStand.wins > oppStand.wins ? 1 : 0;
-              else if (myStand.total !== oppStand.total) sc = myStand.total > oppStand.total ? 1 : 0;
-            } else {
-              if (teamScores[myTm] !== teamScores[oppTm]) sc = teamScores[myTm] > teamScores[oppTm] ? 1 : 0;
-              else if (finalCrownHold[myTm] !== finalCrownHold[oppTm]) sc = finalCrownHold[myTm] > finalCrownHold[oppTm] ? 1 : 0;
+              const tag = room.seats[tm * 2]?.teamTag || roomTeamTagForSlot(gm, tm * 2);
+              const st = tagStanding(tag);
+              return { primary: st.wins, secondary: st.total };
             }
-            matchResults.push({ elo: avgs[oppTm].elo, rd: avgs[oppTm].rd, score: sc });
-          }
-          avgScore = matchResults.reduce((acc, r) => acc + r.score, 0) / Math.max(1, matchResults.length);
+            return { primary: teamScores[tm] ?? 0, secondary: finalCrownHold[tm] ?? 0 };
+          });
+          const crownCalc = crownPairwiseResults(myTm, standings, avgs);
+          matchResults = crownCalc.results;
+          outcome = crownCalc.outcome;
         } else {
           const opp = avgs[myTm === 0 ? 1 : 0];
+          let avgScore = 0.5;
           if (isBo3Final) {
             const myTag = seat.teamTag || roomTeamTagForSlot(gm, s);
             const myWins = myTag === 'X' ? (room.series.winsX || 0) : (room.series.winsY || 0);
@@ -1922,6 +1919,7 @@ async function runSingleMatch(room) {
           } else {
             avgScore = winnerTeam === 'draw' ? 0.5 : ((myTm === 0 && winnerTeam === 'A') || (myTm === 1 && winnerTeam === 'B') ? 1 : 0);
           }
+          outcome = avgScore > 0.5 ? 'win' : (avgScore < 0.5 ? 'loss' : 'draw');
           matchResults = [{ elo: opp.elo, rd: opp.rd, score: avgScore }];
         }
 
@@ -1944,7 +1942,7 @@ async function runSingleMatch(room) {
           pl.pvpRd = upd.rd;
           pl.pvpVol = upd.vol;
           pl.pvpGames++;
-          if (avgScore > 0.5) pl.pvpWins++; else if (avgScore < 0.5) pl.pvpLosses++; else pl.pvpDraws++;
+          if (outcome === 'win') pl.pvpWins++; else if (outcome === 'loss') pl.pvpLosses++; else pl.pvpDraws++;
           pl.elo = pl.pvpElo;
           pl.rd = pl.pvpRd;
           pl.vol = pl.pvpVol;
@@ -1968,7 +1966,7 @@ async function runSingleMatch(room) {
           pl.pveRd = upd.rd;
           pl.pveVol = upd.vol;
           pl.pveGames++;
-          if (avgScore > 0.5) pl.pveWins++; else if (avgScore < 0.5) pl.pveLosses++; else pl.pveDraws++;
+          if (outcome === 'win') pl.pveWins++; else if (outcome === 'loss') pl.pveLosses++; else pl.pveDraws++;
           ratingDeltas[s] = {
             mode: 'pve',
             before: oldElo,
