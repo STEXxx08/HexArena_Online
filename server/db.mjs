@@ -130,6 +130,7 @@ export class ArenaDB {
 
       const existing = this.bots.get(id);
       if (existing) {
+        if (hasSeed) existing.initialElo = initialElo;
         if (hasSeed && existing.ownerId === 'system' && existing.games === 0) {
           existing.elo = seedElo;
           existing.rd = seedRd;
@@ -161,6 +162,7 @@ export class ArenaDB {
           error: hasNative ? '' : '缺少原生可执行文件',
           progress: { stage: 'ready', done: 6, total: 6 },
           elo: seedElo,
+          ...(hasSeed ? { initialElo } : {}),
           rd: seedRd,
           vol: DEFAULT_VOL,
           games: 0,

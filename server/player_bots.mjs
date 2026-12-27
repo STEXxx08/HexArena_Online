@@ -1,4 +1,13 @@
-import { locked, normalizeMode, roomSlotActive, teamOnly } from '../docs/stage/roster.mjs';
+import {
+  defaultMapForMode,
+  guest,
+  locked,
+  mapsForMode,
+  normalizeMode,
+  roomSlotActive,
+  teamOnly,
+  validMode,
+} from '../docs/stage/roster.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EngineProc } from './engine_proc.mjs';
@@ -24,6 +33,7 @@ const DEFAULTS = {
   joinRoomMs: 15000,
   joinBusyRoomMs: 60000,
   lastSeatHoldMs: 45000,
+  pvpWaitDissolveMs: 90000,
   readyDelayMinMs: 2500,
   readyDelayMaxMs: 6500,
   startDelayMinMs: 1500,
@@ -31,6 +41,22 @@ const DEFAULTS = {
   leaveAfterMatchMinMs: 3000,
   leaveAfterMatchMaxMs: 8000,
 };
+
+function readUnitFloat(value, fallback, label) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
+    throw new Error(`${label} 必须是 0 到 1 之间的数字`);
+  }
+  return value;
+}
+
+function readGameModes(value, label) {
+  if (value === undefined) return ['classic'];
+  if (!Array.isArray(value) || value.length === 0 || !value.every((m) => validMode(m))) {
+    throw new Error(`${label} 必须是非空的合法模式数组 (classic/payload/crown)`);
+  }
+  return [...new Set(value.map(normalizeMode))];
+}
 
 function readInteger(value, fallback, min, label) {
   if (value === undefined) return fallback;
@@ -156,6 +182,8 @@ export function loadPlayerBots(configFile) {
       binaryPath,
       charId: typeof profile.charId === 'string' ? profile.charId.slice(0, 40) : 'auto',
       reserve: profile.reserve === true,
+      gameModes: readGameModes(profile.gameModes, `${label}.gameModes`),
+      pvpRoomChance: readUnitFloat(profile.pvpRoomChance ?? config.defaults?.pvpRoomChance, 0.3, `${label}.pvpRoomChance`),
       opponents: readOpponents(profile.opponents, `${label}.opponents`),
       slotLoadouts: [
         { ...DEFAULT_LOADOUT },
@@ -268,13 +296,30 @@ function jitterMs(baseMs, spread = 0.25) {
   return Math.max(0, Math.round(base * factor));
 }
 
-function chooseOpponent(db, rule, gameMode = 'classic') {
+function chooseOpponent(db, rule, gameMode = 'classic', { allowTeamOnly = true, allowGuest = true } = {}) {
   const ranked = db.getBotLeaderboard({ mode: normalizeMode(gameMode), includeUnplayed: true });
+  const filterAllowed = (list) => list.filter(({ id }) =>
+    db.resolveBotBinary(id) &&
+    (allowTeamOnly || !teamOnly(id)) &&
+    (allowGuest || !guest(id))
+  );
   let candidates = ranked;
   if (rule.type === 'top') candidates = ranked.slice(0, rule.count);
   if (rule.type === 'bottom') candidates = ranked.slice(-rule.count);
   if (rule.type === 'ids') candidates = ranked.filter(({ id }) => rule.ids.includes(id));
-  return randomItem(candidates.filter(({ id }) => db.resolveBotBinary(id)));
+  const picked = randomItem(filterAllowed(candidates));
+  return picked || randomItem(filterAllowed(ranked));
+}
+
+function chooseMapForMode(gameMode) {
+  const gm = normalizeMode(gameMode);
+  const mapIds = Object.keys(mapsForMode(gm));
+  return randomItem(mapIds) || defaultMapForMode(gm);
+}
+
+function requiredBotsForIdleRoom(preset, gameMode) {
+  if (normalizeMode(gameMode) === 'crown') return 2;
+  return PRESETS.get(preset) ?? 3;
 }
 
 function activeSlotsForRoom(room) {
@@ -326,6 +371,7 @@ export function startPlayerBots(
   const leavePlans = new Map(); // connId -> { roomId, at }
   const startPlans = new Map(); // roomId -> { at, activityAt }
   const joinPlans = new Map();  // roomId -> { at, emptySeats, holdLastSeat, busy }
+  const pvpWaitSince = new Map(); // roomId -> timestamp (unjoined PvP bot-created room)
   const failedStarts = new WeakMap();
 
   let idleSince = null;
@@ -356,14 +402,24 @@ export function startPlayerBots(
     return [...keptReserve, ...keptOptional];
   }
 
-  function createRoom(host, preset, practice) {
-    const opponent = chooseOpponent(db, host.playerBot.opponents);
+  function createRoom(host, preset, practice, { gameMode: explicitMode, mapId: explicitMap } = {}) {
+    const gameMode = normalizeMode(explicitMode || randomItem(host.playerBot.gameModes) || 'classic');
+    const isPvpPreset = preset === 'pvp6' || preset === 'pvp_4v2_fill' || preset === 'pvp_4v2_crown';
+    const roomMode = isPvpPreset ? 'pvp' : 'pve';
+    const mapId = explicitMap || chooseMapForMode(gameMode);
+    const opponent = chooseOpponent(db, host.playerBot.opponents, gameMode, {
+      allowTeamOnly: preset !== 'pvp_4v2_fill',
+      allowGuest: !isPvpPreset,
+    });
     if (!opponent) {
-      logEvent('player_bot_no_opponent', { playerId: host.playerId, preset, practice });
+      logEvent('player_bot_no_opponent', { playerId: host.playerId, preset, gameMode, practice });
       return null;
     }
     host.dispatch({
       type: 'create_room',
+      gameMode,
+      mapId,
+      roomMode,
       preset,
       wholeTeam: teamOnly(opponent.id),
       botId: opponent.id,
@@ -371,14 +427,35 @@ export function startPlayerBots(
       profile: {
         name: host.name,
         charId: host.charId,
-        loadout: getPlayerBotLoadout(host.playerBot, 0),
+        loadout: getPlayerBotLoadout(host.playerBot, 0, gameMode, false),
+        defLoadout: getPlayerBotLoadout(host.playerBot, 0, gameMode, true),
       },
     });
     const room = rooms.get(host.roomId);
     if (room) {
-      logEvent('player_bot_room_created', { playerId: host.playerId, preset, opponentId: opponent.id, practice }, room);
+      logEvent('player_bot_room_created', {
+        playerId: host.playerId,
+        preset,
+        gameMode,
+        mapId,
+        roomMode,
+        opponentId: opponent.id,
+        practice,
+      }, room);
     }
     return room;
+  }
+
+  function maybeShiftSecondPayloadBotToSlot2(conn, room) {
+    if (!isWaiting(room)) return false;
+    if (normalizeMode(room.gameMode) !== 'payload' || room.roomMode !== 'pve') return false;
+    // 无补位 AI 的对战人机攻防房（seat 2 为空）：第二个入房的玩家 Bot 自动移到 3 号位（seat 2），
+    // 把攻防双半场都能出战的 2 号位（seat 1）留给可能进来的真人玩家。
+    if (room.seats[1]?.connId === conn.id && room.hostConnId !== conn.id && room.seats[2] === null) {
+      conn.dispatch({ type: 'select_seat', slot: 2 });
+      return room.seats[2]?.connId === conn.id;
+    }
+    return false;
   }
 
   function joinRoom(conn, room) {
@@ -395,7 +472,9 @@ export function startPlayerBots(
         defLoadout: getPlayerBotLoadout(conn.playerBot, emptyIdx, gm, true),
       },
     });
-    return conn.roomId === room.id;
+    if (conn.roomId !== room.id) return false;
+    maybeShiftSecondPayloadBotToSlot2(conn, room);
+    return true;
   }
 
   function startReadyRoom(room) {
@@ -413,12 +492,25 @@ export function startPlayerBots(
     return true;
   }
 
+  function isUnjoinedPvpRoomExpired(room, now) {
+    if (!isWaiting(room) || room.roomMode !== 'pvp' || !room.playerBotRoom) return false;
+    if (roomHasRealPlayer(room) || room.lastMatchEndedAt > 0) return false;
+    const since = pvpWaitSince.get(room.id);
+    if (!since) return false;
+    const host = players.get(room.hostConnId);
+    const timeoutMs = host?.playerBot?.pvpWaitDissolveMs ?? DEFAULTS.pvpWaitDissolveMs;
+    return now - since >= timeoutMs;
+  }
+
   function cleanupStaleMaps() {
     for (const roomId of joinPlans.keys()) {
       if (!rooms.has(roomId)) joinPlans.delete(roomId);
     }
     for (const roomId of startPlans.keys()) {
       if (!rooms.has(roomId)) startPlans.delete(roomId);
+    }
+    for (const roomId of pvpWaitSince.keys()) {
+      if (!rooms.has(roomId)) pvpWaitSince.delete(roomId);
     }
     for (const set of kickedRooms.values()) {
       for (const roomId of set) {
@@ -437,7 +529,16 @@ export function startPlayerBots(
 
     const available = availableBots(realCount);
 
-    // 1. 处理已在等待房内的玩家 Bot：赛后散场离开、拟人延迟准备、房主延迟开局
+    // 0. 维护真人对战房（无真人加入）的等待计时器
+    for (const room of rooms.values()) {
+      if (isWaiting(room) && room.roomMode === 'pvp' && room.playerBotRoom && !roomHasRealPlayer(room) && !(room.lastMatchEndedAt > 0)) {
+        if (!pvpWaitSince.has(room.id)) pvpWaitSince.set(room.id, now);
+      } else {
+        pvpWaitSince.delete(room.id);
+      }
+    }
+
+    // 1. 处理已在等待房内的玩家 Bot：赛后/超时散场离开、攻防二号位礼让、拟人延迟准备、房主延迟开局
     for (const conn of connections) {
       const room = conn.roomId ? rooms.get(conn.roomId) : null;
       if (!isWaiting(room)) {
@@ -446,8 +547,8 @@ export function startPlayerBots(
         continue;
       }
 
-      if (isRoomWindingDown(room)) {
-        // 刚打完一局且房内已无真人：模拟停留几秒看结算后陆续离开，房间自然空掉解散
+      if (isRoomWindingDown(room) || isUnjoinedPvpRoomExpired(room, now)) {
+        // 刚打完一局且房内已无真人，或真人对战房长时间无人加入：模拟停留几秒后陆续离开，房间自然空掉解散
         readyPlans.delete(conn.id);
         let plan = leavePlans.get(conn.id);
         if (!plan || plan.roomId !== room.id) {
@@ -466,6 +567,9 @@ export function startPlayerBots(
 
       // 房内有真人或是新开等待房：取消任何赛后离房计划
       leavePlans.delete(conn.id);
+
+      // 无补位人机攻防房：若第二个玩家 Bot 在 2 号位且 3 号位空着，移到 3 号位把 2 号位留给真人
+      maybeShiftSecondPayloadBotToSlot2(conn, room);
 
       const seat = room.seats.find((s) => s?.connId === conn.id);
       if (!seat || seat.connId === room.hostConnId || seat.ready) {
@@ -491,9 +595,13 @@ export function startPlayerBots(
       }
     }
 
-    // 房主为玩家 Bot 且满员全员准备时，短暂停顿后开局
+    // 房主为玩家 Bot 且满员全员准备时，短暂停顿后开局（真人对战房无真人时绝不纯 Bot 开打）
     for (const room of rooms.values()) {
-      if (!isWaiting(room) || isRoomWindingDown(room)) {
+      if (!isWaiting(room) || isRoomWindingDown(room) || isUnjoinedPvpRoomExpired(room, now)) {
+        startPlans.delete(room.id);
+        continue;
+      }
+      if (room.roomMode === 'pvp' && !roomHasRealPlayer(room)) {
         startPlans.delete(room.id);
         continue;
       }
@@ -525,13 +633,19 @@ export function startPlayerBots(
     const busy = lobbyRealCount >= 2 || realCount >= config.busyAt;
     const activeJoinRoomIds = new Set();
     for (const room of rooms.values()) {
-      if (!isWaiting(room) || isRoomWindingDown(room)) continue;
+      if (!isWaiting(room) || isRoomWindingDown(room) || isUnjoinedPvpRoomExpired(room, now)) continue;
       const gm = normalizeMode(room?.gameMode || 'classic');
       const emptySeats = activeSlotsForRoom(room).filter((i) => room.seats[i] === null && !locked(room.seats, i, room.roomMode, gm, room.unifiedFillAi)).length;
       if (emptySeats <= 0) continue;
 
-      activeJoinRoomIds.add(room.id);
       const hasReal = roomHasRealPlayer(room);
+      // 真人对战房（PvP）在没有真人加入时，绝不让纯玩家 Bot 补位到满（至少保留 1 个空位等待真人）
+      if (room.roomMode === 'pvp' && !hasReal && emptySeats <= 1) {
+        joinPlans.delete(room.id);
+        continue;
+      }
+
+      activeJoinRoomIds.add(room.id);
       // 仅当有真人在线且房间内暂无真人、且只剩最后 1 个空位时，先多留一段时间给真人加入；
       // 若超过 lastSeatHoldMs 真人仍未进来，或真人已下线，就正常补满最后一位开打。
       const holdLastSeat = !hasReal && emptySeats === 1 && realCount > 0;
@@ -587,7 +701,7 @@ export function startPlayerBots(
 
     // 3. 建房逻辑：统一走正常创建等待房 → 由步骤 2 陆续补位 → 准备 → 开打
     const hasOpenWaitingRoom = [...rooms.values()].some((room) =>
-      isWaiting(room) && !isRoomWindingDown(room)
+      isWaiting(room) && !isRoomWindingDown(room) && !isUnjoinedPvpRoomExpired(room, now)
     );
 
     if (realCount === 0) {
@@ -599,14 +713,16 @@ export function startPlayerBots(
       }
       idleSince ??= now;
       const free = available.filter((conn) => !conn.roomId);
-      const presets = config.idlePresets.filter((preset) => PRESETS.get(preset) <= free.length);
       const hosts = free.filter((conn) => now - idleSince >= conn.playerBot.idleMatchMs);
-      if (!presets.length || !hosts.length || !canStartPractice()) return;
+      if (!config.idlePresets.length || !hosts.length || !canStartPractice()) return;
 
-      const preset = randomItem(presets);
       const host = randomItem(hosts);
+      const gameMode = randomItem(host.playerBot.gameModes) || 'classic';
+      const presets = config.idlePresets.filter((preset) => requiredBotsForIdleRoom(preset, gameMode) <= free.length);
+      if (!presets.length) return;
+      const preset = gameMode === 'crown' ? 'coop3v3' : randomItem(presets);
       idleSince = now;
-      createRoom(host, preset, true);
+      createRoom(host, preset, true, { gameMode });
       return;
     }
 
@@ -624,6 +740,20 @@ export function startPlayerBots(
     const host = randomItem(hosts);
     if (!host) return;
     lobbySince = now;
+
+    // 有其他真人在大厅时，支持攻防/皇冠的玩家 Bot 偶尔创建 4真人+2AI 皇冠房 或 4真人+2三号位补位AI 攻防房
+    const pvpChoices = [];
+    if (host.playerBot.gameModes.includes('crown')) {
+      pvpChoices.push({ gameMode: 'crown', preset: 'pvp_4v2_crown' });
+    }
+    if (host.playerBot.gameModes.includes('payload')) {
+      pvpChoices.push({ gameMode: 'payload', preset: 'pvp_4v2_fill' });
+    }
+    if (pvpChoices.length && Math.random() < host.playerBot.pvpRoomChance) {
+      const picked = randomItem(pvpChoices);
+      createRoom(host, picked.preset, false, { gameMode: picked.gameMode });
+      return;
+    }
     createRoom(host, 'coop3v3', false);
   }
 

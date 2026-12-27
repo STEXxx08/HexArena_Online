@@ -7,6 +7,8 @@
     "joinRoomMs": 15000,
     "joinBusyRoomMs": 60000,
     "lastSeatHoldMs": 45000,
+    "pvpWaitDissolveMs": 90000,
+    "pvpRoomChance": 0.3,
     "readyDelayMinMs": 2500,
     "readyDelayMaxMs": 6500,
     "startDelayMinMs": 1500,
@@ -32,12 +34,14 @@
       "name": "Astra",
       "program": "../bin/player-bots/astra",
       "reserve": true,
+      "gameModes": ["classic", "payload", "crown"],
       "opponents": { "type": "top", "count": 5 }
     },
     {
       "id": "solar",
       "name": "Solar",
       "program": "../bin/player-bots/solar",
+      "gameModes": ["classic", "payload", "crown"],
       "opponents": { "type": "random" }
     },
     {
@@ -45,6 +49,7 @@
       "name": "Cat",
       "program": "../bin/player-bots/cat",
       "reserve": true,
+      "gameModes": ["classic", "payload", "crown"],
       "opponents": { "type": "random" }
     }
   ]

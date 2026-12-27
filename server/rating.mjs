@@ -399,12 +399,24 @@ export function globalBradleyTerryRefit(botsMap, matches, anchorId = 'baseline',
     pairGames.set(key, (pairGames.get(key) || 0) + 1);
   }
 
-  // 从当前 ELO 初始化强度，带弱正则先验防止无败/全败发散
+  // 只有当已有足够多选手完成对局且锚点自身已入图（>=4 局）时才运行全局拟合，
+  // 避免赛季初期大量未赛/少赛选手与未赛锚点导致全胜强队被强行拉低。
+  const anchorIdx = idxOf.get(anchorId);
+  const eligibleCount = games.reduce((acc, g) => acc + (g >= 4 ? 1 : 0), 0);
+  if (eligibleCount < 8 || (anchorIdx !== undefined && games[anchorIdx] < 4)) {
+    return false;
+  }
+
+  // 从当前 ELO 初始化强度，带各自先验的弱正则防止全胜/全败发散，避免把高初始分强队拉向 1500
   const PRIOR_GAMES = 1.5;
   const gamma = new Float64Array(n);
+  const gammaPrior = new Float64Array(n);
   for (let i = 0; i < n; i++) {
-    const elo = botsMap.get(ids[i]).elo ?? DEFAULT_ELO;
+    const bot = botsMap.get(ids[i]);
+    const elo = bot.elo ?? DEFAULT_ELO;
+    const priorElo = (Number.isInteger(bot.initialElo) && bot.initialElo > 0) ? bot.initialElo : DEFAULT_ELO;
     gamma[i] = Math.pow(10, (elo - DEFAULT_ELO) / 400);
+    gammaPrior[i] = Math.pow(10, (priorElo - DEFAULT_ELO) / 400);
   }
 
   const pairs = [];
@@ -427,9 +439,9 @@ export function globalBradleyTerryRefit(botsMap, matches, anchorId = 'baseline',
     }
     let maxDelta = 0;
     for (let i = 0; i < n; i++) {
-      // 对虚构 1500 先验对手各半胜半负 (gamma_0 = 1)
+      // 对与自身先验同分的虚构对手各半胜半负 (gamma_0 = gammaPrior[i])
       const num = wins[i] + PRIOR_GAMES * 0.5;
-      const den = denom[i] + PRIOR_GAMES / (gamma[i] + 1);
+      const den = denom[i] + PRIOR_GAMES / (gamma[i] + gammaPrior[i]);
       if (den > 0) {
         const next = Math.max(0.01, Math.min(100, num / den));
         maxDelta = Math.max(maxDelta, Math.abs(next - gamma[i]) / gamma[i]);
@@ -441,7 +453,6 @@ export function globalBradleyTerryRefit(botsMap, matches, anchorId = 'baseline',
 
   // 转回 ELO 并平移到锚点
   const rawElos = ids.map((_, i) => DEFAULT_ELO + 400 * Math.log10(gamma[i]));
-  const anchorIdx = idxOf.get(anchorId);
   let shift = 0;
   if (anchorIdx !== undefined) {
     shift = anchorElo - rawElos[anchorIdx];
