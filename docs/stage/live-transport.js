@@ -6,6 +6,8 @@ const EV_NAMES = [
   'kill', 'wiped', 'item', 'ult', 'trap', 'slice', 'heal', 'phantom',
   'deflect', 'score', 'skill', 'move_s', 'def_s', 'shot', 'windup',
   'crit', 'damage', 'control',
+  'crown_pick', 'crown_drop',
+  'mfire', 'mwarn', 'mburst', 'mhit', 'mdown', 'mbuild',
 ];
 
 export function downloadReplayFile(replayName, replayText) {
@@ -35,6 +37,7 @@ export function decodeBinaryFrame(buf, humanSlot, evCountBase = 0) {
   if (dv.byteLength < 22 || dv.getUint8(0) !== 0x48) return null;
   const flagsByte = dv.getUint8(1);
   const over = (flagsByte & 1) !== 0;
+  const hasExt = (flagsByte & 2) !== 0;
   const t = dv.getUint32(2, true);
   const scoreA = dv.getInt16(6, true);
   const scoreB = dv.getInt16(8, true);
@@ -106,14 +109,25 @@ export function decodeBinaryFrame(buf, humanSlot, evCountBase = 0) {
     newEvents.push(`EV ${t} ${nm} ${a} ${b} ${c} ${d}`);
   }
 
+  let extLines = [];
+  if (hasExt && off + 4 <= dv.byteLength) {
+    const extLen = dv.getUint32(off, true);
+    off += 4;
+    if (extLen > 0 && off + extLen <= dv.byteLength) {
+      const txt = new TextDecoder().decode(new Uint8Array(buf, dv.byteOffset + off, extLen));
+      extLines = txt.split('\n').filter(Boolean);
+    }
+  }
+
   return {
     active: !over,
     over,
     t,
     humanSlot,
-    frames: [{ t, stateLine, projLines }],
+    frames: [{ t, stateLine, projLines, extLines }],
     stateLine,
     projLines,
+    extLines,
     newEvents,
     evCount: evCountBase + newEvents.length,
     statLines: [],
@@ -195,6 +209,7 @@ export class OnlineRoomClient {
               // 仅在开启回放录制时于客户端本地缓存帧数据
               for (const pl of payload.projLines) this._replayBody.push(pl);
               this._replayBody.push(payload.stateLine);
+              for (const ex of (payload.extLines || [])) this._replayBody.push(ex);
               for (const el of payload.newEvents) this._replayBody.push(el);
             }
             this.matchCallbacks.onFrame?.(payload);
@@ -217,6 +232,7 @@ export class OnlineRoomClient {
         else if (msg.type === 'bp_vote_update') this.handlers.onBpVoteUpdate?.(msg);
         else if (msg.type === 'bp_swap_start') this.handlers.onBpSwapStart?.(msg);
         else if (msg.type === 'bp_done') this.handlers.onBpDone?.(msg);
+        else if (msg.type === 'payload_halftime') this.handlers.onPayloadHalftime?.(msg);
         else if (msg.type === 'series_next_countdown') this.handlers.onSeriesCountdown?.(msg);
         else if (msg.type === 'series_next_status') this.handlers.onSeriesNextStatus?.(msg);
         else if (msg.type === 'chat') this.handlers.onChat?.(msg);
@@ -228,28 +244,34 @@ export class OnlineRoomClient {
           this.lastReplayText = '';
           const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(4, 14);
           this.lastReplayName = `online-${stamp}.txt`;
+          const gameMode = msg.mode || msg.map?.mode || 'classic';
           this._replayHeader = this.recordReplay ? [
-            'HEXARENA-REPLAY 1',
+            gameMode === 'classic' ? 'HEXARENA-REPLAY 1' : `HEXARENA-REPLAY 2 ${gameMode}`,
             `CFG ${msg.cfgLine || '50 180 120 30 300 4000 100 10 30 60 15 100 10000 300 150 200 1600 1000'}`,
             `SEED ${msg.seed || 1}`,
             `STEPS ${msg.steps || 3000}`,
             `MAP_JSON ${JSON.stringify(msg.map || {})}`,
-            `DRAFT_SWAP ${(msg.swappedSlot?.[0] ?? -1)} ${(msg.swappedSlot?.[1] ?? -1)}`,
+            `DRAFT_SWAP ${(msg.swappedSlot?.[0] ?? -1)} ${(msg.swappedSlot?.[1] ?? -1)}${gameMode === 'crown' ? ` ${(msg.swappedSlot?.[2] ?? -1)}` : ''}`,
             `TEAM_NAMES ${JSON.stringify(msg.teamNames || [])}`,
             ...(msg.players || []),
             'LIMITS 50.00 1000.00',
             msg.stateLine || '',
+            ...(msg.extLines || []),
           ] : [];
           this._replayBody = [];
           this.handlers.onMatchStart?.(msg);
         } else if (msg.type === 'match_over') {
           const statLines = msg.statLines || [];
           if (this._replayHeader.length > 0) {
+            const isCrown = this._replayHeader[0]?.includes('crown');
+            const endLine = isCrown
+              ? `END ${msg.scoreA ?? 0} ${msg.scoreB ?? 0} ${msg.scoreC ?? 0} ${msg.digest || '0'}`
+              : `END ${msg.scoreA ?? 0} ${msg.scoreB ?? 0} ${msg.digest || '0'}`;
             const lines = [
               ...this._replayHeader,
               ...this._replayBody,
               ...statLines,
-              `END ${msg.scoreA ?? 0} ${msg.scoreB ?? 0} ${msg.digest || '0'}`,
+              endLine,
             ];
             this.lastReplayText = lines.join('\n') + '\n';
           } else {
@@ -262,8 +284,17 @@ export class OnlineRoomClient {
             over: true,
             active: false,
             normal: msg.normal !== false,
+            mode: msg.mode || 'classic',
             scoreA: msg.scoreA ?? 0,
             scoreB: msg.scoreB ?? 0,
+            scoreC: msg.scoreC ?? 0,
+            cartProgress: msg.cartProgress ?? 0,
+            cartFinished: Boolean(msg.cartFinished),
+            payloadSummary: msg.payloadSummary || null,
+            roomTeam: msg.roomTeam ?? null,
+            myTeamTag: msg.myTeamTag || null,
+            crownHold: msg.crownHold || null,
+            ranks: msg.ranks || null,
             statLines,
             replayText: this.lastReplayText,
             replayName: this.lastReplayName,
@@ -343,7 +374,7 @@ export class OnlineRoomClient {
 
 // ------------------------------------------------------------ 2) 本地浏览器 Wasm Worker 适配器
 class WasmWorkerTransport {
-  constructor(manifestUrl = './wasm/bots_manifest.json', workerUrl = './stage/sim-worker.js?v=20261224.2') {
+  constructor(manifestUrl = './wasm/bots_manifest.json', workerUrl = './stage/sim-worker.js?v=20261227.5') {
     this.mode = 'wasm';
     this.manifestUrl = manifestUrl;
     this.workerUrl = workerUrl;

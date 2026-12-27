@@ -12,6 +12,25 @@ import build_wasm as wasm
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "docs/wasm"
 
+# S1 finals and the separate v3.11 guest benchmark inform broad starting bands.
+# Team names cover every seat, including the baseline playing for 龙.
+S1_BANDS = {
+    1900: ("日冕", "月蚀"),
+    1800: ("6.2-Astra", "Hydrogen", "6.2-Sol", "Neon", "6.1-Terra", "磐锋", "Aegis"),
+    1700: ("strong_balanced", "strong_melee", "strong_ranged", "strong_sniper"),
+    1500: ("Carbon", "Opus-5.5", "Step-5", "GLM-5.3", "河隼", "Atlas", "Nova",
+           "mid_balanced", "mid_extreme_top"),
+    1400: ("baseline",),
+    1200: ("Deepseek", "Qwen-4-Max", "豆包", "龙", "rookie"),
+}
+
+
+def seed_classic(bots):
+    seeds = {name: elo for elo, names in S1_BANDS.items() for name in names}
+    for bot in bots:
+        key = bot["id"] if bot["tier"] == "sparring" else bot.get("team", bot["name"])
+        bot.update(modes=["classic"], initialElo=seeds[key])
+
 
 def package(root, dest):
     challenge = root / "Astra-Challenge"
@@ -51,6 +70,7 @@ def package(root, dest):
     ]:
         for i, (name, file) in enumerate(zip(members, files)):
             add(challenge / f"6.3-v3/{file}_v311.cpp", f"{key}_{i}", f"{team}·{name}", "guest", team)
+    seed_classic(bots)
     (dest / "roster.json").write_text(json.dumps(bots, ensure_ascii=False, indent=2), encoding="utf8")
     # Never include unrelated files left in a working directory in the private archive.
     from zipfile import ZipFile, ZIP_DEFLATED
@@ -65,6 +85,7 @@ def main():
     ap.add_argument("--sources", type=Path, default=HERE / "bin/v34-private")
     ap.add_argument("--target", choices=["native","wasm","both"], default="native")
     ap.add_argument("--jobs", type=int, default=1)
+    ap.add_argument("--manifest-only", action="store_true", help="Refresh existing S1 ratings without recompiling")
     ap.add_argument("--out", type=Path, default=HERE / "bin")
     args = ap.parse_args()
     src = args.sources.resolve()
@@ -73,15 +94,24 @@ def main():
     bots = json.loads((src / "roster.json").read_text(encoding="utf8"))
     if len(bots) != 44 or len({b["id"] for b in bots}) != 44:
         raise ValueError("Incomplete v3.4 roster")
-    if args.target == "native":
+    seed_classic(bots)
+    if args.target == "native" and not args.manifest_only:
         published = json.loads((WEB / "bots_manifest.json").read_text(encoding="utf8"))["bots"]
-        if bots != published:
+        if bots != [b for b in published if b.get("modes", ["classic"]) == ["classic"]]:
             raise ValueError("Private roster does not match the published Wasm roster")
     for target in ("wasm","native"):
         if args.target not in (target,"both"):
             continue
         web = target == "wasm"
         out = WEB if web else args.out.resolve()
+        manifest = out / ("bots_manifest.json" if web else "native_manifest.json")
+        if args.manifest_only:
+            current = json.loads(manifest.read_text(encoding="utf8"))["bots"]
+            by_id = {b["id"]: b for b in current}
+            for b in bots:
+                by_id[b["id"]].update(initialElo=b["initialElo"], modes=b["modes"])
+            wasm.upsert_manifest(manifest, current, False)
+            continue
         compiler = wasm.find_emxx() if web else native.find_compiler()
 
         def build(bot):
@@ -100,7 +130,7 @@ def main():
             wasm.build_engine(compiler, HERE, HERE / "engine_wasm.cpp", out)
         else:
             native.compile_cpp(compiler, HERE / "server_engine.cpp", out / ("server_engine" + native.EXE_SUFFIX), [HERE / "dev"])
-        wasm.upsert_manifest(out / ("bots_manifest.json" if web else "native_manifest.json"), bots, False)
+        wasm.upsert_manifest(manifest, bots, True)
 
 
 if __name__ == "__main__":

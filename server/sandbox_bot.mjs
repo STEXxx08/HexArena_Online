@@ -40,7 +40,8 @@ export class SandboxBot {
     this._waiter = null;
 
     let cmd = this.binaryPath;
-    let args = [];
+    const extraArgs = Array.isArray(opts.args) ? opts.args.map(String) : [];
+    let args = [...extraArgs];
 
     if (process.platform === 'linux') {
       const botDir = path.dirname(this.binaryPath);
@@ -68,12 +69,12 @@ export class SandboxBot {
         if (hasPrlimit()) {
           wrapArgs.push('prlimit', '--as=268435456', '--fsize=0', '--nofile=16');
         }
-        wrapArgs.push(`/bot/${botFile}`);
+        wrapArgs.push(`/bot/${botFile}`, ...extraArgs);
         cmd = 'nice';
         args = ['-n', String(opts.nice ?? 10), ...wrapArgs];
       } else if (hasPrlimit()) {
         cmd = 'nice';
-        args = ['-n', String(opts.nice ?? 10), 'prlimit', '--as=268435456', '--fsize=0', this.binaryPath];
+        args = ['-n', String(opts.nice ?? 10), 'prlimit', '--as=268435456', '--fsize=0', this.binaryPath, ...extraArgs];
       }
     }
 

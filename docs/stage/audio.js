@@ -384,6 +384,66 @@ const SOUNDS = {
     osc('sine', 880, { level: 0.54, delay: 0.068, dur: 0.22, attack: 0.004, fm: { ratio: 2.0, index: 65, indexEnd: 2 } }),
     osc('sine', 1174.66, { level: 0.48, delay: 0.136, dur: 0.24, attack: 0.004 }),
   ]),
+
+  // --- 10. Mortar Artillery (Hollow Tube Launch Thump + Earth-Shaking Detonation) ---
+  mortarFire: cue(2, 0.40, 0.150, 0.48, [
+    // Deep hollow tube "THOOMP!" resonance
+    osc('sine', { points: [[0, 158], [0.038, 72], [0.24, 42]] }, { level: 1.0, dur: 0.26, attack: 0.002 }),
+    // Metallic mortar breech ring / recoil knock
+    osc('triangle', [245, 96], { level: 0.62, dur: 0.15, attack: 0.002, fm: { ratio: 1.65, index: 165, indexEnd: 6 } }),
+    // Compressed propellant muzzle blast
+    noise('pink', { type: 'bandpass', freq: [920, 260], Q: 1.35 }, { level: 0.72, dur: 0.20, attack: 0.002 }),
+    // Brief shell ascent whistle leaving the barrel
+    osc('sine', [520, 960], {
+      level: 0.20, delay: 0.045, dur: 0.36, attack: 0.03,
+      filter: { type: 'bandpass', freq: [700, 1200], Q: 2.2 },
+    }),
+  ]),
+  mortarBlast: cue(2, 0.52, 0.180, 1.92, [
+    // Deep earth-shaking sub-bass artillery shockwave (lower pitch floor for weighty boom)
+    osc('sine', { points: [[0, 96], [0.055, 36], [0.58, 19]] }, { level: 1.0, dur: 0.64, attack: 0.002 }),
+    // Secondary chest-thump low harmonic punch
+    osc('triangle', { points: [[0, 132], [0.08, 48], [0.42, 24]] }, {
+      level: 0.62, dur: 0.46, attack: 0.002,
+      filter: { type: 'lowpass', freq: [420, 95], Q: 1.4 },
+    }),
+    // Darker blast transient crack (less harsh hiss, heavier low-mid crunch)
+    noise('white', { type: 'bandpass', freq: [1650, 320], Q: 1.2 }, { level: 0.56, dur: 0.16, attack: 0.001 }),
+    // Heavy low explosive body
+    osc('sawtooth', { points: [[0, 128], [0.14, 52], [0.56, 26]] }, {
+      level: 0.48, dur: 0.58, attack: 0.003,
+      filter: { type: 'lowpass', freq: [480, 92], Q: 1.5 },
+    }),
+    // Primary rolling artillery thunder tail
+    noise('pink', { type: 'lowpass', freq: { points: [[0, 2100], [0.12, 540], [0.58, 165], [1.28, 72]] }, Q: 1.25 }, {
+      level: 0.90, dur: 1.32, attack: 0.002, tail: [0.30, 0.46],
+    }),
+    // Reverberant valley echo 1 (delayed low reflection)
+    noise('pink', { type: 'lowpass', freq: [340, 88], Q: 1.1 }, {
+      level: 0.46, delay: 0.19, dur: 1.38, attack: 0.045, tail: [0.36, 0.50],
+    }),
+    // Reverberant sub-bass boom decay / arena wall echo 2
+    osc('sine', { points: [[0, 44], [0.55, 24], [1.25, 18]] }, {
+      level: 0.36, delay: 0.22, dur: 1.32, attack: 0.05,
+    }),
+    noise('pink', { type: 'bandpass', freq: [220, 76], Q: 0.9 }, {
+      level: 0.30, delay: 0.42, dur: 1.42, attack: 0.08, tail: [0.42, 0.56],
+    }),
+  ]),
+  // --- 11. Payload Goal Cake Smash (Juicy Cream Splat + Celebratory Chime) ---
+  cakeSmash: cue(2, 0.46, 0.250, 1.35, [
+    // Deep punchy cart-into-cake thud
+    osc('sine', { points: [[0, 125], [0.05, 48], [0.28, 28]] }, { level: 0.95, dur: 0.32, attack: 0.002 }),
+    // Wet creamy splat burst
+    noise('pink', { type: 'bandpass', freq: { points: [[0, 1600], [0.06, 680], [0.22, 260]] }, Q: 1.4 }, {
+      level: 0.85, dur: 0.28, attack: 0.002,
+    }),
+    // Festive celebratory major arpeggio sparkle
+    osc('triangle', 523.25, { level: 0.46, delay: 0.06, dur: 0.38, attack: 0.006 }),
+    osc('triangle', 659.25, { level: 0.48, delay: 0.14, dur: 0.42, attack: 0.006 }),
+    osc('triangle', 783.99, { level: 0.52, delay: 0.22, dur: 0.55, attack: 0.006 }),
+    osc('sine', 1046.50, { level: 0.50, delay: 0.30, dur: 0.85, attack: 0.01, fm: { ratio: 2.0, index: 35, indexEnd: 2 } }),
+  ]),
 };
 
 function scheduleFreq(param, spec, start, end, scale = 1) {
@@ -478,6 +538,8 @@ export class StageAudio {
     this.voices = new Set();
     this.loops = new Map();
     this.lastCue = new Map();
+    this.offlineTime = null;
+    this._liveBackup = null;
   }
 
   // Called directly from a user gesture. A rejected resume can be retried on the next gesture.
@@ -532,6 +594,7 @@ export class StageAudio {
   }
 
   get ready() {
+    if (this.offlineTime != null) return Boolean(this.context) && !this.muted && this.volume > 0;
     return this.context?.state === 'running' && !this.muted && this.volume > 0;
   }
 
@@ -562,7 +625,15 @@ export class StageAudio {
     if (!sound) return false;
     const spatial = spatialMix(listener, source);
     const ctx = this.context;
-    const now = ctx.currentTime;
+    const now = this.offlineTime != null ? this.offlineTime : ctx.currentTime;
+    if (this.offlineTime != null) {
+      for (const v of this.voices) {
+        if (!v.stopping && v.endAt != null && v.endAt <= now) {
+          this.voices.delete(v);
+          if (this.loops.get(v.loopKey) === v) this.loops.delete(v.loopKey);
+        }
+      }
+    }
     if (spatial.gain < 0.002 || this.voices.size >= VOICE_LIMIT[sound.priority] ||
         now - (this.lastCue.get(name) ?? -Infinity) < sound.cooldown) return false;
 
@@ -578,7 +649,7 @@ export class StageAudio {
     } else {
       release.connect(this.mix);
     }
-    const voice = { name, output, release, panner, sources: [], loopKey, stopping: false };
+    const voice = { name, output, release, panner, sources: [], loopKey, stopping: false, endAt: sound.sustain ? Infinity : now + sound.duration };
     this.voices.add(voice);
     if (loopKey != null) this.loops.set(loopKey, voice);
     this.lastCue.set(name, now);
@@ -682,8 +753,11 @@ export class StageAudio {
   stop(voice) {
     if (voice.stopping) return;
     voice.stopping = true;
+    if (this.offlineTime != null) {
+      this.voices.delete(voice);
+    }
     if (this.loops.get(voice.loopKey) === voice) this.loops.delete(voice.loopKey);
-    const now = this.context.currentTime;
+    const now = this.offlineTime != null ? this.offlineTime : this.context.currentTime;
     voice.release.gain.setValueAtTime(1, now);
     voice.release.gain.linearRampToValueAtTime(0, now + RELEASE);
     for (const { node, end } of voice.sources) {
@@ -697,7 +771,7 @@ export class StageAudio {
       if (voice.name !== wanted.get(key)?.name) this.stop(voice);
     }
     if (!this.ready) return;
-    const now = this.context.currentTime;
+    const now = this.offlineTime != null ? this.offlineTime : this.context.currentTime;
     for (const [key, { name, source }] of wanted) {
       const voice = this.loops.get(key);
       if (!voice) {
@@ -717,5 +791,108 @@ export class StageAudio {
   flush() {
     for (const voice of this.voices) this.stop(voice);
     this.lastCue.clear();
+  }
+
+  beginOffline(durationSec, sampleRate = 44100) {
+    const OfflineCtx = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
+    if (!OfflineCtx) throw new Error('OfflineAudioContext unavailable');
+    this._liveBackup = {
+      context: this.context,
+      mix: this.mix,
+      master: this.master,
+      buffers: this.buffers,
+      voices: this.voices,
+      loops: this.loops,
+      lastCue: this.lastCue,
+      unavailable: this.unavailable,
+    };
+    const totalSamples = Math.max(sampleRate, Math.ceil((durationSec + 0.5) * sampleRate));
+    const ctx = new OfflineCtx(2, totalSamples, sampleRate);
+    this.context = ctx;
+    this.unavailable = false;
+    this.voices = new Set();
+    this.loops = new Map();
+    this.lastCue = new Map();
+    this.offlineTime = 0;
+
+    this.mix = ctx.createGain();
+    const tone = ctx.createBiquadFilter();
+    tone.type = 'highshelf';
+    tone.frequency.value = 4400;
+    tone.gain.value = -2.5;
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -16;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 4;
+    compressor.attack.value = 0.004;
+    compressor.release.value = 0.14;
+    const limiter = ctx.createWaveShaper();
+    limiter.curve = limiterCurve();
+    limiter.oversample = '2x';
+    this.master = ctx.createGain();
+    this.master.gain.value = this.outputLevel();
+    this.mix.connect(tone);
+    tone.connect(compressor);
+    compressor.connect(limiter);
+    limiter.connect(this.master);
+    this.master.connect(ctx.destination);
+    this.buffers = makeNoiseBuffers(ctx);
+  }
+
+  async finishOfflineWav(binary = false) {
+    const ctx = this.context;
+    this.flush();
+    const rendered = await ctx.startRendering();
+    // Restore live context state
+    if (this._liveBackup) {
+      Object.assign(this, this._liveBackup);
+      this._liveBackup = null;
+    }
+    this.offlineTime = null;
+
+    // Encode AudioBuffer -> 16-bit PCM WAV base64
+    const numCh = rendered.numberOfChannels;
+    const len = rendered.length;
+    const sr = rendered.sampleRate;
+    const bytesPerSample = 2;
+    const dataSize = len * numCh * bytesPerSample;
+    const buf = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buf);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataSize, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, numCh, true);
+    view.setUint32(24, sr, true);
+    view.setUint32(28, sr * numCh * bytesPerSample, true);
+    view.setUint16(32, numCh * bytesPerSample, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, dataSize, true);
+
+    const ch0 = rendered.getChannelData(0);
+    const ch1 = numCh > 1 ? rendered.getChannelData(1) : ch0;
+    let offset = 44;
+    for (let i = 0; i < len; i++) {
+      const s0 = Math.max(-1, Math.min(1, ch0[i]));
+      const s1 = Math.max(-1, Math.min(1, ch1[i]));
+      view.setInt16(offset, s0 < 0 ? s0 * 0x8000 : s0 * 0x7fff, true);
+      offset += 2;
+      if (numCh > 1) {
+        view.setInt16(offset, s1 < 0 ? s1 * 0x8000 : s1 * 0x7fff, true);
+        offset += 2;
+      }
+    }
+    if (binary) return new Int16Array(buf, 44);
+    const u8 = new Uint8Array(buf);
+    const parts = [];
+    const chunk = 0x8000;
+    for (let i = 0; i < u8.length; i += chunk) {
+      parts.push(String.fromCharCode.apply(null, u8.subarray(i, i + chunk)));
+    }
+    return btoa(parts.join(''));
   }
 }

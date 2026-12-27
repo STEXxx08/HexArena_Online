@@ -135,15 +135,25 @@ function writeCookie(name, value) {
   } catch (_) {}
 }
 
-function normalizePlayerName(name) {
-  return String(name ?? '').replace(/[\s\u0000-\u001f\u007f|]+/gu, ' ').trim().slice(0, 16) || 'Player';
+export function generateDefaultPlayerName() {
+  return `Player${Math.floor(1000 + Math.random() * 9000)}`;
 }
+
+function normalizePlayerName(name, fallback = '') {
+  const clean = String(name ?? '').replace(/[\s\u0000-\u001f\u007f|]+/gu, ' ').trim().slice(0, 16);
+  if (clean) return clean;
+  const fb = String(fallback ?? '').replace(/[\s\u0000-\u001f\u007f|]+/gu, ' ').trim().slice(0, 16);
+  return fb || generateDefaultPlayerName();
+}
+
+let cachedAutoName = '';
 
 export function loadPlayerState() {
   const def = {
     token: readCookie(TOKEN_COOKIE) || '',
     playerId: '',
-    name: 'Player',
+    name: '',
+    nameAuto: false,
     charId: 'auto',
     elo: 1500,
     rd: 350,
@@ -160,10 +170,14 @@ export function loadPlayerState() {
     pveLosses: 0,
     mountedBots: [], // [{ id, name, elo }]
     customServerUrl: '',
+    defLoadout: { body: 1, main: 0, sub: 1, move: 0, def: 1, ult: 0 },
+    turretBotId: 'default',
   };
+  let hasStored = false;
   try {
     const raw = localStorage.getItem(PROFILE_KEY);
     if (raw) {
+      hasStored = true;
       const obj = JSON.parse(raw);
       Object.assign(def, obj);
       if (!def.token) {
@@ -172,7 +186,17 @@ export function loadPlayerState() {
       }
     }
   } catch (_) {}
-  def.name = normalizePlayerName(def.name);
+  const cleanedStored = String(def.name ?? '').replace(/[\s\u0000-\u001f\u007f|]+/gu, ' ').trim().slice(0, 16);
+  if (cleanedStored) {
+    def.name = cleanedStored;
+  } else {
+    if (!cachedAutoName) cachedAutoName = generateDefaultPlayerName();
+    def.name = cachedAutoName;
+    def.nameAuto = true;
+    if (!hasStored) {
+      try { localStorage.setItem(PROFILE_KEY, JSON.stringify(def)); } catch (_) {}
+    }
+  }
   if (!Array.isArray(def.mountedBots)) def.mountedBots = [];
   return def;
 }
@@ -180,7 +204,15 @@ export function loadPlayerState() {
 export function savePlayerState(patch) {
   const cur = loadPlayerState();
   const next = { ...cur, ...patch };
-  next.name = normalizePlayerName(next.name);
+  if (patch && Object.prototype.hasOwnProperty.call(patch, 'name')) {
+    const typed = String(patch.name ?? '').replace(/[\s\u0000-\u001f\u007f|]+/gu, ' ').trim().slice(0, 16);
+    next.name = typed || cur.name || generateDefaultPlayerName();
+    if (typed && !Object.prototype.hasOwnProperty.call(patch, 'nameAuto')) {
+      next.nameAuto = false;
+    }
+  } else {
+    next.name = normalizePlayerName(next.name, cur.name);
+  }
   try {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
   } catch (_) {}
@@ -300,7 +332,8 @@ export function importRecoveryCode(code) {
   if (!payload || !payload.token) throw new Error('无效的账号口令');
   savePlayerState({
     token: payload.token,
-    name: payload.name || 'Player',
+    name: payload.name || generateDefaultPlayerName(),
+    nameAuto: !payload.name,
     charId: payload.charId || 'auto',
     mountedBots: Array.isArray(payload.mountedBots) ? payload.mountedBots : [],
   });
@@ -344,13 +377,50 @@ export async function saveLocalBotJs(id, name, customCode) {
   });
 }
 
+const STANDALONE_TURRET_IDB_ID = '__standalone_turret__';
+
+export async function saveLocalStandaloneTurret(name, customCode) {
+  const db = await openIdb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put({
+      id: STANDALONE_TURRET_IDB_ID,
+      name: String(name || '本地炮台').trim().slice(0, 28) || '本地炮台',
+      customCode: String(customCode || ''),
+      savedAt: Date.now(),
+    });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function loadLocalStandaloneTurret() {
+  try {
+    const db = await openIdb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(STANDALONE_TURRET_IDB_ID);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function deleteLocalStandaloneTurret() {
+  return deleteLocalBotJs(STANDALONE_TURRET_IDB_ID);
+}
+
 export async function loadAllLocalBots() {
   try {
     const db = await openIdb();
     return await new Promise((resolve) => {
       const tx = db.transaction(IDB_STORE, 'readonly');
       const req = tx.objectStore(IDB_STORE).getAll();
-      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onsuccess = () => resolve(
+        Array.isArray(req.result) ? req.result.filter((item) => item?.id !== STANDALONE_TURRET_IDB_ID) : []
+      );
       req.onerror = () => resolve([]);
     });
   } catch (_) {

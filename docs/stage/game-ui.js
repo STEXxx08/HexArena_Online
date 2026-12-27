@@ -4,19 +4,32 @@ import {
   MAX_LOADOUT_PRESETS,
   addLoadoutPreset,
   deleteLoadoutPreset,
+  deleteLocalStandaloneTurret,
   deriveServerUrls,
   exportRecoveryCode,
   importRecoveryCode,
   loadLoadoutPresets,
+  loadLocalStandaloneTurret,
   loadPlayerState,
   loadSiteConfig,
   normalizeLoadout,
   saveLocalBotJs,
+  saveLocalStandaloneTurret,
   savePlayerState,
   updateLoadoutPreset,
-} from './player-store.js?v=20261207.8';
-import { maps, guest, locked, side, individual, teamOnly } from './roster.mjs?v=20261224.1';
+} from './player-store.js?v=20261226.3';
+import {
+  GAME_MODES, MODE_MAPS, PAYLOAD_TURRET_PRESETS, botSupportsMode, defaultBotForMode, defaultMapForMode,
+  guest, individual, locked, maps, mapsForMode, modeActiveSeats, modeDefaultSteps,
+  modeMaxBots, modeTeamCount, normalizeMode, side, slotActive, slotInTeam, slotTeam,
+  teamOnly, unifiedFillSlots, validMap,
+} from './roster.mjs?v=20261226.1';
+import { TUTORIAL_DEMO_GROUPS, TUTORIAL_DEMOS } from './preview-3d.js?v=20261226.4';
 import { BUILTIN_CHARACTER_MAP } from './voxel-characters.js';
+
+let sharedPreview3D = null;
+let sharedBpPreviewTeam = 0;
+let syncTurretUiAll = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -69,6 +82,7 @@ export const DEFAULT_KEYBINDS = Object.freeze({
   moveSkill: 'ShiftLeft',
   defSkill: 'KeyE',
   ult: 'KeyR',
+  interact: 'KeyF',
   roster: 'Tab',
 });
 
@@ -81,6 +95,7 @@ const KEYBIND_LABELS = [
   ['moveSkill', '位移技能'],
   ['defSkill', '防御技能'],
   ['ult', '大招'],
+  ['interact', '设施交互 (部署/重部署/迫击炮)'],
   ['roster', '开关双方战绩面板'],
 ];
 
@@ -375,10 +390,12 @@ function renderKeybindList() {
 
 function savePlayerDataFromServer(pl, extra = {}) {
   if (!pl) return;
+  const cur = loadPlayerState();
   const pvp = pl.pvp || {};
   const pve = pl.pve || {};
   savePlayerState({
     ...extra,
+    ...(cur.nameAuto && pl.name ? { name: pl.name, nameAuto: false } : {}),
     playerId: pl.id,
     charId: pl.charId,
     elo: pvp.elo ?? pl.elo ?? 1500,
@@ -403,7 +420,7 @@ function syncPlayerBadge() {
   const pveElo = Math.round(p.pveElo ?? 1500);
   const badge = $('homePlayerBadge');
   if (badge) {
-    badge.textContent = `玩家：${p.name || 'Player'} · 真人 ELO ${pvpElo} · 人机 ELO ${pveElo}`;
+    badge.textContent = `玩家：${p.name || 'Player'} · 真人 ELO ${pvpElo} · 人机 ELO ${pveElo} · 战绩 ›`;
   }
   const olBadge = $('olMyEloBadge');
   if (olBadge) olBadge.textContent = `${p.name} · 真人 ELO ${pvpElo} · 人机 ${pveElo}`;
@@ -514,7 +531,27 @@ export function closeBpModal() {
     sharedBpTimer = null;
   }
   sharedBpHandlers = { onVote: null, onSwap: null };
+  if (sharedPreview3D?.isMountedIn?.($('bpLoadoutPreviewHost'))) {
+    sharedPreview3D.unmount();
+  }
   $('bpModal')?.classList.remove('on');
+}
+
+function updateBpLoadoutPreview(triggerFx = null) {
+  const host = $('bpLoadoutPreviewHost');
+  if (!host || !sharedPreview3D || $('bpSwapView')?.style.display === 'none') return;
+  const st = loadPlayerState();
+  sharedPreview3D.mountLoadout(host, {
+    name: st.name || 'Player',
+    charId: $('olChar')?.value || $('cmChar')?.value || st.charId || 'auto',
+    team: sharedBpPreviewTeam,
+    body: parseInt($('bpBody')?.value || '1', 10),
+    main: parseInt($('bpMain')?.value || '2', 10),
+    sub: parseInt($('bpSub')?.value || '0', 10),
+    move: parseInt($('bpMove')?.value || '0', 10),
+    def: parseInt($('bpDef')?.value || '0', 10),
+    ult: parseInt($('bpUlt')?.value || '0', 10),
+  }, triggerFx ? { triggerFx } : {});
 }
 
 function startBpCountdown(timeoutMs) {
@@ -558,31 +595,51 @@ export function openBpVote(msg, { mySlot = -1, onVote = null, isLocal = false } 
   $('bpVoteView').style.display = '';
   $('bpSwapView').style.display = 'none';
 
-  const isSpectator = isLocal && mySlot < 0;
+  const isSpectator = mySlot < 0;
+  const halfTag = msg.payloadHalf === 0
+    ? ' · 上半场（蓝攻红守）'
+    : (msg.payloadHalf === 1 ? ' · 下半场（红攻蓝守）' : '');
   const seriesPrefix = msg.series
     ? ` (BO${msg.series.bestOf || 3} 第 ${msg.series.gameIndex}/${msg.series.bestOf || 3} 局)`
     : '';
   if (isSpectator) {
-    $('bpTitle').textContent = `⚔ 开局 BP${seriesPrefix} · AI 自动换装`;
-    $('bpHintText').textContent = '查看双方初始配装。倒计时结束或点击「开始对战」后，双方 AI 将自动换装并开战。';
+    $('bpTitle').textContent = `⚔ 开局 BP${halfTag}${seriesPrefix} · ${msg.payloadHalf != null ? '本半场轮休观战' : 'AI 自动换装'}`;
+    $('bpHintText').textContent = msg.payloadHalf != null
+      ? '你所在的 3 号席位在防守半场轮休观战，待双方完成本半场 BP 后自动开始。'
+      : '查看双方初始配装。倒计时结束或点击「开始对战」后，双方 AI 将自动换装并开战。';
   } else {
     $('bpTitle').textContent = isLocal
-      ? `⚔ 开局 BP${seriesPrefix} · 第1阶段：选择换装席位`
-      : `⚔ 开局 BP${seriesPrefix} · 第1阶段：投票选出换装席位`;
+      ? `⚔ 开局 BP${halfTag}${seriesPrefix} · 第1阶段：选择换装席位`
+      : `⚔ 开局 BP${halfTag}${seriesPrefix} · 第1阶段：投票选出换装席位`;
     $('bpHintText').textContent = isLocal
       ? '查看双方初始配装，点击己方席位选择换装位（选自己进入 10 秒换装；选 AI 队友由 AI 换装；或点下方“不换装”）。'
       : '查看双方初始配装，点击己方席位投票让该队友换装（或点下方“不换装”）。';
   }
-  $('btnBpKeep').textContent = isSpectator ? '▶ 开始对战' : '✋ 本局不换装';
+  if ($('btnBpKeep')) {
+    const hideKeep = isSpectator && !isLocal && msg.payloadHalf != null;
+    $('btnBpKeep').style.display = hideKeep ? 'none' : '';
+    $('btnBpKeep').textContent = isSpectator ? '▶ 开始对战' : '✋ 本局不换装';
+  }
   startBpCountdown(msg.timeoutMs || 10000);
 
-  const myTeam = mySlot >= 0 ? (mySlot < 3 ? 0 : 1) : -1;
-  const renderSide = (hostEl, start) => {
+  const mode = normalizeMode(msg.mode || 'classic');
+  const myTeam = mySlot >= 0 ? slotTeam(mode, mySlot) : -1;
+  const isCrown = mode === 'crown';
+  const isPayload = mode === 'payload';
+  $('bpTeamGrid')?.classList.toggle('three-teams', isCrown);
+  if ($('bpTeamCWrap')) $('bpTeamCWrap').style.display = isCrown ? '' : 'none';
+  if ($('bpTeamAHdr')) $('bpTeamAHdr').textContent = isPayload ? (msg.payloadHalf === 1 ? '攻方（红方 B 队）' : '攻方（蓝方 A 队）') : '蓝方 A 队';
+  if ($('bpTeamBHdr')) $('bpTeamBHdr').textContent = isPayload ? (msg.payloadHalf === 1 ? '守方（蓝方 A 队）' : '守方（红方 B 队）') : '红方 B 队';
+  if ($('bpTeamCHdr')) $('bpTeamCHdr').textContent = '绿方 C 队';
+
+  const renderSide = (hostEl, slotList, teamIdx) => {
+    if (!hostEl) return;
     hostEl.innerHTML = '';
-    for (let s = start; s < start + 3; s++) {
+    const prefixes = isPayload ? ['攻A', '守B', '绿C'] : ['蓝A', '红B', '绿C'];
+    for (const s of slotList) {
       const seat = msg.seats?.[s];
       const lo = msg.initLoadouts?.[s];
-      const isAlly = myTeam === (s < 3 ? 0 : 1);
+      const isAlly = myTeam === teamIdx;
       const card = document.createElement('div');
       card.className = `bp-card${isAlly ? '' : ' readonly'}`;
       card.dataset.slot = String(s);
@@ -592,7 +649,7 @@ export function openBpVote(msg, { mySlot = -1, onVote = null, isLocal = false } 
       top.style.justifyContent = 'space-between';
       const nm = document.createElement('strong');
       const meTag = s === mySlot ? ' (你)' : '';
-      nm.textContent = `${s < 3 ? '蓝A' : '红B'}${(s % 3) + 1} · ${seat?.name || 'AI'}${meTag}`;
+      nm.textContent = `${prefixes[teamIdx]}${slotInTeam(mode, s) + 1} · ${seat?.name || 'AI'}${meTag}`;
       const vSpan = document.createElement('span');
       vSpan.className = `bdg ${isAlly ? 'bdg-gold' : 'bdg-info'}`;
       vSpan.id = `bpVoteCnt_${s}`;
@@ -616,8 +673,17 @@ export function openBpVote(msg, { mySlot = -1, onVote = null, isLocal = false } 
       hostEl.appendChild(card);
     }
   };
-  renderSide($('bpTeamA'), 0);
-  renderSide($('bpTeamB'), 3);
+  if (isCrown) {
+    renderSide($('bpTeamA'), [0, 1], 0);
+    renderSide($('bpTeamB'), [2, 3], 1);
+    renderSide($('bpTeamC'), [4, 5], 2);
+  } else if (isPayload) {
+    renderSide($('bpTeamA'), [0, 1, 2], 0);
+    renderSide($('bpTeamB'), [3, 4], 1);
+  } else {
+    renderSide($('bpTeamA'), [0, 1, 2], 0);
+    renderSide($('bpTeamB'), [3, 4, 5], 1);
+  }
 }
 
 export function openBpSwap(msg, { mySlot = -1, onSwap = null } = {}) {
@@ -628,8 +694,11 @@ export function openBpSwap(msg, { mySlot = -1, onSwap = null } = {}) {
   startBpCountdown(msg.timeoutMs || 10000);
   const isMe = (msg.swapSlots || []).includes(mySlot);
 
+  const halfTag = msg.payloadHalf === 0
+    ? ' · 上半场（蓝攻红守）'
+    : (msg.payloadHalf === 1 ? ' · 下半场（红攻蓝守）' : '');
   if (isMe) {
-    $('bpTitle').textContent = '🛠 开局 BP · 第2阶段：调整你的最终配装';
+    $('bpTitle').textContent = `🛠 开局 BP${halfTag} · 第2阶段：调整你的最终配装`;
     $('bpHintText').textContent = '你已被选为本局己方换装位，请在倒计时结束前确认最终配装：';
     $('bpVoteView').style.display = 'none';
     $('bpSwapView').style.display = '';
@@ -640,7 +709,9 @@ export function openBpSwap(msg, { mySlot = -1, onSwap = null } = {}) {
     $('bpMove').value = String(lo.move ?? 0);
     $('bpDef').value = String(lo.def ?? 0);
     $('bpUlt').value = String(lo.ult ?? 0);
+    sharedBpPreviewTeam = slotTeam(msg.mode || 'classic', mySlot);
     refreshAllPresetBars();
+    requestAnimationFrame(() => updateBpLoadoutPreview());
   } else {
     $('bpTitle').textContent = '🛠 开局 BP · 第2阶段：等待选中玩家换装';
     $('bpVoteView').style.display = 'none';
@@ -938,6 +1009,144 @@ function initOnlineLobbyUI(hooks) {
   let idleTimer = null;
   let kickCountdownTimer = null;
   const seatBotDrafts = new Array(6).fill('');
+  let onlineOwnedTurretBots = [];
+  let onlineStandaloneTurret = null;
+  let settingsLocalTurret = null;
+  let onlineTurretFetchAt = 0;
+  let olPreviewSide = 'atk'; // 'atk' | 'def'
+
+  loadLocalStandaloneTurret().then((it) => {
+    settingsLocalTurret = it && it.customCode ? it : null;
+    populateSettingsTurretSelect();
+  }).catch(() => {});
+
+  function getOnlineTurretDesc(val) {
+    const preset = PAYLOAD_TURRET_PRESETS.find((p) => p.id === val);
+    if (preset) return preset.desc;
+    if (val === 'standalone') {
+      const parts = [];
+      if (onlineStandaloneTurret?.status === 'ready') {
+        parts.push(`联机独立炮台「${onlineStandaloneTurret.name}」（.cpp 已通过沙箱编译与协议校验）`);
+      }
+      if (settingsLocalTurret?.customCode) {
+        parts.push(`离线独立炮台「${settingsLocalTurret.name}」（.js 本地缓存）`);
+      }
+      if (parts.length > 0) return `已挂载：${parts.join('；')}。推车防守部署炮台时自动启用。`;
+    }
+    const owned = onlineOwnedTurretBots.find((b) => b.id === val);
+    if (owned) {
+      return `自动识别自你的打榜程序「${owned.name}」（ELO ${owned.elo || 1500}，包含 HEXARENA_TURRET 炮台瞄准函数），推车防守部署炮台时直接调用该程序。`;
+    }
+    return PAYLOAD_TURRET_PRESETS[0].desc;
+  }
+
+  function populateSettingsTurretSelect(preferredVal = '') {
+    const sel = $('setTurretSelect');
+    if (!sel) return;
+    const curVal = preferredVal || sel.value || loadPlayerState().turretBotId || 'default';
+    sel.replaceChildren();
+    for (const p of PAYLOAD_TURRET_PRESETS) {
+      sel.add(new Option(`预设 · ${p.label}`, p.id));
+    }
+    for (const b of onlineOwnedTurretBots) {
+      sel.add(new Option(`🤖 我的打榜程序 · ${b.name} (已识别炮台函数)`, b.id));
+    }
+    if (onlineStandaloneTurret?.status === 'ready' || settingsLocalTurret?.customCode) {
+      const tags = [];
+      if (onlineStandaloneTurret?.status === 'ready') tags.push(`联机:${onlineStandaloneTurret.name}`);
+      if (settingsLocalTurret?.customCode) tags.push(`离线:${settingsLocalTurret.name}`);
+      sel.add(new Option(`🔧 独立炮台程序（${tags.join(' / ')}）`, 'standalone'));
+    }
+    sel.value = [...sel.options].some((o) => o.value === curVal) ? curVal : 'default';
+    if ($('setTurretDesc')) $('setTurretDesc').textContent = getOnlineTurretDesc(sel.value);
+    if ($('btnSetDeleteTurretCpp')) {
+      $('btnSetDeleteTurretCpp').style.display = onlineStandaloneTurret?.status === 'ready' ? '' : 'none';
+    }
+    if ($('btnSetDeleteTurretJs')) {
+      $('btnSetDeleteTurretJs').style.display = settingsLocalTurret?.customCode ? '' : 'none';
+    }
+  }
+
+  function populateOnlineTurretSelect(preferredVal = '') {
+    const sel = $('olTurretSelect');
+    const curVal = preferredVal || sel?.value || loadPlayerState().turretBotId || 'default';
+    if (sel) {
+      sel.replaceChildren();
+      for (const p of PAYLOAD_TURRET_PRESETS) {
+        sel.add(new Option(`预设 · ${p.label}`, p.id));
+      }
+      if (onlineOwnedTurretBots.length > 0) {
+        for (const b of onlineOwnedTurretBots) {
+          sel.add(new Option(`🤖 我的打榜程序 · ${b.name} (已识别炮台函数)`, b.id));
+        }
+      }
+      if (onlineStandaloneTurret && onlineStandaloneTurret.status === 'ready') {
+        sel.add(new Option(`🔧 独立炮台程序 · ${onlineStandaloneTurret.name}`, 'standalone'));
+      }
+      if ([...sel.options].some((o) => o.value === curVal)) {
+        sel.value = curVal;
+      } else {
+        sel.value = 'default';
+      }
+      if ($('olTurretDesc')) $('olTurretDesc').textContent = getOnlineTurretDesc(sel.value);
+      if ($('btnOlDeleteTurret')) {
+        $('btnOlDeleteTurret').style.display = (onlineStandaloneTurret && onlineStandaloneTurret.status === 'ready') ? '' : 'none';
+      }
+    }
+    populateSettingsTurretSelect(curVal);
+  }
+
+  async function refreshOnlineTurretOptions(force = false) {
+    if (!force && Date.now() - onlineTurretFetchAt < 6000) return;
+    onlineTurretFetchAt = Date.now();
+    try {
+      const urls = await getResolvedUrls();
+      const { resp, data } = await apiRequest(urls.apiUrl, '/api/turret/options', { timeoutMs: 5000 });
+      if (resp.ok && data?.ok) {
+        onlineOwnedTurretBots = Array.isArray(data.ownedTurretBots) ? data.ownedTurretBots : [];
+        onlineStandaloneTurret = data.standaloneTurret || null;
+        if (data.turretBotId) savePlayerState({ turretBotId: data.turretBotId });
+        populateOnlineTurretSelect(data.turretBotId || loadPlayerState().turretBotId || 'default');
+      }
+    } catch (_) {}
+  }
+
+  syncTurretUiAll = ({ refreshRemote = false, localTurret = undefined } = {}) => {
+    if (localTurret !== undefined) {
+      settingsLocalTurret = localTurret;
+      populateOnlineTurretSelect(loadPlayerState().turretBotId || 'default');
+    } else {
+      loadLocalStandaloneTurret().then((it) => {
+        settingsLocalTurret = it && it.customCode ? it : null;
+        populateOnlineTurretSelect(loadPlayerState().turretBotId || 'default');
+      }).catch(() => populateOnlineTurretSelect(loadPlayerState().turretBotId || 'default'));
+    }
+    if (refreshRemote) refreshOnlineTurretOptions(true);
+  };
+
+  function updateOnlineLoadoutPreview(triggerFx = null) {
+    const host = $('olLoadoutPreviewHost');
+    if (!host || !sharedPreview3D || !currentRoom || !modal.classList.contains('on')) return;
+    const gm = normalizeMode(currentRoom.gameMode || 'classic');
+    const isPayload = gm === 'payload';
+    const sideMode = isPayload ? olPreviewSide : 'atk';
+    const myIdx = currentRoom.seats.findIndex((s) => s?.connId === myConnId);
+    const myTeam = myIdx >= 0 ? slotTeam(gm, myIdx) : 0;
+    const isDef = sideMode === 'def';
+    const pfx = isDef ? 'olDef' : 'ol';
+    const st = loadPlayerState();
+    sharedPreview3D.mountLoadout(host, {
+      name: st.name || 'Player',
+      charId: $('olChar')?.value || st.charId || 'auto',
+      team: myTeam,
+      body: parseInt($(`${pfx}Body`)?.value || '1', 10),
+      main: parseInt($(`${pfx}Main`)?.value || '2', 10),
+      sub: parseInt($(`${pfx}Sub`)?.value || '0', 10),
+      move: parseInt($(`${pfx}Move`)?.value || '0', 10),
+      def: parseInt($(`${pfx}Def`)?.value || '0', 10),
+      ult: parseInt($(`${pfx}Ult`)?.value || '0', 10),
+    }, triggerFx ? { triggerFx } : {});
+  }
 
   function showPopupAlert(text, title = '⚠ 提示') {
     const am = $('alertModal');
@@ -993,21 +1202,71 @@ function initOnlineLobbyUI(hooks) {
     list.scrollTop = list.scrollHeight;
   }
 
+  function syncStepsOptionLabels(sel, mode, compact = false) {
+    if (!sel) return;
+    const gm = normalizeMode(mode);
+    const defSteps = modeDefaultSteps(gm);
+    const labels = compact
+      ? {
+        3000: defSteps === 3000 ? '3000 刻 (默认)' : '3000 刻',
+        2400: defSteps === 2400 ? '2400 刻 (默认)' : '2400 刻',
+        1800: '1800 刻 (快速)',
+      }
+      : {
+        3000: defSteps === 3000 ? '3000 刻 (默认 · 150s)' : '3000 刻 (150s)',
+        2400: defSteps === 2400 ? '2400 刻 (默认 · 120s)' : '2400 刻 (120s)',
+        1800: '1800 刻 (快速 · 90s)',
+      };
+    for (const opt of sel.options) {
+      const v = Number(opt.value);
+      if (labels[v]) opt.textContent = labels[v];
+    }
+  }
+
+  function syncSeriesOptionLabel(sel, mode, compact = false) {
+    if (!sel) return;
+    const gm = normalizeMode(mode);
+    const bo3Opt = sel.querySelector('option[value="bo3"]');
+    if (!bo3Opt) return;
+    bo3Opt.disabled = false;
+    if (gm === 'payload') {
+      bo3Opt.textContent = compact ? '系列赛 (BO3 · 换先攻&守方轮换)' : '系列赛 (BO3 · 换先攻 & 守方AB/BC/CA轮换)';
+    } else if (gm === 'crown') {
+      bo3Opt.textContent = compact ? '系列赛 (BO3 · 三队轮换)' : '系列赛 (BO3 · 蓝/红/绿三队轮换)';
+    } else {
+      bo3Opt.textContent = compact ? '系列赛 (BO3 · 换边)' : '系列赛 (BO3 · 最多3局换边)';
+    }
+  }
+
   function populateRoomBotSelectors() {
     const list = getRoomBotChoices();
-    for (const sel of [$('olRoomBotId'), $('olPresetBot')]) {
-      const whole = $(sel.id === 'olRoomBotId' ? 'olRoomWhole' : 'olPresetWhole').checked;
+    const createRoomMode = $('olRoomMode')?.value === 'pvp' ? 'pvp' : 'pve';
+    const curRoomMode = (currentRoom?.roomMode || 'pve') === 'pvp' ? 'pvp' : 'pve';
+    const selSpecs = [
+      { sel: $('olRoomBotId'), chk: $('olRoomWhole'), mode: normalizeMode($('olCreateGameMode')?.value || 'classic'), roomMode: createRoomMode },
+      { sel: $('olPresetBot'), chk: $('olPresetWhole'), mode: normalizeMode(currentRoom?.gameMode || 'classic'), roomMode: curRoomMode },
+    ];
+    for (const { sel, chk, mode, roomMode } of selSpecs) {
+      if (!sel || !chk) continue;
+      const whole = chk.checked;
+      const allowGuest = roomMode === 'pve' && mode === 'classic';
       const prev = sel.value;
+      const fallback = defaultBotForMode(mode);
       sel.replaceChildren();
       if (whole) sel.add(new Option('选择整队…', ''));
       for (const b of list) {
+        if (!botSupportsMode(b, mode)) continue;
+        if (guest(b.id) && !allowGuest) continue;
         if (whole ? (!b.team || b.seat !== 0) : !individual(b, 0)) continue;
         const op = document.createElement('option');
         op.value = b.id;
         op.textContent = b.team ? `${guest(b.id) ? '特邀' : '团队赛'} · ${b.team}` : b.name;
         sel.appendChild(op);
       }
-      sel.value = [...sel.options].some(o => o.value === prev) ? prev : whole ? '' : 'baseline';
+      if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+      else if (whole) sel.value = '';
+      else if ([...sel.options].some((o) => o.value === fallback)) sel.value = fallback;
+      else if (sel.options.length > 0) sel.value = sel.options[0].value;
     }
   }
 
@@ -1049,7 +1308,9 @@ function initOnlineLobbyUI(hooks) {
   function renderTeamPreview(r) {
     const teamA = Array.isArray(r.teamA) ? r.teamA : [];
     const teamB = Array.isArray(r.teamB) ? r.teamB : [];
-    if (!teamA.length && !teamB.length) return null;
+    const teamC = Array.isArray(r.teamC) ? r.teamC : [];
+    const gm = normalizeMode(r.gameMode || 'classic');
+    if (!teamA.length && !teamB.length && !teamC.length) return null;
     const row = document.createElement('div');
     row.className = 'rm-teams';
     const buildSide = (label, members, cls) => {
@@ -1074,10 +1335,18 @@ function initOnlineLobbyUI(hooks) {
       });
       return span;
     };
-    const vs = document.createElement('span');
-    vs.className = 'rm-tm-vs';
-    vs.textContent = 'VS';
-    row.append(buildSide(r.teamNames?.[0] || '蓝方', teamA, 'rm-tm-a'), vs, buildSide(r.teamNames?.[1] || '红方', teamB, 'rm-tm-b'));
+    const mkVs = () => {
+      const vs = document.createElement('span');
+      vs.className = 'rm-tm-vs';
+      vs.textContent = 'VS';
+      return vs;
+    };
+    const defA = gm === 'payload' ? '攻方' : '蓝方';
+    const defB = gm === 'payload' ? '守方' : '红方';
+    row.append(buildSide(r.teamNames?.[0] || defA, teamA, 'rm-tm-a'), mkVs(), buildSide(r.teamNames?.[1] || defB, teamB, 'rm-tm-b'));
+    if (gm === 'crown') {
+      row.append(mkVs(), buildSide(r.teamNames?.[2] || '绿方', teamC, 'rm-tm-c'));
+    }
     return row;
   }
 
@@ -1112,6 +1381,9 @@ function initOnlineLobbyUI(hooks) {
     } else {
       joinList.innerHTML = '';
       for (const r of joinable) {
+        const gm = normalizeMode(r.gameMode || 'classic');
+        const maxSeats = modeActiveSeats(gm);
+        const maxBots = r.maxBotsPerRoom || modeMaxBots(gm);
         const card = document.createElement('div');
         card.className = 'room-card';
 
@@ -1120,20 +1392,24 @@ function initOnlineLobbyUI(hooks) {
         titleRow.className = 'rm-title-row';
         const title = document.createElement('strong');
         title.textContent = r.name;
+        const gmBdg = document.createElement('span');
+        gmBdg.className = 'bdg bdg-ok';
+        gmBdg.textContent = GAME_MODES[gm]?.shortLabel || '经典 3v3';
         const modeBdg = document.createElement('span');
         modeBdg.className = `bdg ${r.roomMode === 'pvp' ? 'bdg-gold' : 'bdg-info'}`;
         modeBdg.textContent = r.roomMode === 'pvp' ? '真人对战' : '对战 AI';
         const badge = document.createElement('span');
-        const isFull = r.joinable === false || (r.humanCount + r.botCount) >= 6;
+        const isFull = r.joinable === false || (r.humanCount + r.botCount) >= maxSeats;
         badge.className = `bdg ${isFull ? 'bdg-mute' : 'bdg-ok'}`;
         badge.textContent = isFull ? '已满员' : '等待加入';
-        titleRow.append(title, modeBdg, badge);
+        titleRow.append(title, gmBdg, modeBdg, badge);
 
         const meta = document.createElement('div');
         meta.className = 'rm-meta';
         const sTxt = r.seriesMode === 'bo3' ? 'BO3系列赛' : 'BO1单局';
         const bpTxt = r.enableBp ? 'BP开启' : '无BP';
-        meta.textContent = `${maps[r.mapId] || 'Default'} · ${sTxt} · ${bpTxt} · 真人 ${r.humanCount} · AI ${r.botCount}/4`;
+        const mapLabel = mapsForMode(gm)[r.mapId] || defaultMapForMode(gm);
+        meta.textContent = `${mapLabel} · ${sTxt} · ${bpTxt} · 真人 ${r.humanCount} · AI ${r.botCount}/${maxBots}`;
         left.append(titleRow, meta);
         const teamsRow = renderTeamPreview(r);
         if (teamsRow) left.append(teamsRow);
@@ -1156,6 +1432,8 @@ function initOnlineLobbyUI(hooks) {
     }
     playList.innerHTML = '';
     for (const r of playing) {
+      const gm = normalizeMode(r.gameMode || 'classic');
+      const maxBots = r.maxBotsPerRoom || modeMaxBots(gm);
       const card = document.createElement('div');
       card.className = 'room-card live';
 
@@ -1166,6 +1444,9 @@ function initOnlineLobbyUI(hooks) {
       dot.className = 'live-dot';
       const title = document.createElement('strong');
       title.textContent = r.name;
+      const gmBdg = document.createElement('span');
+      gmBdg.className = 'bdg bdg-ok';
+      gmBdg.textContent = GAME_MODES[gm]?.shortLabel || '经典 3v3';
       const modeBdg = document.createElement('span');
       modeBdg.className = `bdg ${r.roomMode === 'pvp' ? 'bdg-gold' : 'bdg-info'}`;
       modeBdg.textContent = r.roomMode === 'pvp' ? '真人对战' : '对战 AI';
@@ -1173,14 +1454,15 @@ function initOnlineLobbyUI(hooks) {
       const badge = document.createElement('span');
       badge.className = `bdg ${ph.cls}`;
       badge.textContent = ph.text;
-      titleRow.append(dot, title, modeBdg, badge);
+      titleRow.append(dot, title, gmBdg, modeBdg, badge);
       if (r.seriesMode === 'bo3' && r.series) {
         const serBdg = document.createElement('span');
         serBdg.className = 'bdg bdg-mute';
         const gIdx = Math.max(1, r.series.gameIndex || 1);
         const w1 = r.series.winsX ?? r.series.winsA ?? 0;
         const w2 = r.series.winsY ?? r.series.winsB ?? 0;
-        serBdg.textContent = `第 ${gIdx}/3 局 · ${w1}:${w2}`;
+        const w3 = r.series.winsZ ?? 0;
+        serBdg.textContent = gm === 'crown' ? `第 ${gIdx}/3 局 · ${w1}:${w2}:${w3}` : `第 ${gIdx}/3 局 · ${w1}:${w2}`;
         titleRow.append(serBdg);
       }
 
@@ -1188,7 +1470,8 @@ function initOnlineLobbyUI(hooks) {
       meta.className = 'rm-meta';
       const sTxt = r.seriesMode === 'bo3' ? 'BO3系列赛' : 'BO1单局';
       const bpTxt = r.enableBp ? 'BP开启' : '无BP';
-      meta.textContent = `${maps[r.mapId] || 'Default'} · ${sTxt} · ${bpTxt} · 真人 ${r.humanCount} · AI ${r.botCount}/4`;
+      const mapLabel = mapsForMode(gm)[r.mapId] || defaultMapForMode(gm);
+      meta.textContent = `${mapLabel} · ${sTxt} · ${bpTxt} · 真人 ${r.humanCount} · AI ${r.botCount}/${maxBots}`;
       left.append(titleRow, meta);
       const teamsRow = renderTeamPreview(r);
       if (teamsRow) left.append(teamsRow);
@@ -1205,7 +1488,16 @@ function initOnlineLobbyUI(hooks) {
 
   function getMyOnlineProfile() {
     const charId = $('olChar')?.value || 'auto';
-    const { name } = savePlayerState({ charId });
+    const defLoadout = normalizeLoadout({
+      body: parseInt($('olDefBody')?.value || '1', 10),
+      main: parseInt($('olDefMain')?.value || '0', 10),
+      sub: parseInt($('olDefSub')?.value || '1', 10),
+      move: parseInt($('olDefMove')?.value || '0', 10),
+      def: parseInt($('olDefDef')?.value || '1', 10),
+      ult: parseInt($('olDefUlt')?.value || '0', 10),
+    });
+    const turretBotId = $('olTurretSelect')?.value || loadPlayerState().turretBotId || 'default';
+    const { name } = savePlayerState({ charId, defLoadout, turretBotId });
     return {
       name,
       charId,
@@ -1217,19 +1509,29 @@ function initOnlineLobbyUI(hooks) {
         def: parseInt($('olDef')?.value || '0', 10),
         ult: parseInt($('olUlt')?.value || '0', 10),
       },
+      defLoadout,
+      turretBotId,
     };
   }
 
-  function renderTeamColumn(container, room, startSlot, isHost) {
+  function renderTeamColumn(container, room, slotList, teamIdx, isHost) {
+    if (!container) return;
     container.innerHTML = '';
-    const botChoices = getRoomBotChoices();
+    const gm = normalizeMode(room.gameMode || 'classic');
+    const botChoices = getRoomBotChoices().filter((bc) => botSupportsMode(bc, gm));
     const inLobby = !room.inGame && (room.phase || 'lobby') === 'lobby';
-    for (let s = startSlot; s < startSlot + 3; s++) {
+    const teamCls = teamIdx === 0 ? 'teamA' : (teamIdx === 1 ? 'teamB' : 'teamC');
+    const prefixes = ['蓝 A', '红 B', '绿 C'];
+    const syncSlots = unifiedFillSlots(gm);
+    const maxBots = room.maxBotsPerRoom || modeMaxBots(gm);
+    for (const s of slotList) {
       const seat = room.seats[s];
+      const isUnifiedSlot = Boolean(room.unifiedFillAi) && syncSlots.includes(s);
       const box = document.createElement('div');
       const isMine = seat && seat.connId === myConnId;
-      box.className = `seat-box ${s < 3 ? 'teamA' : 'teamB'}${isMine ? ' mine' : ''}`;
-      const label = `${s < 3 ? '蓝 A' : '红 B'}${(s % 3) + 1}`;
+      box.className = `seat-box ${teamCls}${isMine ? ' mine' : ''}${isUnifiedSlot ? ' unified-fill' : ''}`;
+      const benchSuffix = (gm === 'payload' && (s === 2 || s === 5)) ? ' (守休)' : '';
+      const label = `${prefixes[teamIdx]}${slotInTeam(gm, s) + 1}${benchSuffix}`;
 
       const infoSpan = document.createElement('span');
       const bLbl = document.createElement('b');
@@ -1242,8 +1544,8 @@ function initOnlineLobbyUI(hooks) {
       if (seat?.type === 'bot') {
         infoSpan.append(` · [AI] ${seat.name} (${seat.elo || 1500})`);
         const bdg = document.createElement('span');
-        bdg.className = 'bdg bdg-info';
-        bdg.textContent = 'AI';
+        bdg.className = `bdg ${isUnifiedSlot ? 'bdg-gold' : 'bdg-info'}`;
+        bdg.textContent = isUnifiedSlot ? '🔒 统一补位' : 'AI';
         actDiv.appendChild(bdg);
         if (isHost && inLobby && !room.series?.active) {
           const rmBtn = document.createElement('button');
@@ -1251,7 +1553,7 @@ function initOnlineLobbyUI(hooks) {
           rmBtn.className = 'btn';
           rmBtn.style.padding = '2px 7px';
           rmBtn.style.fontSize = '11px';
-          rmBtn.textContent = teamOnly(seat.botId) ? '移除整队' : '移除';
+          rmBtn.textContent = isUnifiedSlot ? '同步移除' : (teamOnly(seat.botId) ? '移除整队' : '移除');
           rmBtn.addEventListener('click', () => client?.setSeatBot(s, null));
           actDiv.appendChild(rmBtn);
         }
@@ -1262,7 +1564,16 @@ function initOnlineLobbyUI(hooks) {
         if (seat.loadout) {
           const loDiv = document.createElement('div');
           loDiv.className = 'seat-loadout';
-          loDiv.textContent = `配装: ${formatLoadoutShort(seat.loadout)}`;
+          if (gm === 'payload') {
+            const tId = seat.turretBotId || 'default';
+            const tPreset = PAYLOAD_TURRET_PRESETS.find((p) => p.id === tId);
+            const tTag = tId === 'default'
+              ? ''
+              : ` | 炮台: ${tPreset ? tPreset.shortLabel : (tId === 'standalone' ? '独立程序' : '自研程序')}`;
+            loDiv.textContent = `攻: ${formatLoadoutShort(seat.loadout)} | 守: ${formatLoadoutShort(seat.defLoadout || seat.loadout)}${tTag}`;
+          } else {
+            loDiv.textContent = `配装: ${formatLoadoutShort(seat.loadout)}`;
+          }
           infoSpan.appendChild(loDiv);
         }
         const rd = document.createElement('span');
@@ -1288,21 +1599,25 @@ function initOnlineLobbyUI(hooks) {
           actDiv.appendChild(kickBtn);
         }
       } else {
-        infoSpan.append(' · 空位');
+        infoSpan.append(isUnifiedSlot ? ' · 🔒 统一补位空位' : ' · 空位');
         if (inLobby && !room.series?.active) {
           const takeBtn = document.createElement('button');
           takeBtn.type = 'button';
           takeBtn.className = 'btn';
           takeBtn.style.padding = '2px 8px';
           takeBtn.style.fontSize = '11px';
-          takeBtn.disabled = locked(room.seats, s, room.roomMode);
-          takeBtn.textContent = takeBtn.disabled ? '仅限 AI' : '坐下';
+          takeBtn.disabled = locked(room.seats, s, room.roomMode, gm, Boolean(room.unifiedFillAi));
+          takeBtn.textContent = takeBtn.disabled ? (isUnifiedSlot ? '补位AI锁定' : '仅限 AI') : '坐下';
           takeBtn.addEventListener('click', () => client?.selectSeat(s));
           actDiv.appendChild(takeBtn);
 
-          if (isHost && room.botCount < room.maxBotsPerRoom) {
+          const otherBots = isUnifiedSlot
+            ? room.seats.filter((st, idx) => !syncSlots.includes(idx) && st?.type === 'bot').length
+            : room.botCount;
+          const canAddBot = isUnifiedSlot ? (otherBots + syncSlots.length <= maxBots) : (room.botCount < maxBots);
+          if (isHost && canAddBot) {
             const botSel = document.createElement('select');
-            const allowGuest = room.roomMode === 'pve' && s >= 3;
+            const allowGuest = !isUnifiedSlot && gm === 'classic' && room.roomMode === 'pve' && s >= 3;
             for (const bc of botChoices) {
               if (!individual(bc, s)) continue;
               if (guest(bc.id) && !allowGuest) continue;
@@ -1324,7 +1639,7 @@ function initOnlineLobbyUI(hooks) {
             addBtn.className = 'btn gold';
             addBtn.style.padding = '2px 7px';
             addBtn.style.fontSize = '11px';
-            addBtn.textContent = '+AI';
+            addBtn.textContent = isUnifiedSlot ? '+同步AI' : '+AI';
             addBtn.addEventListener('click', () => client?.setSeatBot(s, botSel.value));
             actDiv.append(botSel, addBtn);
           }
@@ -1355,6 +1670,7 @@ function initOnlineLobbyUI(hooks) {
       if ($('olIdleWarnBar')) $('olIdleWarnBar').style.display = 'none';
       if ($('olQueueBanner')) $('olQueueBanner').style.display = 'none';
       if ($('olSeriesBanner')) $('olSeriesBanner').style.display = 'none';
+      if (sharedPreview3D?.isMountedIn?.($('olLoadoutPreviewHost'))) sharedPreview3D.unmount();
       return;
     }
 
@@ -1365,12 +1681,33 @@ function initOnlineLobbyUI(hooks) {
     const isQueued = room.phase === 'queued';
     const inLobby = !room.inGame && (room.phase || 'lobby') === 'lobby';
     const isPve = (room.roomMode || 'pve') === 'pve';
+    const gm = normalizeMode(room.gameMode || 'classic');
+    const isCrown = gm === 'crown';
+    const isPayload = gm === 'payload';
+    const maxBots = room.maxBotsPerRoom || modeMaxBots(gm);
     $('olCurRoomName').textContent = room.name;
-    $('olSideA').textContent = '蓝方 · ' + (room.teamNames?.[0] || 'A 队');
-    $('olSideB').textContent = '红方 · ' + (room.teamNames?.[1] || 'B 队');
-    if ($('olSideASub')) $('olSideASub').textContent = isPve ? '真人阵营 · 人机 ELO' : '左侧阵营 · 真人 ELO';
-    if ($('olSideBSub')) $('olSideBSub').textContent = isPve ? 'AI 对手阵营' : '右侧阵营 · 真人 ELO';
-    const mySide = Math.floor(room.seats.findIndex(s => s?.connId === myConnId) / 3);
+    $('olSideA').textContent = '蓝方 · ' + (room.teamNames?.[0] || 'A 队') + (isPayload ? '（先攻后守）' : '');
+    $('olSideB').textContent = '红方 · ' + (room.teamNames?.[1] || 'B 队') + (isPayload ? '（先守后攻）' : '');
+    if ($('olSideC')) $('olSideC').textContent = '绿方 · ' + (room.teamNames?.[2] || 'C 队');
+    if ($('olSideASub')) $('olSideASub').textContent = isPve ? '真人阵营 · 人机 ELO' : (isPayload ? '攻3人/守2人(A3轮休)' : '蓝方 · 真人 ELO');
+    if ($('olSideBSub')) $('olSideBSub').textContent = isPve ? 'AI 对手阵营' : (isPayload ? '守2人(B3轮休)/攻3人' : '红方 · 真人 ELO');
+    if ($('olSideCSub')) $('olSideCSub').textContent = isPve ? 'AI 对手阵营' : '绿方 · 真人 ELO';
+    $('olRoomTeams')?.classList.toggle('three-teams', isCrown);
+    if ($('olTeamCColWrap')) $('olTeamCColWrap').style.display = isCrown ? '' : 'none';
+    if ($('olLoadoutTitle')) $('olLoadoutTitle').textContent = isPayload ? '⚔ 进攻初始配装与体素形象（推车进攻半场使用）' : '你的联机配装与体素形象';
+    if ($('olDefLoadoutSection')) $('olDefLoadoutSection').style.display = isPayload ? '' : 'none';
+    if ($('olPreviewSideTabs')) $('olPreviewSideTabs').style.display = isPayload ? 'inline-flex' : 'none';
+    if (!isPayload) olPreviewSide = 'atk';
+    if ($('olPrevAtkBtn')) $('olPrevAtkBtn').setAttribute('aria-pressed', String(olPreviewSide === 'atk'));
+    if ($('olPrevDefBtn')) $('olPrevDefBtn').setAttribute('aria-pressed', String(olPreviewSide === 'def'));
+    if (isPayload) {
+      populateOnlineTurretSelect();
+      refreshOnlineTurretOptions(roomChanged);
+    }
+    requestAnimationFrame(() => updateOnlineLoadoutPreview());
+
+    const mySeatIdx = room.seats.findIndex((s) => s?.connId === myConnId);
+    const mySide = mySeatIdx >= 0 ? slotTeam(gm, mySeatIdx) : -1;
     $('olRename').hidden = !inLobby || room.series?.active || mySide < 0;
     $('olRename').style.display = $('olRename').hidden ? 'none' : 'flex';
     const nameBox = $('olInRoomTeamName');
@@ -1378,9 +1715,19 @@ function initOnlineLobbyUI(hooks) {
       nameBox.value = room.teamNames?.[mySide] || '';
       nameBox.dataset.side = mySide;
     }
-    $('olInRoomMap').value = room.mapId || 'default';
-    $('olCurRoomMeta').textContent = `${isPve ? '对战 AI' : '真人对战'} · ${maps[room.mapId] || 'Default'} · ${room.seriesMode === 'bo3' ? 'BO3 系列赛' : 'BO1 单局'} · ${room.steps || 3000}刻 · ${room.enableBp ? 'BP开启' : '无BP'}`;
-    $('olBotCountBadge').textContent = `Bot: ${room.botCount} / ${room.maxBotsPerRoom}`;
+    const inRoomMapSel = $('olInRoomMap');
+    if (inRoomMapSel) {
+      const mEntries = Object.entries(mapsForMode(gm));
+      if (inRoomMapSel.dataset.mode !== gm) {
+        inRoomMapSel.replaceChildren();
+        for (const [id, label] of mEntries) inRoomMapSel.add(new Option(label, id));
+        inRoomMapSel.dataset.mode = gm;
+      }
+      inRoomMapSel.value = validMap(room.mapId, gm) ? room.mapId : defaultMapForMode(gm);
+    }
+    const mapLabel = mapsForMode(gm)[room.mapId] || defaultMapForMode(gm);
+    $('olCurRoomMeta').textContent = `${GAME_MODES[gm]?.shortLabel || '经典 3v3'} · ${isPve ? '对战 AI' : '真人对战'} · ${mapLabel} · ${room.seriesMode === 'bo3' ? 'BO3 系列赛' : 'BO1 单局'} · ${room.steps || modeDefaultSteps(gm)}刻 · ${room.enableBp ? 'BP开启' : '无BP'}`;
+    $('olBotCountBadge').textContent = `Bot: ${room.botCount} / ${maxBots}`;
 
     if ($('olQueueBanner')) {
       if (isQueued) {
@@ -1394,22 +1741,66 @@ function initOnlineLobbyUI(hooks) {
 
     if ($('olHostControls')) {
       $('olHostControls').style.display = isHost && inLobby && !room.series?.active ? 'flex' : 'none';
+      if ($('olInRoomGameMode')) $('olInRoomGameMode').value = gm;
       if ($('olInRoomMode')) $('olInRoomMode').value = isPve ? 'pve' : 'pvp';
-      if ($('olPresetWholeWrap')) $('olPresetWholeWrap').style.display = isPve ? '' : 'none';
-      if ($('olPresetBotWrap')) $('olPresetBotWrap').style.display = isPve ? '' : 'none';
-      if ($('btnOlPreset2v3')) $('btnOlPreset2v3').style.display = isPve ? '' : 'none';
+      const hasTeams = gm !== 'payload';
+      const showWhole = (isPve && hasTeams) || (!isPve && isCrown);
+      if ($('olPresetWholeWrap')) $('olPresetWholeWrap').style.display = showWhole ? '' : 'none';
+      if (!showWhole && $('olPresetWhole')) $('olPresetWhole').checked = false;
+      if ($('olPresetBotWrap')) $('olPresetBotWrap').style.display = '';
+      if ($('olPresetBotLbl')) $('olPresetBotLbl').textContent = isPve ? 'AI 对手' : '预设 AI';
+      if ($('btnOlPreset2v3')) $('btnOlPreset2v3').style.display = isPve && !isCrown ? '' : 'none';
       if ($('btnOlPreset3v3')) $('btnOlPreset3v3').style.display = isPve ? '' : 'none';
+      if ($('btnOlPresetPvpFill')) {
+        $('btnOlPresetPvpFill').style.display = !isPve && !isCrown ? '' : 'none';
+        $('btnOlPresetPvpFill').textContent = isPayload ? '预设: 4真人+2进攻补位AI' : '预设: 4真人+2补位AI';
+      }
+      if ($('btnOlPresetCrown4v2')) $('btnOlPresetCrown4v2').style.display = !isPve && isCrown ? '' : 'none';
       if ($('btnOlPresetPvp6')) $('btnOlPresetPvp6').style.display = isPve ? 'none' : '';
-      if ($('olInRoomSeries')) $('olInRoomSeries').value = room.seriesMode;
-      if ($('olInRoomSteps')) $('olInRoomSteps').value = String(room.steps || 3000);
+      if ($('olInRoomSeries')) {
+        syncSeriesOptionLabel($('olInRoomSeries'), gm, true);
+        $('olInRoomSeries').value = room.seriesMode === 'bo3' ? 'bo3' : 'bo1';
+      }
+      if ($('olInRoomSteps')) {
+        syncStepsOptionLabels($('olInRoomSteps'), gm, true);
+        $('olInRoomSteps').value = String(room.steps || modeDefaultSteps(gm));
+      }
       if ($('olInRoomBp')) $('olInRoomBp').checked = Boolean(room.enableBp);
+      populateRoomBotSelectors();
+    }
+
+    const unifiedOn = Boolean(room.unifiedFillAi);
+    const canToggleUnified = isHost && inLobby && !room.series?.active;
+    if ($('olUnifiedFillWrap') && $('olUnifiedFillChk')) {
+      $('olUnifiedFillWrap').style.display = isCrown ? 'none' : 'flex';
+      $('olUnifiedFillWrap').classList.toggle('active', unifiedOn);
+      $('olUnifiedFillWrap').classList.toggle('readonly', !canToggleUnified);
+      $('olUnifiedFillChk').checked = unifiedOn;
+      $('olUnifiedFillChk').disabled = !canToggleUnified;
+    }
+    if ($('olCrownUnifiedBar') && $('olCrownUnifiedChk')) {
+      $('olCrownUnifiedBar').style.display = isCrown ? '' : 'none';
+      const crownUnifiedDisabled = !canToggleUnified || isPve;
+      $('olCrownUnifiedChk').checked = unifiedOn;
+      $('olCrownUnifiedChk').disabled = crownUnifiedDisabled;
+      if ($('olCrownUnifiedTxt')) {
+        $('olCrownUnifiedTxt').textContent = isPve
+          ? '🔒 统一补位 AI（锁定三队 2 号位 A2/B2/C2 为同一 AI，需先切至「真人对战」开启）'
+          : '🔒 统一补位 AI（锁定蓝 A2 / 红 B2 / 绿 C2 为同一 AI，任意一队选定/移除即三队同步，玩家不可坐入）';
+      }
     }
 
     if (room.series?.active) {
       $('olSeriesBanner').style.display = 'flex';
+      const scoreStr = isCrown
+        ? `${room.series.winsX || 0}:${room.series.winsY || 0}:${room.series.winsZ || 0}`
+        : `${room.series.winsX || 0} : ${room.series.winsY || 0}`;
+      const rotHint = isCrown
+        ? '三队已轮换点位'
+        : (isPayload ? '已互换先攻并轮换守方席位' : '已自动换边');
       $('olSeriesText').textContent = isQueued
-        ? `BO3 系列赛第 ${room.series.gameIndex}/3 局排队中 (${room.series.winsX}:${room.series.winsY})`
-        : `BO3 系列赛第 ${room.series.gameIndex}/3 局 · 阵营比分 ${room.series.winsX} : ${room.series.winsY}（已自动换边，请全员重新准备）`;
+        ? `BO3 系列赛第 ${room.series.gameIndex}/3 局排队中 (${scoreStr})`
+        : `BO3 系列赛第 ${room.series.gameIndex}/3 局 · 胜场 ${scoreStr}（${rotHint}，请全员重新准备）`;
       $('btnOlNextGame').style.display = isHost && inLobby ? '' : 'none';
       $('btnOlNextGame').textContent = `🚀 开始第 ${room.series.gameIndex}/3 局`;
       $('btnOlAbortSeries').style.display = isHost && !room.inGame ? '' : 'none';
@@ -1417,8 +1808,14 @@ function initOnlineLobbyUI(hooks) {
       $('olSeriesBanner').style.display = 'none';
     }
 
-    renderTeamColumn($('olTeamACol'), room, 0, isHost);
-    renderTeamColumn($('olTeamBCol'), room, 3, isHost);
+    if (isCrown) {
+      renderTeamColumn($('olTeamACol'), room, [0, 1], 0, isHost);
+      renderTeamColumn($('olTeamBCol'), room, [2, 3], 1, isHost);
+      renderTeamColumn($('olTeamCCol'), room, [4, 5], 2, isHost);
+    } else {
+      renderTeamColumn($('olTeamACol'), room, [0, 1, 2], 0, isHost);
+      renderTeamColumn($('olTeamBCol'), room, [3, 4, 5], 1, isHost);
+    }
 
     const startBtn = $('btnOlStart');
     if (startBtn) {
@@ -1488,16 +1885,22 @@ function initOnlineLobbyUI(hooks) {
         $('btnOlCreate').disabled = false;
         client.setRecordReplay(Boolean($('olRecordReplay')?.checked));
         const st = loadPlayerState();
-        client.sendHello(st.token, { name: st.name, charId: $('olChar')?.value || st.charId });
+        const helloProfile = { charId: $('olChar')?.value || st.charId, turretBotId: st.turretBotId || 'default' };
+        if (!(st.token && st.nameAuto)) helloProfile.name = st.name;
+        client.sendHello(st.token, helloProfile);
         setMsg('已连接到联机大厅。');
         renderQuota(d.quota);
         renderRooms(d.rooms);
         renderChatHistory($('olLobbyChatList'), d.lobbyChat || []);
       },
       onProfileSync: (d) => {
+        if (Array.isArray(d.ownedTurretBots)) onlineOwnedTurretBots = d.ownedTurretBots;
         if (d.player) {
+          onlineStandaloneTurret = d.player.standaloneTurret || null;
+          if (d.player.turretBotId) savePlayerState({ turretBotId: d.player.turretBotId });
           savePlayerDataFromServer(d.player, { token: d.token || loadPlayerState().token });
           syncPlayerBadge();
+          populateOnlineTurretSelect(d.player.turretBotId || loadPlayerState().turretBotId || 'default');
         }
       },
       onLobby: (d) => {
@@ -1516,6 +1919,13 @@ function initOnlineLobbyUI(hooks) {
       onRoom: (d) => {
         renderQuota(d.quota);
         renderRoom(d.room);
+        if (pendingCreateExpect && d.room) {
+          const exp = pendingCreateExpect;
+          pendingCreateExpect = null;
+          if (!serverSupportsNewRoomFeatures(d.room) && (exp.needsNewServer)) {
+            warnOldServer(exp.label);
+          }
+        }
       },
       onRoomLeft: () => renderRoom(null),
       onIdleWarning: (d) => {
@@ -1555,10 +1965,14 @@ function initOnlineLobbyUI(hooks) {
       },
       onBpVoteUpdate: (msg) => updateBpVoteCounts(msg.votes),
       onBpSwapStart: (msg) => {
-        const mySlot = currentRoom?.seats?.findIndex((s) => s?.connId === myConnId) ?? -1;
+        const seatList = Array.isArray(msg.seats) && msg.seats.length ? msg.seats : (currentRoom?.seats || []);
+        const mySlot = seatList.findIndex((s) => s?.connId === myConnId);
         openBpSwap(msg, { mySlot, onSwap: (lo) => client?.sendBpSwap(lo) });
       },
       onBpDone: () => closeBpModal(),
+      onPayloadHalftime: (msg) => {
+        hooks.onOnlinePayloadHalftime?.(msg);
+      },
       onSeriesCountdown: (msg) => {
         if ($('olSeriesBanner')) {
           $('olSeriesBanner').style.display = 'flex';
@@ -1571,6 +1985,7 @@ function initOnlineLobbyUI(hooks) {
       onMatchStart: (startInfo) => {
         closeBpModal();
         hideMatchEndOverlay();
+        if (sharedPreview3D?.isMountedIn?.($('olLoadoutPreviewHost'))) sharedPreview3D.unmount();
         modal.classList.remove('on');
         hooks.onOnlineMatchStarted(client, startInfo);
       },
@@ -1582,8 +1997,10 @@ function initOnlineLobbyUI(hooks) {
         hooks.onOnlineMatchOver?.(res);
       },
       onError: (msg) => {
-        if (currentRoom && $('olInRoomMode')) {
-          $('olInRoomMode').value = currentRoom.roomMode || 'pve';
+        if (currentRoom) {
+          if ($('olInRoomMode')) $('olInRoomMode').value = currentRoom.roomMode || 'pve';
+          if ($('olUnifiedFillChk')) $('olUnifiedFillChk').checked = Boolean(currentRoom.unifiedFillAi);
+          if ($('olCrownUnifiedChk')) $('olCrownUnifiedChk').checked = Boolean(currentRoom.unifiedFillAi);
         }
         setMsg(msg, true);
         showPopupAlert(msg, '⚠ 操作失败');
@@ -1657,6 +2074,11 @@ function initOnlineLobbyUI(hooks) {
   $('btnEmptyOnline')?.addEventListener('click', openOnlineRoomView);
 
   function closeOnlineModal() {
+    if (sharedPreview3D?.isMountedIn?.($('olLoadoutPreviewHost'))) sharedPreview3D.unmount();
+    if (client && currentRoom && !currentRoom.inGame) {
+      client.leaveRoom();
+      renderRoom(null);
+    }
     modal.classList.remove('on');
     if (!hooks.isLivePlaying?.() && document.body.dataset.screen !== 'replay') {
       hooks.returnToHome();
@@ -1704,34 +2126,97 @@ function initOnlineLobbyUI(hooks) {
   for (const id of ['olRoomWhole', 'olPresetWhole']) {
     $(id).addEventListener('change', populateRoomBotSelectors);
   }
-  function syncCreateRoomModeUI() {
+  function syncCreateRoomModeUI(resetMapAndSteps = false) {
+    const gm = normalizeMode($('olCreateGameMode')?.value || 'classic');
     const pvp = $('olRoomMode')?.value === 'pvp';
-    if ($('olRoomPreset')) $('olRoomPreset').disabled = pvp;
-    $('olRoomWhole').disabled = $('olRoomBotId').disabled = pvp;
-    if (pvp) $('olRoomWhole').checked = false;
+    const mapSel = $('olRoomMap');
+    if (mapSel) {
+      const prev = mapSel.value;
+      mapSel.replaceChildren();
+      for (const [id, label] of Object.entries(mapsForMode(gm))) {
+        mapSel.add(new Option(label, id));
+      }
+      mapSel.value = (!resetMapAndSteps && validMap(prev, gm)) ? prev : defaultMapForMode(gm);
+    }
+    if ($('olRoomSteps')) {
+      syncStepsOptionLabels($('olRoomSteps'), gm, false);
+      if (resetMapAndSteps) $('olRoomSteps').value = String(modeDefaultSteps(gm));
+    }
+    syncSeriesOptionLabel($('olRoomSeries'), gm, false);
+    const presetSel = $('olRoomPreset');
+    if (presetSel) {
+      const prevPreset = presetSel.value;
+      presetSel.replaceChildren();
+      if (pvp) {
+        if (gm === 'payload') {
+          presetSel.add(new Option('全真人 (3v3 攻防互换)', 'pvp6'));
+          presetSel.add(new Option('4真人 + 2进攻补位AI (锁定3号位)', 'pvp_4v2_fill'));
+        } else if (gm === 'crown') {
+          presetSel.add(new Option('全真人 (2v2v2 混战)', 'pvp6'));
+          presetSel.add(new Option('两队4真人 vs 2 AI (绿队2AI)', 'pvp_4v2_crown'));
+        } else {
+          presetSel.add(new Option('全真人 (3v3)', 'pvp6'));
+          presetSel.add(new Option('4真人 + 2补位AI (锁定3号位)', 'pvp_4v2_fill'));
+        }
+      } else if (gm === 'payload') {
+        presetSel.add(new Option('3人联机 vs 3 AI（攻防互换 · 3 Bot）', 'coop3v3'));
+        presetSel.add(new Option('2人+1AI vs 3 AI（攻防互换 · 4 Bot）', 'coop_2v3_1bot'));
+      } else if (gm === 'crown') {
+        presetSel.add(new Option('2人蓝队 vs 4 AI (4 Bot上限)', 'coop3v3'));
+      } else {
+        presetSel.add(new Option('3人联机 vs 3 AI (3 Bot)', 'coop3v3'));
+        presetSel.add(new Option('2人+1AI vs 3 AI (4 Bot上限)', 'coop_2v3_1bot'));
+      }
+      if ([...presetSel.options].some((o) => o.value === prevPreset)) presetSel.value = prevPreset;
+      presetSel.disabled = false;
+    }
+    syncCreateRoomBotControls();
+  }
+  function syncCreateRoomBotControls() {
+    const gm = normalizeMode($('olCreateGameMode')?.value || 'classic');
+    const pvp = $('olRoomMode')?.value === 'pvp';
+    const curPreset = $('olRoomPreset')?.value || (pvp ? 'pvp6' : 'coop3v3');
+    const needsBot = !pvp || curPreset === 'pvp_4v2_fill' || curPreset === 'pvp_4v2_crown';
+    const allowWhole = (!pvp && gm !== 'payload') || (pvp && curPreset === 'pvp_4v2_crown');
+    $('olRoomWhole').disabled = !allowWhole;
+    $('olRoomBotId').disabled = !needsBot;
+    if (!allowWhole) $('olRoomWhole').checked = false;
     populateRoomBotSelectors();
   }
-  $('olRoomMode')?.addEventListener('change', syncCreateRoomModeUI);
-  syncCreateRoomModeUI();
+  $('olCreateGameMode')?.addEventListener('change', () => syncCreateRoomModeUI(true));
+  $('olRoomMode')?.addEventListener('change', () => syncCreateRoomModeUI(false));
+  $('olRoomPreset')?.addEventListener('change', syncCreateRoomBotControls);
+  syncCreateRoomModeUI(true);
   $('olPresetBot').addEventListener('change', () => {
-    if ($('olPresetWhole').checked && $('olPresetBot').value) client?.setLineup($('olPresetBot').value);
+    if ($('olPresetWhole').checked && $('olPresetBot').value && currentRoom?.roomMode === 'pve') {
+      client?.setLineup($('olPresetBot').value);
+    }
   });
   $('btnOlCreate')?.addEventListener('click', () => {
+    const gameMode = normalizeMode($('olCreateGameMode')?.value || 'classic');
     const roomMode = $('olRoomMode')?.value === 'pvp' ? 'pvp' : 'pve';
-    if (roomMode === 'pve' && $('olRoomWhole').checked && !$('olRoomBotId').value) return showPopupAlert('请先选择整队。');
-    $('olPresetWhole').checked = roomMode === 'pve' && $('olRoomWhole').checked;
+    const preset = $('olRoomPreset')?.value || (roomMode === 'pvp' ? 'pvp6' : 'coop3v3');
+    const useWhole = Boolean($('olRoomWhole').checked) && !$('olRoomWhole').disabled;
+    if (useWhole && !$('olRoomBotId').value) return showPopupAlert('请先选择整队。');
+    $('olPresetWhole').checked = useWhole;
     populateRoomBotSelectors();
-    if (roomMode === 'pve') $('olPresetBot').value = $('olRoomBotId').value;
+    if (!$('olRoomBotId').disabled) $('olPresetBot').value = $('olRoomBotId').value;
+    const chosenSeries = $('olRoomSeries')?.value === 'bo3' ? 'bo3' : 'bo1';
+    pendingCreateExpect = {
+      needsNewServer: (chosenSeries === 'bo3' && gameMode !== 'classic') || preset === 'pvp_4v2_fill' || preset === 'pvp_4v2_crown',
+      label: chosenSeries === 'bo3' && gameMode !== 'classic' ? '推车/皇冠 BO3 系列赛' : '新阵容预设与统一补位 AI',
+    };
     client?.createRoom({
+      gameMode,
       roomMode,
       teamName: $('olRoomTeamName').value,
       mapId: $('olRoomMap').value,
       name: ($('olRoomTitle')?.value || '欢乐竞技房').trim().slice(0, 20),
-      preset: roomMode === 'pvp' ? 'pvp6' : ($('olRoomPreset')?.value || 'coop3v3'),
-      wholeTeam: roomMode === 'pve' && $('olRoomWhole').checked,
-      botId: $('olRoomBotId')?.value || 'baseline',
-      seriesMode: $('olRoomSeries')?.value || 'bo1',
-      steps: parseInt($('olRoomSteps')?.value, 10) || 3000,
+      preset,
+      wholeTeam: useWhole,
+      botId: $('olRoomBotId')?.value || defaultBotForMode(gameMode),
+      seriesMode: chosenSeries,
+      steps: parseInt($('olRoomSteps')?.value, 10) || modeDefaultSteps(gameMode),
       enableBp: Boolean($('olRoomBp')?.checked),
       profile: getMyOnlineProfile(),
     });
@@ -1753,17 +2238,151 @@ function initOnlineLobbyUI(hooks) {
     client?.startRoomMatch();
   });
 
+  // ---------------- 教程 3D 交互演武场 + 详略切换
+  let tutActiveGroup = TUTORIAL_DEMO_GROUPS[0].id;
+  let tutActiveDemoId = TUTORIAL_DEMOS[0].id;
+  let tutSlowMo = false;
+  let tutDepthCur = 'brief';
+
+  function renderTut3dCallouts(overlay) {
+    if ($('tut3dProgFill')) {
+      $('tut3dProgFill').style.width = `${Math.max(0, Math.min(100, (overlay?.progress || 0) * 100)).toFixed(1)}%`;
+    }
+    const layer = $('tut3dCallouts');
+    if (!layer) return;
+    const bars = Array.isArray(overlay?.bars) ? overlay.bars : [];
+    const list = Array.isArray(overlay?.callouts) ? overlay.callouts : [];
+    layer.replaceChildren();
+    for (const b of bars) {
+      const wrap = document.createElement('div');
+      wrap.className = 'tut3d-hpbar';
+      wrap.style.left = `${b.x.toFixed(1)}px`;
+      wrap.style.top = `${b.y.toFixed(1)}px`;
+      const lbl = document.createElement('div');
+      lbl.className = 'tut3d-hpbar-lbl';
+      const shTxt = b.shield > 0 ? `+${Math.round(b.shield)}` : '';
+      lbl.textContent = `${Math.max(0, Math.round(b.hp))}${shTxt}`;
+      const track = document.createElement('div');
+      track.className = 'tut3d-hpbar-track';
+      const maxCap = Math.max(1, b.maxHp || 100);
+      const total = Math.max(maxCap, (b.hp || 0) + (b.shield || 0));
+      const hpFill = document.createElement('div');
+      hpFill.className = `tut3d-hpbar-hp t${b.team ?? 0}`;
+      hpFill.style.width = `${Math.max(0, Math.min(100, ((b.hp || 0) / total) * 100)).toFixed(1)}%`;
+      track.appendChild(hpFill);
+      if (b.shield > 0) {
+        const shFill = document.createElement('div');
+        shFill.className = 'tut3d-hpbar-sh';
+        shFill.style.width = `${Math.max(0, Math.min(100, (b.shield / total) * 100)).toFixed(1)}%`;
+        track.appendChild(shFill);
+      }
+      wrap.append(lbl, track);
+      layer.appendChild(wrap);
+    }
+    for (const c of list) {
+      const tag = document.createElement('span');
+      tag.className = `tut3d-callout ${c.cls || 'info'}`;
+      tag.style.left = `${c.x.toFixed(1)}px`;
+      tag.style.top = `${c.y.toFixed(1)}px`;
+      tag.textContent = c.text;
+      layer.appendChild(tag);
+    }
+  }
+
+  function selectTutorialDemo(demoId, { mountNow = true } = {}) {
+    const meta = TUTORIAL_DEMOS.find((d) => d.id === demoId) || TUTORIAL_DEMOS[0];
+    if (!meta) return;
+    tutActiveDemoId = meta.id;
+    tutActiveGroup = meta.group;
+    renderTut3dGroupsAndList();
+    if ($('tut3dBadge')) {
+      $('tut3dBadge').className = `bdg ${meta.badgeCls || 'bdg-info'}`;
+      $('tut3dBadge').textContent = meta.badge || '演示';
+    }
+    if ($('tut3dTitle')) $('tut3dTitle').textContent = meta.title;
+    if ($('tut3dKeys')) $('tut3dKeys').textContent = meta.keys || '';
+    if ($('tut3dSummary')) $('tut3dSummary').textContent = meta.summary || '';
+    if (mountNow && sharedPreview3D && $('tut3dStageHost') && $('tutorialModal')?.classList.contains('on') && tutDepthCur === 'brief') {
+      sharedPreview3D.setTutorialSpeed(tutSlowMo ? 0.5 : 1.0);
+      sharedPreview3D.mountTutorial($('tut3dStageHost'), meta.id, { onOverlay: renderTut3dCallouts });
+    }
+  }
+
+  function renderTut3dGroupsAndList() {
+    const gHost = $('tut3dGroupTabs');
+    if (gHost) {
+      gHost.replaceChildren();
+      for (const g of TUTORIAL_DEMO_GROUPS) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn';
+        b.textContent = g.label;
+        b.setAttribute('aria-pressed', String(g.id === tutActiveGroup));
+        b.addEventListener('click', () => {
+          tutActiveGroup = g.id;
+          const first = TUTORIAL_DEMOS.find((d) => d.group === g.id);
+          if (first) selectTutorialDemo(first.id, { mountNow: true });
+          else renderTut3dGroupsAndList();
+        });
+        gHost.appendChild(b);
+      }
+    }
+    const listHost = $('tut3dDemoList');
+    if (listHost) {
+      listHost.replaceChildren();
+      const items = TUTORIAL_DEMOS.filter((d) => d.group === tutActiveGroup);
+      for (const d of items) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `tut3d-item${d.id === tutActiveDemoId ? ' active' : ''}`;
+        const top = document.createElement('div');
+        top.className = 'tut3d-item-top';
+        const nm = document.createElement('span');
+        nm.textContent = d.title;
+        const bdg = document.createElement('span');
+        bdg.className = `bdg ${d.badgeCls || 'bdg-info'}`;
+        bdg.style.fontSize = '10px';
+        bdg.textContent = d.badge;
+        top.append(nm, bdg);
+        const sub = document.createElement('div');
+        sub.className = 'tut3d-item-sub';
+        sub.textContent = d.sub;
+        btn.append(top, sub);
+        btn.addEventListener('click', () => selectTutorialDemo(d.id, { mountNow: true }));
+        listHost.appendChild(btn);
+      }
+    }
+  }
+
+  $('btnTut3dReplay')?.addEventListener('click', () => sharedPreview3D?.replayTutorialDemo());
+  $('btnTut3dSpeed')?.addEventListener('click', () => {
+    tutSlowMo = !tutSlowMo;
+    if ($('btnTut3dSpeed')) $('btnTut3dSpeed').textContent = tutSlowMo ? '⏱ 0.5× 慢放' : '⏱ 1.0×';
+    sharedPreview3D?.setTutorialSpeed(tutSlowMo ? 0.5 : 1.0);
+  });
+
+  const closeTutorialModal = () => {
+    if (sharedPreview3D?.isMountedIn?.($('tut3dStageHost'))) sharedPreview3D.unmount();
+    $('tutorialModal')?.classList.remove('on');
+  };
+
   const setTutorialDepth = (depth = 'brief') => {
     const isDetail = depth === 'detail';
+    tutDepthCur = isDetail ? 'detail' : 'brief';
     const toggle = $('tutDepthToggle');
     if (toggle) {
       for (const btn of toggle.querySelectorAll('[data-tut-depth]')) {
-        btn.setAttribute('aria-pressed', String(btn.dataset.tutDepth === (isDetail ? 'detail' : 'brief')));
+        btn.setAttribute('aria-pressed', String(btn.dataset.tutDepth === tutDepthCur));
       }
     }
     if ($('tutBriefView')) $('tutBriefView').hidden = isDetail;
     if ($('tutDetailView')) $('tutDetailView').hidden = !isDetail;
     if ($('tutTabs')) $('tutTabs').hidden = !isDetail;
+    if (isDetail) {
+      if (sharedPreview3D?.isMountedIn?.($('tut3dStageHost'))) sharedPreview3D.unmount();
+    } else if ($('tutorialModal')?.classList.contains('on')) {
+      requestAnimationFrame(() => selectTutorialDemo(tutActiveDemoId, { mountNow: true }));
+    }
     const panel = $('tutorialModal')?.querySelector('.panel');
     if (panel) panel.scrollTop = 0;
   };
@@ -1785,13 +2404,14 @@ function initOnlineLobbyUI(hooks) {
   };
   $('btnEmptyTutorial')?.addEventListener('click', () => {
     setTutorialTab('all');
-    setTutorialDepth('brief');
     $('tutorialModal')?.classList.add('on');
+    setTutorialDepth('brief');
+    requestAnimationFrame(() => selectTutorialDemo(tutActiveDemoId, { mountNow: true }));
   });
-  $('btnTutorialClose')?.addEventListener('click', () => $('tutorialModal')?.classList.remove('on'));
-  $('btnTutorialDone')?.addEventListener('click', () => $('tutorialModal')?.classList.remove('on'));
+  $('btnTutorialClose')?.addEventListener('click', closeTutorialModal);
+  $('btnTutorialDone')?.addEventListener('click', closeTutorialModal);
   $('tutorialModal')?.addEventListener('click', (e) => {
-    if (e.target === $('tutorialModal')) $('tutorialModal')?.classList.remove('on');
+    if (e.target === $('tutorialModal')) closeTutorialModal();
   });
   $('tutDepthToggle')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-tut-depth]');
@@ -1803,18 +2423,44 @@ function initOnlineLobbyUI(hooks) {
   });
 
   $('olRenameBtn').addEventListener('click', () => client?.setTeamName($('olInRoomTeamName').value));
+  $('olInRoomGameMode')?.addEventListener('change', () => {
+    const nextGameMode = normalizeMode($('olInRoomGameMode').value);
+    client?.setRoomOptions({ gameMode: nextGameMode });
+  });
   $('olInRoomMode')?.addEventListener('change', () => {
     const nextMode = $('olInRoomMode').value;
-    if (nextMode === 'pve' && currentRoom && side(currentRoom.seats, 3).some((s) => s?.type === 'human')) {
+    const gm = normalizeMode(currentRoom?.gameMode || 'classic');
+    const oppStart = gm === 'crown' ? 2 : 3;
+    if (nextMode === 'pve' && currentRoom && currentRoom.seats.slice(oppStart).some((s) => s?.type === 'human')) {
       $('olInRoomMode').value = currentRoom.roomMode || 'pvp';
-      showPopupAlert('切换到对战 AI 模式需要红方没有真人玩家。', '⚠ 无法切换模式');
+      showPopupAlert('切换到对战 AI 模式需要对手阵营没有真人玩家。', '⚠ 无法切换模式');
       return;
     }
     client?.setRoomOptions({ roomMode: nextMode });
   });
   $('olInRoomMap').addEventListener('change', () => client?.setRoomOptions({ mapId: $('olInRoomMap').value }));
+  let pendingCreateExpect = null;
+  function warnOldServer(featureLabel) {
+    showPopupAlert(
+      `当前连接的联机服务端版本较旧，尚未支持「${featureLabel}」。\n` +
+      '• 若正在本地测试：请先重启本地服务端（npm start），并点右上角「⚙ 自定义服务器」连到 ws://127.0.0.1:8787。\n' +
+      '• 若连接线上服：需将最新的 online_server.mjs 与 docs/stage/roster.mjs 部署并重启线上服务。',
+      '⚠ 联机服务端未更新'
+    );
+  }
+  function serverSupportsNewRoomFeatures(room) {
+    return Boolean(room && Object.prototype.hasOwnProperty.call(room, 'unifiedFillAi'));
+  }
+
   $('olInRoomSeries')?.addEventListener('change', () => {
-    client?.setRoomOptions({ seriesMode: $('olInRoomSeries').value });
+    const nextSeries = $('olInRoomSeries').value;
+    const gm = normalizeMode(currentRoom?.gameMode || 'classic');
+    if (nextSeries === 'bo3' && gm !== 'classic' && currentRoom && !serverSupportsNewRoomFeatures(currentRoom)) {
+      $('olInRoomSeries').value = currentRoom.seriesMode || 'bo1';
+      warnOldServer('推车/皇冠 BO3 系列赛');
+      return;
+    }
+    client?.setRoomOptions({ seriesMode: nextSeries });
   });
   $('olInRoomSteps')?.addEventListener('change', () => {
     client?.setRoomOptions({ steps: parseInt($('olInRoomSteps').value, 10) || 3000 });
@@ -1823,23 +2469,215 @@ function initOnlineLobbyUI(hooks) {
     client?.setRoomOptions({ enableBp: Boolean($('olInRoomBp').checked) });
   });
   function applySelectedPreset(preset) {
-    const id = $('olPresetBot').value;
-    if (!id) return showPopupAlert('请先选择整队。');
-    client?.applyPreset(preset, id, $('olPresetWhole').checked);
+    if ((preset === 'pvp_4v2_fill' || preset === 'pvp_4v2_crown') && currentRoom && !serverSupportsNewRoomFeatures(currentRoom)) {
+      warnOldServer('新阵容预设');
+      return;
+    }
+    const isWhole = preset === 'pvp_4v2_fill' ? false : Boolean($('olPresetWhole').checked);
+    const id = $('olPresetBot').value || defaultBotForMode(currentRoom?.gameMode || 'classic');
+    if (isWhole && !$('olPresetBot').value) return showPopupAlert('请先选择整队。');
+    client?.applyPreset(preset, id, isWhole);
   }
   $('btnOlPreset2v3')?.addEventListener('click', () => applySelectedPreset('coop_2v3_1bot'));
   $('btnOlPreset3v3')?.addEventListener('click', () => applySelectedPreset('coop3v3'));
+  $('btnOlPresetPvpFill')?.addEventListener('click', () => applySelectedPreset('pvp_4v2_fill'));
+  $('btnOlPresetCrown4v2')?.addEventListener('click', () => applySelectedPreset('pvp_4v2_crown'));
   $('btnOlPresetPvp6')?.addEventListener('click', () => client?.applyPreset('pvp6'));
+  for (const id of ['olUnifiedFillChk', 'olCrownUnifiedChk']) {
+    $(id)?.addEventListener('change', (e) => {
+      if (currentRoom && !serverSupportsNewRoomFeatures(currentRoom)) {
+        e.target.checked = Boolean(currentRoom.unifiedFillAi);
+        warnOldServer('统一补位 AI');
+        return;
+      }
+      client?.setRoomOptions({ unifiedFillAi: Boolean(e.target.checked) });
+    });
+  }
 
-  for (const id of ['olChar', 'olBody', 'olMain', 'olSub', 'olMove', 'olDef', 'olUlt']) {
+  const savedDefLo = normalizeLoadout(loadPlayerState().defLoadout);
+  for (const [k, id] of [['body', 'olDefBody'], ['main', 'olDefMain'], ['sub', 'olDefSub'], ['move', 'olDefMove'], ['def', 'olDefDef'], ['ult', 'olDefUlt']]) {
+    if ($(id)) $(id).value = String(savedDefLo[k]);
+  }
+  populateOnlineTurretSelect(loadPlayerState().turretBotId || 'default');
+
+  const olFieldFxMap = {
+    olMain: 'main', olSub: 'sub', olMove: 'move', olDef: 'def', olUlt: 'ult',
+    olDefMain: 'main', olDefSub: 'sub', olDefMove: 'move', olDefDef: 'def', olDefUlt: 'ult',
+  };
+  for (const id of ['olChar', 'olBody', 'olMain', 'olSub', 'olMove', 'olDef', 'olUlt', 'olDefBody', 'olDefMain', 'olDefSub', 'olDefMove', 'olDefDef', 'olDefUlt']) {
     $(id)?.addEventListener('change', () => {
+      const isDefField = id.startsWith('olDef') && id !== 'olDef';
+      if (isDefField && normalizeMode(currentRoom?.gameMode || 'classic') === 'payload') {
+        olPreviewSide = 'def';
+        if ($('olPrevAtkBtn')) $('olPrevAtkBtn').setAttribute('aria-pressed', 'false');
+        if ($('olPrevDefBtn')) $('olPrevDefBtn').setAttribute('aria-pressed', 'true');
+      } else if (!isDefField && id !== 'olChar' && normalizeMode(currentRoom?.gameMode || 'classic') === 'payload') {
+        olPreviewSide = 'atk';
+        if ($('olPrevAtkBtn')) $('olPrevAtkBtn').setAttribute('aria-pressed', 'true');
+        if ($('olPrevDefBtn')) $('olPrevDefBtn').setAttribute('aria-pressed', 'false');
+      }
+      const fxKind = olFieldFxMap[id];
+      const fxVal = fxKind ? parseInt($(id).value, 10) : 0;
+      updateOnlineLoadoutPreview(fxKind ? { kind: fxKind, val: fxVal } : null);
       if (currentRoom) client?.updateProfile(getMyOnlineProfile());
     });
   }
+  $('olPrevAtkBtn')?.addEventListener('click', () => {
+    olPreviewSide = 'atk';
+    $('olPrevAtkBtn').setAttribute('aria-pressed', 'true');
+    $('olPrevDefBtn')?.setAttribute('aria-pressed', 'false');
+    updateOnlineLoadoutPreview();
+  });
+  $('olPrevDefBtn')?.addEventListener('click', () => {
+    olPreviewSide = 'def';
+    $('olPrevAtkBtn')?.setAttribute('aria-pressed', 'false');
+    $('olPrevDefBtn').setAttribute('aria-pressed', 'true');
+    updateOnlineLoadoutPreview();
+  });
+
+  async function uploadOnlineStandaloneTurretFile(file, statusEl) {
+    const setTurretSt = (txt, cls = '') => {
+      if (!statusEl) return;
+      statusEl.textContent = txt;
+      statusEl.className = `turret-status${cls ? ' ' + cls : ''}`;
+    };
+    try {
+      const code = await file.text();
+      const baseName = file.name.replace(/\.[^.]+$/, '').slice(0, 24) || '自定义炮台';
+      setTurretSt(`正在安全检查、编译并校验独立炮台程序「${baseName}」...`);
+      const urls = await getResolvedUrls();
+      const { resp, data } = await apiRequest(urls.apiUrl, '/api/turret/submit', {
+        method: 'POST',
+        json: { name: baseName, code },
+        timeoutMs: 50000,
+      });
+      if (!resp.ok || !data?.ok) {
+        setTurretSt(`上传失败：${data?.error || `HTTP ${resp.status}`}`, 'err');
+        return;
+      }
+      if (data.token) savePlayerState({ token: data.token });
+      if (Array.isArray(data.ownedTurretBots)) onlineOwnedTurretBots = data.ownedTurretBots;
+      onlineStandaloneTurret = data.standaloneTurret || data.player?.standaloneTurret || null;
+      savePlayerState({ turretBotId: 'standalone' });
+      populateOnlineTurretSelect('standalone');
+      hooks.onTurretSelectionChanged?.('standalone');
+      setTurretSt(`✅ 独立炮台「${onlineStandaloneTurret?.name || baseName}」已通过协议校验并自动启用！`, 'ok');
+      if (currentRoom) client?.updateProfile(getMyOnlineProfile());
+    } catch (err) {
+      setTurretSt(`上传异常：${err?.message || err}`, 'err');
+    }
+  }
+
+  async function deleteOnlineStandaloneTurret(statusEl) {
+    try {
+      const urls = await getResolvedUrls();
+      const { resp, data } = await apiRequest(urls.apiUrl, '/api/turret', { method: 'DELETE', timeoutMs: 8000 });
+      if (!resp.ok || !data?.ok) {
+        if (statusEl) { statusEl.textContent = `移除失败：${data?.error || resp.status}`; statusEl.className = 'turret-status err'; }
+        return;
+      }
+      onlineStandaloneTurret = null;
+      savePlayerState({ turretBotId: 'default' });
+      populateOnlineTurretSelect('default');
+      hooks.onTurretSelectionChanged?.('default');
+      if (statusEl) { statusEl.textContent = '已移除联机独立炮台程序并切回默认。'; statusEl.className = 'turret-status'; }
+      if (currentRoom) client?.updateProfile(getMyOnlineProfile());
+    } catch (err) {
+      if (statusEl) { statusEl.textContent = `移除异常：${err?.message || err}`; statusEl.className = 'turret-status err'; }
+    }
+  }
+
+  $('olTurretSelect')?.addEventListener('change', () => {
+    const val = $('olTurretSelect').value || 'default';
+    if ($('olTurretDesc')) $('olTurretDesc').textContent = getOnlineTurretDesc(val);
+    savePlayerState({ turretBotId: val });
+    populateSettingsTurretSelect(val);
+    hooks.onTurretSelectionChanged?.(val);
+    if (currentRoom) client?.updateProfile(getMyOnlineProfile());
+  });
+  $('btnOlUploadTurret')?.addEventListener('click', () => $('olTurretFileInput')?.click());
+  $('olTurretFileInput')?.addEventListener('change', async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (file) await uploadOnlineStandaloneTurretFile(file, $('olTurretStatus'));
+  });
+  $('btnOlDeleteTurret')?.addEventListener('click', () => deleteOnlineStandaloneTurret($('olTurretStatus')));
+
+  $('setTurretSelect')?.addEventListener('change', () => {
+    const val = $('setTurretSelect').value || 'default';
+    if ($('setTurretDesc')) $('setTurretDesc').textContent = getOnlineTurretDesc(val);
+    savePlayerState({ turretBotId: val });
+    populateOnlineTurretSelect(val);
+    hooks.onTurretSelectionChanged?.(val);
+    if (currentRoom) client?.updateProfile(getMyOnlineProfile());
+  });
+  $('btnSetUploadTurretCpp')?.addEventListener('click', () => $('setTurretCppInput')?.click());
+  $('setTurretCppInput')?.addEventListener('change', async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (file) await uploadOnlineStandaloneTurretFile(file, $('setTurretStatus'));
+  });
+  $('btnSetDeleteTurretCpp')?.addEventListener('click', () => deleteOnlineStandaloneTurret($('setTurretStatus')));
+  $('btnSetUploadTurretJs')?.addEventListener('click', () => $('setTurretJsInput')?.click());
+  $('setTurretJsInput')?.addEventListener('change', async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    const statusEl = $('setTurretStatus');
+    try {
+      const code = await file.text();
+      const baseName = file.name.replace(/\.[^.]+$/, '').slice(0, 24) || '本地炮台';
+      if (!/export\s+default|createHexArenaBot/.test(code)) {
+        if (statusEl) {
+          statusEl.textContent = '无效的浏览器模块：请上传由 build_wasm.py --single-file 编译出的单文件 .js 程序。';
+          statusEl.className = 'turret-status err';
+        }
+        return;
+      }
+      await saveLocalStandaloneTurret(baseName, code);
+      settingsLocalTurret = { id: '__standalone_turret__', name: baseName, customCode: code, savedAt: Date.now() };
+      savePlayerState({ turretBotId: 'standalone' });
+      populateSettingsTurretSelect('standalone');
+      hooks.onLocalTurretChanged?.(settingsLocalTurret, 'standalone');
+      if (statusEl) {
+        statusEl.textContent = `✅ 离线独立炮台「${baseName}」已保存并选中！`;
+        statusEl.className = 'turret-status ok';
+      }
+    } catch (err) {
+      if (statusEl) { statusEl.textContent = `加载失败：${err?.message || err}`; statusEl.className = 'turret-status err'; }
+    }
+  });
+  $('btnSetDeleteTurretJs')?.addEventListener('click', async () => {
+    await deleteLocalStandaloneTurret();
+    settingsLocalTurret = null;
+    if (loadPlayerState().turretBotId === 'standalone' && !onlineStandaloneTurret) {
+      savePlayerState({ turretBotId: 'default' });
+    }
+    populateSettingsTurretSelect(loadPlayerState().turretBotId || 'default');
+    hooks.onLocalTurretChanged?.(null, loadPlayerState().turretBotId || 'default');
+    if ($('setTurretStatus')) {
+      $('setTurretStatus').textContent = '已移除离线独立炮台。';
+      $('setTurretStatus').className = 'turret-status';
+    }
+  });
+
   mountPresetBar({
     containerId: 'olPresetBar',
     selectIds: { body: 'olBody', main: 'olMain', sub: 'olSub', move: 'olMove', def: 'olDef', ult: 'olUlt' },
     onApplied: () => {
+      olPreviewSide = 'atk';
+      updateOnlineLoadoutPreview();
+      if (currentRoom) client?.updateProfile(getMyOnlineProfile());
+    },
+  });
+  mountPresetBar({
+    containerId: 'olDefPresetBar',
+    selectIds: { body: 'olDefBody', main: 'olDefMain', sub: 'olDefSub', move: 'olDefMove', def: 'olDefDef', ult: 'olDefUlt' },
+    onApplied: () => {
+      olPreviewSide = 'def';
+      if ($('olPrevAtkBtn')) $('olPrevAtkBtn').setAttribute('aria-pressed', 'false');
+      if ($('olPrevDefBtn')) $('olPrevDefBtn').setAttribute('aria-pressed', 'true');
+      updateOnlineLoadoutPreview();
       if (currentRoom) client?.updateProfile(getMyOnlineProfile());
     },
   });
@@ -1847,11 +2685,143 @@ function initOnlineLobbyUI(hooks) {
 }
 
 // ------------------------------------------------------------ 排行榜 & 上传 .cpp 打榜弹窗
+const profileModes = { all: '全部', classic: '经典占点', payload: '推车攻防', attack: '↳ 进攻', defense: '↳ 防守', crown: '皇冠混战' };
+let profileRequest = 0;
+
+function renderProfile(data) {
+  const { groups, career, recent } = data;
+  const total = groups.all;
+  const rate = row => row.games ? (100 * row.wins / row.games).toFixed(1) + '%' : '—';
+  const kdaLine = row => [row.kills, row.deaths, row.assists].join(' / ');
+  $('profileName').textContent = data.name + ' · 个人战绩';
+  $('profileStatus').textContent = '';
+  const lifetime = data.lifetime;
+  const life = lifetime?.all;
+  $('profileElo').textContent = career.elo;
+  $('profileRd').textContent = '±' + career.rd;
+  $('profileRanked').textContent = '天梯 ' + career.games + ' 场';
+  $('profileRate').textContent = '胜率 ' + rate(career);
+  $('profileCount').textContent = life?.games ? '累计 ' + life.games + ' 小局'
+    : lifetime ? '暂无生涯明细' : '服务器尚未提供生涯明细';
+  const bar = $('profileSplit');
+  bar.replaceChildren();
+  for (const [key, value, label, color] of [
+    ['profileWins', career.wins, '胜', '#34d399'],
+    ['profileLosses', career.losses, '负', '#fb7185'],
+    ['profileDraws', career.draws, '平', '#64748b'],
+  ]) {
+    $(key).textContent = value + ' ' + label;
+    const part = document.createElement('span');
+    part.style.flex = String(value);
+    part.style.backgroundColor = color;
+    bar.append(part);
+  }
+  const casual = total.games - total.eligibleGames;
+  const limit = data.limit || 100;
+  $('profileWindow').textContent = '近 ' + limit + ' 局' +
+    (total.games < limit ? ' · 已记录 ' + total.games + ' 局' : '') +
+    (casual ? '（含 ' + casual + ' 局非计分）' : '');
+  $('profileGameCount').textContent = recent.length ? '最近 ' + recent.length + ' 局' : '';
+  function renderMetrics(target, row) {
+    target.replaceChildren();
+    for (const [label, value] of [
+      ['平均 Rating', row?.rating?.toFixed(2)], ['KDA', row?.kda?.toFixed(2)],
+      ['场均 K / D / A', row?.games ? kdaLine(row.averages) : null], ['小局胜率', row && rate(row)],
+    ]) {
+      const cell = document.createElement('div');
+      cell.className = 'profile-sub';
+      const number = document.createElement('strong');
+      number.textContent = value ?? '—';
+      cell.append(label, number);
+      target.append(cell);
+    }
+  }
+  renderMetrics($('profileLifetime'), life);
+  renderMetrics($('profileMetrics'), total);
+  const addRow = (body, values) => {
+    const tr = body.insertRow();
+    for (const value of values) tr.insertCell().textContent = value;
+    return tr;
+  };
+  const body = $('profileGroups');
+  body.replaceChildren();
+  for (const [key, label] of Object.entries(profileModes)) {
+    if (key === 'all' || !lifetime) continue;
+    const row = lifetime[key];
+    const role = key === 'attack' || key === 'defense';
+    const tr = addRow(body, [label, row.games, role ? '—' : rate(row), row.rating?.toFixed(2) ?? '—',
+      row.kda?.toFixed(2) ?? '—', row.games ? kdaLine(row.averages) : '—']);
+    if (role) tr.classList.add('profile-role');
+    else if (row.games) tr.cells[3].classList.add('profile-rating');
+  }
+  $('profileNote').open = false;
+  $('profileEmpty').hidden = !!recent.length;
+  $('profileRecent').hidden = !recent.length;
+  const games = $('profileGames');
+  games.replaceChildren();
+  for (const g of recent) {
+    const delta = g.eloDelta;
+    const time = new Date(g.time).toLocaleString('zh-CN', { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
+    const tr = addRow(games, [time, profileModes[g.mode] + (g.seriesId ? ' G' + g.gameIndex : ''),
+      { win:'胜', loss:'负', draw:'平' }[g.result], g.rating.toFixed(2), kdaLine(g),
+      delta == null ? '—' : (delta > 0 ? '+' : '') + delta]);
+    const result = document.createElement('span');
+    result.className = 'bdg ' + ({ win:'bdg-ok', loss:'bdg-bad', draw:'bdg-mute' }[g.result] || 'bdg-mute');
+    result.textContent = tr.cells[2].textContent;
+    tr.cells[2].replaceChildren(result);
+    tr.cells[3].classList.add('profile-rating');
+    if (delta) tr.cells[5].classList.add(delta > 0 ? 'profile-win' : 'profile-loss');
+  }
+  $('profileBody').hidden = false;
+  $('profileRecent').scrollTop = 0;
+}
+
+async function showProfile(id, ladder = 'pvp') {
+  const dialog = $('playerProfile');
+  if (!dialog) return;
+  const request = ++profileRequest;
+  $('profileBody').hidden = true;
+  dialog.scrollTop = 0;
+  $('profileName').textContent = '个人战绩';
+  $('profileStatus').textContent = '正在读取战绩…';
+  if (!dialog.open) dialog.showModal();
+  for (const [key, tab] of [['pvp', $('profilePvp')], ['pve', $('profilePve')]]) {
+    tab.setAttribute('aria-pressed', String(key === ladder));
+    tab.onclick = () => showProfile(id, key);
+  }
+  try {
+    const { apiUrl } = await getResolvedUrls();
+    if (!id) {
+      const state = loadPlayerState();
+      if (!state.token) throw Error('首次参加联机对局后即可查看个人战绩。');
+      id = (await ensureServerSession(apiUrl)).playerId;
+    }
+    if (!id) throw Error('请先登录联机账号。');
+    const { resp, data } = await apiRequest(apiUrl, '/api/player-stats?id=' + encodeURIComponent(id) + '&ladder=' + ladder, { withAuth:false });
+    if (request !== profileRequest) return;
+    if (!resp.ok || !data.ok) throw Error(data.error || '服务器暂未提供个人战绩。');
+    renderProfile(data);
+  } catch (err) {
+    if (request === profileRequest) $('profileStatus').textContent = '无法读取战绩 · ' + err.message;
+  }
+}
+
 function initLeaderboardUI(hooks) {
   const modal = $('leaderboardModal');
   if (!modal) return;
 
   let playerLbMode = 'pvp';
+  let botLbMode = 'classic';
+
+  $('lbBotModeTabs')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-lb-mode]');
+    if (!btn) return;
+    botLbMode = normalizeMode(btn.dataset.lbMode);
+    for (const b of $('lbBotModeTabs').querySelectorAll('[data-lb-mode]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.lbMode === botLbMode));
+    }
+    refreshLeaderboard();
+  });
 
   function switchTab(tab) {
     const map = { bots: 'lbBotsView', players: 'lbPlayersView', submit: 'lbSubmitView' };
@@ -1890,7 +2860,13 @@ function initLeaderboardUI(hooks) {
       const stat = isPve ? (p.pve || {}) : (p.pvp || p);
       const tr = document.createElement('tr');
       const td1 = document.createElement('td'); td1.textContent = String(p.rank);
-      const td2 = document.createElement('td'); td2.textContent = p.name;
+      const td2 = document.createElement('td');
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'profile-link';
+      link.textContent = p.name;
+      link.onclick = () => showProfile(p.id, playerLbMode);
+      td2.append(link);
       const td3 = document.createElement('td'); td3.className = 'num'; td3.textContent = `${stat.elo ?? 1500} (±${stat.rd ?? 350})`;
       const td4 = document.createElement('td'); td4.className = 'num'; td4.textContent = `${stat.wins ?? 0}/${stat.losses ?? 0}/${stat.draws ?? 0}`;
       tr.append(td1, td2, td3, td4);
@@ -1937,6 +2913,14 @@ function initLeaderboardUI(hooks) {
       const details = document.createElement('div');
       const name = document.createElement('strong');
       name.textContent = bot.name;
+      if (bot.hasTurretAi) {
+        const tb = document.createElement('span');
+        tb.className = 'bdg bdg-info';
+        tb.style.marginLeft = '6px';
+        tb.style.fontSize = '10px';
+        tb.textContent = '🔫 含炮台函数';
+        name.appendChild(tb);
+      }
       const status = document.createElement('div');
       status.className = 'replay-muted';
       status.textContent = bot.status === 'ready' ? `ELO ${bot.elo} (±${bot.rd}) · ${submissionStatus(bot)}` : submissionStatus(bot);
@@ -1986,7 +2970,7 @@ function initLeaderboardUI(hooks) {
         // 不再阻塞等待 POST /api/auth/session（避免冷连接多轮 CORS 预检卡顿或失败拖垮榜单），
         // 直接并行拉取公开榜单，再后台异步补齐玩家会话。
         const [bRes, pRes] = await Promise.all([
-          apiRequest(apiUrl, '/api/leaderboard', { timeoutMs: 7000 }),
+          apiRequest(apiUrl, `/api/leaderboard?mode=${encodeURIComponent(botLbMode)}`, { timeoutMs: 7000 }),
           apiRequest(apiUrl, '/api/player-leaderboard', { timeoutMs: 7000 }),
         ]);
         if (seq !== lbReqSeq) return;
@@ -2182,9 +3166,10 @@ function initLeaderboardUI(hooks) {
       const code = await file.text();
       const { apiUrl } = await getResolvedUrls();
       await ensureServerSession(apiUrl);
+      const botMode = normalizeMode($('lbBotMode')?.value || 'classic');
       const { resp, data } = await apiRequest(apiUrl, '/api/bots/submit', {
         method: 'POST',
-        json: { name, code },
+        json: { name, code, mode: botMode },
       });
       if (!resp.ok || !data.ok) {
         $('lbSubmitStatus').textContent = '提交失败：' + (data.error || `HTTP ${resp.status}`);
@@ -2495,6 +3480,10 @@ function initSettingsPresetsUI() {
 
 // ------------------------------------------------------------ 总初始化入口
 export function initGameUI(hooks) {
+  for (const badge of ['homePlayerBadge', 'olMyEloBadge']) {
+    $(badge)?.addEventListener('click', () => showProfile(loadPlayerState().playerId));
+  }
+  sharedPreview3D = hooks.preview3D || null;
   loadKeybinds();
   populateCharSelects();
   renderKeybindList();
@@ -2553,7 +3542,8 @@ export function initGameUI(hooks) {
     if ($('setMuteBtn') && $('btnMute')) $('setMuteBtn').textContent = $('btnMute').textContent;
     if ($('setComfortChk')) $('setComfortChk').checked = Boolean(hooks.getComfortMode?.());
     if ($('setTargetHudChk')) $('setTargetHudChk').checked = Boolean(hooks.getTargetHudEnabled?.() ?? true);
-    if ($('setPcSniperMode')) $('setPcSniperMode').value = hooks.getPcSniperMode?.() || 'hold';
+    if ($('setPcSniperMode')) $('setPcSniperMode').value = hooks.getPcSniperMode?.() || 'toggle';
+    if ($('setPcMortarMode')) $('setPcMortarMode').value = hooks.getPcMortarMode?.() || 'toggle';
     if ($('setInputMode')) $('setInputMode').value = hooks.getInputModePref?.() || 'auto';
     if ($('setPerfMode')) $('setPerfMode').value = hooks.getPerfModePref?.() || 'auto';
     syncFullscreenButtons();
@@ -2565,6 +3555,7 @@ export function initGameUI(hooks) {
     $('setPlayerName').value = loadPlayerState().name;
     renderKeybindList();
     refreshAllPresetBars();
+    syncTurretUiAll?.({ refreshRemote: true });
     $('settingsModal')?.classList.add('on');
   }
   function closeSettings() {
@@ -2662,6 +3653,9 @@ export function initGameUI(hooks) {
   $('setPcSniperMode')?.addEventListener('change', () => {
     hooks.setPcSniperMode?.($('setPcSniperMode').value);
   });
+  $('setPcMortarMode')?.addEventListener('change', () => {
+    hooks.setPcMortarMode?.($('setPcMortarMode').value);
+  });
   $('setMobLockPitch')?.addEventListener('change', () => {
     hooks.setMobileCfg?.({ lockCamPitch: $('setMobLockPitch').checked });
     syncMobileSettingsUI();
@@ -2754,14 +3748,33 @@ export function initGameUI(hooks) {
     if ($('bpHintText')) $('bpHintText').textContent = '已提交换装配装，等待开战...';
   });
 
+  const bpFieldFxMap = { bpMain: 'main', bpSub: 'sub', bpMove: 'move', bpDef: 'def', bpUlt: 'ult' };
+  for (const id of ['bpBody', 'bpMain', 'bpSub', 'bpMove', 'bpDef', 'bpUlt']) {
+    $(id)?.addEventListener('change', () => {
+      const fxKind = bpFieldFxMap[id];
+      updateBpLoadoutPreview(fxKind ? { kind: fxKind, val: parseInt($(id).value, 10) } : null);
+    });
+  }
+
   initSettingsPresetsUI();
   mountPresetBar({
     containerId: 'bpPresetBar',
     selectIds: { body: 'bpBody', main: 'bpMain', sub: 'bpSub', move: 'bpMove', def: 'bpDef', ult: 'bpUlt' },
+    onApplied: () => updateBpLoadoutPreview(),
   });
+  const savedDefCm = normalizeLoadout(loadPlayerState().defLoadout);
+  for (const [k, id] of [['body', 'cmDefBody'], ['main', 'cmDefMain'], ['sub', 'cmDefSub'], ['move', 'cmDefMove'], ['def', 'cmDefDef'], ['ult', 'cmDefUlt']]) {
+    if ($(id)) $(id).value = String(savedDefCm[k]);
+  }
   mountPresetBar({
     containerId: 'cmPresetBar',
     selectIds: { body: 'cmBody', main: 'cmMain', sub: 'cmSub', move: 'cmMove', def: 'cmDef', ult: 'cmUlt' },
+    onApplied: () => hooks.onCmLoadoutChanged?.('atk'),
+  });
+  mountPresetBar({
+    containerId: 'cmDefPresetBar',
+    selectIds: { body: 'cmDefBody', main: 'cmDefMain', sub: 'cmDefSub', move: 'cmDefMove', def: 'cmDefDef', ult: 'cmDefUlt' },
+    onApplied: () => hooks.onCmLoadoutChanged?.('def'),
   });
 
   initLeaderboardUI(hooks);

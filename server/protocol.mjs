@@ -1,10 +1,12 @@
-// server/protocol.mjs —— 紧凑二进制帧编码器 (Magic 0x48)
+// server/protocol.mjs —— 紧凑二进制帧编码器 (Magic 0x48, 兼容 Classic/Payload/Crown 扩展行)
 
 export const EV_INDEX = new Map([
   ['kill', 0], ['wiped', 1], ['item', 2], ['ult', 3], ['trap', 4], ['slice', 5],
   ['heal', 6], ['phantom', 7], ['deflect', 8], ['score', 9], ['skill', 10],
   ['move_s', 11], ['def_s', 12], ['shot', 13], ['windup', 14], ['crit', 15],
   ['damage', 16], ['control', 17],
+  ['crown_pick', 18], ['crown_drop', 19],
+  ['mfire', 20], ['mwarn', 21], ['mburst', 22], ['mhit', 23], ['mdown', 24], ['mbuild', 25],
 ]);
 
 export function encodeBinaryFrame(fr) {
@@ -23,13 +25,18 @@ export function encodeBinaryFrame(fr) {
 
   const projs = (fr.projLines || []).slice(0, 255);
   const evs = (fr.newEvents || []).slice(0, 255);
+  const extLines = Array.isArray(fr.extLines) ? fr.extLines : [];
+  const extText = extLines.length > 0 ? extLines.join('\n') : '';
+  const extBytes = extText ? Buffer.from(extText, 'utf8') : null;
+  const hasExt = extBytes && extBytes.length > 0;
 
-  const totalBytes = 22 + 6 * 56 + projs.length * 26 + evs.length * 20;
+  const baseBytes = 22 + 6 * 56 + projs.length * 26 + evs.length * 20;
+  const totalBytes = baseBytes + (hasExt ? 4 + extBytes.length : 0);
   const buf = Buffer.allocUnsafe(totalBytes);
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 
   dv.setUint8(0, 0x48);
-  dv.setUint8(1, fr.over ? 1 : 0);
+  dv.setUint8(1, (fr.over ? 1 : 0) | (hasExt ? 2 : 0));
   dv.setUint32(2, t >>> 0, true);
   dv.setInt16(6, scoreA, true);
   dv.setInt16(8, scoreB, true);
@@ -96,6 +103,11 @@ export function encodeBinaryFrame(fr) {
     dv.setInt32(off, parseInt(f[4], 10) || 0, true); off += 4;
     dv.setInt32(off, parseInt(f[5], 10) || 0, true); off += 4;
     dv.setInt32(off, parseInt(f[6], 10) || 0, true); off += 4;
+  }
+
+  if (hasExt) {
+    dv.setUint32(off, extBytes.length >>> 0, true); off += 4;
+    extBytes.copy(buf, off);
   }
   return buf;
 }

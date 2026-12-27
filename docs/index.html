@@ -10,6 +10,7 @@
 </script>
 <style>
 :root {
+  color-scheme: dark;
   --bg: #0c1726;
   --panel: rgba(15, 25, 42, 0.88);
   --panel-strong: rgba(13, 22, 38, 0.96);
@@ -19,6 +20,7 @@
   --sub: #94a3b8;
   --teamA: #38bdf8;
   --teamB: #fb7185;
+  --teamC: #4ade80;
   --gold: #facc15;
   --mint: #34d399;
 }
@@ -105,6 +107,15 @@ body.render-mode #replayNotice { display: none !important; }
   background: linear-gradient(135deg, #fde047, #f59e0b);
   border-color: #fde047; color: #1a1203; font-weight: 900;
 }
+.btn.gold-subtle {
+  background: rgba(250, 204, 21, 0.11);
+  border-color: rgba(250, 204, 21, 0.42);
+  color: #fde68a;
+}
+.btn.gold-subtle:hover {
+  background: rgba(250, 204, 21, 0.2);
+  border-color: rgba(250, 204, 21, 0.72);
+}
 .btn.danger {
   background: rgba(220, 38, 38, 0.85); border-color: rgba(248, 113, 113, 0.65); color: #fff;
 }
@@ -113,6 +124,7 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   background: #0b1324; color: var(--text); border: 1px solid var(--border);
   border-radius: 8px; padding: 6px 9px; font-size: 13px;
 }
+input[type="checkbox"] { accent-color: #38bdf8; cursor: pointer; }
 
 /* ---------------- 主界面大厅 (#empty) — 实时 3D 竞技场地图背景 ---------------- */
 #empty {
@@ -133,9 +145,9 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   text-align: center;
 }
 #empty .box::before {
-  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 4px;
-  border-radius: 22px 22px 0 0;
-  background: linear-gradient(90deg, #38bdf8, #4ade80 35%, #facc15 65%, #fb7185);
+  content: ''; position: absolute; left: 24px; right: 24px; top: 0; height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, rgba(56, 189, 248, 0.85) 35%, rgba(250, 204, 21, 0.75) 68%, transparent);
 }
 .home-pill {
   display: inline-flex; align-items: center; gap: 6px;
@@ -145,37 +157,45 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   border: 1px solid rgba(125, 211, 252, 0.42);
 }
 #empty h2 {
-  margin: 0 0 10px; font-size: 34px; font-weight: 900; letter-spacing: 0.6px;
-  background: linear-gradient(90deg, #ffffff 8%, #bae6fd 52%, #fde68a 92%);
-  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  margin: 0 0 10px; font-size: 32px; font-weight: 900; letter-spacing: 0.5px;
+  color: #f8fafc;
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
 }
-#empty p { margin: 0 0 26px; color: #cbd5e1; font-size: 14px; line-height: 1.7; }
+#empty h2 .home-ver-tag {
+  font-size: 12px; font-weight: 800; padding: 3px 9px; border-radius: 999px;
+  color: #bae6fd; background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.42); letter-spacing: 0.5px;
+}
+#empty p { margin: 0 0 22px; color: #cbd5e1; font-size: 13.5px; line-height: 1.65; }
 .home-primary-grid {
-  display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; margin-bottom: 12px;
+  display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; margin-bottom: 14px;
 }
 @media (max-width: 540px) { .home-primary-grid { grid-template-columns: 1fr; } }
 .btn-hero {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-  padding: 16px 20px; border-radius: 14px; border: none; cursor: pointer;
-  color: #051324; font-size: 18px; font-weight: 900; letter-spacing: 0.5px;
-  background: linear-gradient(135deg, #38bdf8, #0ea5e9 58%, #3b82f6);
-  box-shadow: 0 12px 30px rgba(14, 165, 233, 0.42);
+  padding: 15px 18px; border-radius: 14px; border: 1px solid rgba(125, 211, 252, 0.55); cursor: pointer;
+  color: #ffffff; font-size: 17.5px; font-weight: 900; letter-spacing: 0.4px;
+  background: linear-gradient(135deg, #0ea5e9, #2563eb);
+  box-shadow: 0 10px 26px rgba(14, 165, 233, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.25);
   transition: transform 0.14s, filter 0.14s, box-shadow 0.14s;
 }
-.btn-hero small { font-size: 11.5px; font-weight: 700; opacity: 0.85; }
-.btn-hero:hover { transform: translateY(-2px); filter: brightness(1.07); box-shadow: 0 16px 36px rgba(56, 189, 248, 0.55); }
+.btn-hero small { font-size: 11.5px; font-weight: 600; color: rgba(224, 242, 254, 0.92); }
+.btn-hero:hover { transform: translateY(-2px); filter: brightness(1.07); box-shadow: 0 14px 32px rgba(56, 189, 248, 0.48); }
 .btn-online {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-  padding: 16px 18px; border-radius: 14px; cursor: pointer;
+  padding: 15px 16px; border-radius: 14px; cursor: pointer;
   color: #fefce8; font-size: 17px; font-weight: 900; letter-spacing: 0.4px;
-  background: linear-gradient(135deg, rgba(250, 204, 21, 0.24), rgba(249, 115, 22, 0.24));
-  border: 1.5px solid rgba(250, 204, 21, 0.62);
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.18), rgba(249, 115, 22, 0.22));
+  border: 1.5px solid rgba(250, 204, 21, 0.56);
   transition: transform 0.14s, background 0.14s, border-color 0.14s;
 }
-.btn-online small { font-size: 11.5px; font-weight: 600; color: #fde68a; }
-.btn-online:hover { transform: translateY(-2px); background: linear-gradient(135deg, rgba(250, 204, 21, 0.34), rgba(249, 115, 22, 0.34)); border-color: #fde047; }
-.home-sub-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
-.home-sub-row .btn { flex: 1; min-width: 140px; padding: 10px 14px; }
+.btn-online small { font-size: 11.5px; font-weight: 600; color: #fde68a; white-space: nowrap; }
+.btn-online:hover { transform: translateY(-2px); background: linear-gradient(135deg, rgba(250, 204, 21, 0.28), rgba(249, 115, 22, 0.3)); border-color: #fde047; }
+.home-sub-row {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px;
+}
+@media (max-width: 540px) { .home-sub-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.home-sub-row .btn { min-width: 0; padding: 10px 10px; font-size: 12.5px; }
 
 /* ---------------- 顶部比分条与击杀条 ---------------- */
 #topbar {
@@ -195,18 +215,31 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   font-variant-numeric: tabular-nums;
 }
 #topbar .scorebox .mainscore { display: flex; align-items: center; gap: 10px; font-size: 26px; font-weight: 900; line-height: 1.02; }
+#topbar .scorebox .mainscore .scA { color: #0284c7; }
+#topbar .scorebox .mainscore .scB { color: #e11d48; }
 #topbar .scorebox .sep { color: #8a93a8; font-size: 19px; font-weight: 600; }
+#topbar .role-tag {
+  display: none; font-size: 11px; font-weight: 900; padding: 2px 6px; border-radius: 5px;
+  letter-spacing: 0.4px;
+}
+#topbar.mode-payload .role-tag { display: inline-flex; align-items: center; }
+#topbar .role-tag.atk { background: rgba(250, 204, 21, 0.22); color: #fde047; border: 1px solid rgba(250, 204, 21, 0.5); }
+#topbar .role-tag.def { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.4); }
 #topbar .scorebox .zonescore { font-size: 11px; font-weight: 700; color: #475569; white-space: nowrap; }
 #topbar .clock {
   display: flex; flex-direction: column; justify-content: center; padding: 0 14px;
   border-left: 1px solid var(--border); min-width: 140px;
 }
-#topbar .clock .t { font-size: 14.5px; font-weight: 800; font-variant-numeric: tabular-nums; }
+#topbar .clock .t { font-size: 14.5px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #topbar .clock .t small { font-size: 11.5px; color: var(--sub); font-weight: 500; margin-left: 4px; }
 #topbar .clock .bar { height: 4px; background: rgba(255,255,255,0.14); border-radius: 2px; margin-top: 5px; overflow: hidden; }
 #topbar .clock .bar i { display: block; height: 100%; background: var(--gold); width: 0%; }
-#zoneBadge { display: flex; align-items: center; gap: 6px; padding: 0 13px; border-left: 1px solid var(--border); font-size: 12.5px; font-weight: 700; color: var(--sub); }
-#zoneDot { width: 10px; height: 10px; border-radius: 50%; background: #64748b; }
+#zoneBadge {
+  display: flex; align-items: center; gap: 6px; padding: 0 13px;
+  border-left: 1px solid var(--border); font-size: 12.5px; font-weight: 700;
+  color: var(--sub); white-space: nowrap; flex-shrink: 0;
+}
+#zoneDot { width: 10px; height: 10px; border-radius: 50%; background: #64748b; flex-shrink: 0; }
 
 #killbar {
   position: absolute; top: 72px; left: 50%; transform: translateX(-50%);
@@ -214,6 +247,12 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   background: rgba(13, 22, 38, 0.88); border: 1px solid var(--border); border-radius: 14px;
   z-index: 28; user-select: none; font-variant-numeric: tabular-nums; cursor: pointer;
 }
+#topbar .scorebox .mainscore .scC { color: #16a34a; }
+#topbar .scorebox .crown-sep, #topbar .scorebox .crown-sc { display: none; }
+#topbar.mode-crown .scorebox .crown-sep, #topbar.mode-crown .scorebox .crown-sc { display: inline; }
+#topbar.mode-crown .scorebox { min-width: 176px; }
+#topbar .side.C { display: none; }
+#topbar.mode-crown .side.C { display: flex; }
 #topbarRestore {
   display: none; position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
   align-items: center; gap: 5px; padding: 4px 12px; border-radius: 999px;
@@ -227,7 +266,26 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 #killbar .ksrow { display: flex; align-items: center; gap: 10px; font-size: 10.5px; font-weight: 700; color: #94a3b8; white-space: nowrap; }
 #killbar .ka { color: var(--teamA); }
 #killbar .kb { color: var(--teamB); }
+#killbar .kc { color: #4ade80; }
 #killbar .vs { color: #94a3b8; font-size: 11px; }
+#killbar .mode-sub { display: none; flex-direction: column; align-items: center; gap: 3px; min-width: 240px; }
+#killbar.mode-payload .classic-sub, #killbar.mode-crown .classic-sub { display: none; }
+#killbar.mode-payload #payloadBar { display: flex; }
+#killbar.mode-crown #crownCBar { display: flex; }
+#payloadBar { min-width: 470px; gap: 4px; }
+#payloadBar .pbar-cols { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; width: 100%; }
+#payloadBar .pcol { display: flex; flex-direction: column; gap: 3px; min-width: 170px; padding: 3px 8px; border-radius: 8px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); }
+#payloadBar .pcol.active-a { border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.08); }
+#payloadBar .pcol.active-b { border-color: rgba(251, 113, 133, 0.55); background: rgba(251, 113, 133, 0.08); }
+#payloadBar .pcol-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11.5px; font-weight: 800; }
+#payloadBar .pbar-track { position: relative; width: 100%; height: 7px; background: rgba(255,255,255,0.12); border-radius: 999px; overflow: hidden; }
+#payloadBar .pbar-fill { height: 100%; width: 0%; transition: width 0.08s linear; }
+#payloadBar .pbar-fill.A { background: linear-gradient(90deg, #0284c7, #38bdf8); }
+#payloadBar .pbar-fill.B { background: linear-gradient(90deg, #e11d48, #fb7185); }
+#payloadBar .pbar-mid { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; font-weight: 800; color: #fde68a; white-space: nowrap; }
+#payloadBar .pbar-mid small { font-size: 10px; color: #cbd5e1; font-weight: 700; }
+#crownCBar { min-width: 280px; }
+#crownCBar .crow-holds { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 800; color: #cbd5e1; white-space: nowrap; }
 #replayBadge {
   position: absolute; top: 118px; left: 50%; transform: translateX(-50%);
   display: none; align-items: center; gap: 8px; padding: 5px 16px;
@@ -235,6 +293,22 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   border-radius: 999px; font-size: 13px; font-weight: 900; color: #fff; z-index: 15;
 }
 #replayBadge.on { display: flex; }
+#payloadBanner {
+  position: absolute; top: 158px; left: 50%; transform: translateX(-50%); z-index: 24;
+  padding: 10px 24px; border-radius: 14px; text-align: center; pointer-events: none;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.94), rgba(30, 41, 59, 0.92));
+  border: 1px solid rgba(250, 204, 21, 0.65); color: #fef08a;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.62), 0 0 24px rgba(250, 204, 21, 0.25);
+  display: none;
+}
+#payloadBanner.on { display: block; }
+#payloadBanner .pb-title { font-size: 20px; font-weight: 900; letter-spacing: 1px; color: #fde047; }
+#payloadBanner .pb-sub { font-size: 12.5px; font-weight: 600; color: #e2e8f0; margin-top: 3px; }
+#payloadBanner.cake {
+  border-color: rgba(244, 114, 182, 0.84);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.62), 0 0 28px rgba(244, 114, 182, 0.42);
+}
+#payloadBanner.cake .pb-title { color: #fbcfe8; }
 
 /* 回放模式左上角返回主界面按钮 */
 #replayTopBar {
@@ -250,8 +324,8 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 #rosterA { left: 16px; }
 #rosterB { right: 16px; }
 .ucard {
-  background: rgba(13, 22, 38, 0.90); border: 1px solid var(--border); border-radius: 10px;
-  padding: 8px 10px; cursor: pointer;
+  background: rgba(11, 19, 34, 0.94); border: 1px solid rgba(186, 230, 253, 0.22); border-radius: 10px;
+  padding: 8px 10px; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
 }
 .ucard:hover { border-color: rgba(255,255,255,0.35); }
 .ucard.focus { border-color: var(--gold); box-shadow: 0 0 14px rgba(250, 204, 21, 0.25); }
@@ -286,10 +360,26 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   position: absolute; right: 16px; bottom: 92px; width: 300px; max-height: 220px;
   display: flex; flex-direction: column-reverse; gap: 5px; pointer-events: none; z-index: 10;
 }
-.fitem { background: rgba(13, 22, 38, 0.90); border-left: 3px solid var(--gold); padding: 5px 10px; border-radius: 6px; font-size: 12.5px; color: #e2e8f0; }
+.fitem {
+  background: rgba(13, 22, 38, 0.90); border-left: 3px solid var(--gold);
+  padding: 5px 10px; border-radius: 7px; font-size: 12px; color: #e2e8f0;
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+}
 .fitem.kill { border-left-color: #ef4444; }
-.fitem.item { border-left-color: #22c55e; }
+.fitem.item { border-left-color: #22c55e; opacity: 0.88; font-size: 11.5px; }
 .fitem.ult { border-left-color: #a855f7; }
+.fitem .fn { font-weight: 800; }
+.fitem .fn.t0 { color: #7dd3fc; }
+.fitem .fn.t1 { color: #fda4af; }
+.fitem .fn.t2 { color: #6ee7b7; }
+.fitem .fn.sys { color: #cbd5e1; }
+.fitem .fop { color: #94a3b8; font-weight: 700; }
+.fitem .fult { color: #fde047; font-weight: 800; }
+.fitem .fpts {
+  margin-left: auto; padding: 0 5px; border-radius: 999px; font-size: 10.5px; font-weight: 800;
+  color: #fef08a; background: rgba(250, 204, 21, 0.16); border: 1px solid rgba(250, 204, 21, 0.35);
+}
 
 /* ---------------- 全新局内底部英雄技能动作条 (#actionBarWrap) ---------------- */
 #actionBarWrap {
@@ -412,23 +502,69 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 .modal-backdrop.on { display: flex; }
 #settingsModal { z-index: 43; }
 .modal-panel {
-  width: 680px; max-width: 94vw; max-height: 90vh; overflow-y: auto;
+  width: 780px; max-width: 94vw; max-height: 90vh; max-height: 90dvh; overflow-y: auto;
   background: linear-gradient(180deg, rgba(18, 30, 52, 0.98), rgba(11, 19, 34, 0.98));
   border: 1px solid rgba(186, 230, 253, 0.22); border-radius: 16px;
-  padding: 22px 26px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
+  padding: 0 24px 18px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
+  scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.34) transparent;
 }
+.modal-panel::-webkit-scrollbar,
+#statsModal .panel::-webkit-scrollbar,
+.room-list::-webkit-scrollbar,
+.chat-list::-webkit-scrollbar,
+.hx-picker-list::-webkit-scrollbar { width: 7px; height: 7px; }
+.modal-panel::-webkit-scrollbar-thumb,
+#statsModal .panel::-webkit-scrollbar-thumb,
+.room-list::-webkit-scrollbar-thumb,
+.chat-list::-webkit-scrollbar-thumb,
+.hx-picker-list::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.34); border-radius: 999px;
+}
+.modal-panel::-webkit-scrollbar-thumb:hover,
+.hx-picker-list::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.56); }
+.modal-panel::-webkit-scrollbar-track,
+#statsModal .panel::-webkit-scrollbar-track,
+.room-list::-webkit-scrollbar-track,
+.chat-list::-webkit-scrollbar-track,
+.hx-picker-list::-webkit-scrollbar-track { background: transparent; }
+
 .modal-head {
-  display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  position: sticky; top: 0; z-index: 6;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 0 -24px 14px; padding: 16px 24px 12px;
+  background: #101b2e; border-radius: 16px 16px 0 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
 }
-.modal-head h3 { margin: 0; font-size: 19px; color: #f8fafc; }
-.cgrid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px 14px; }
-.cgrid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 10px; }
-.cfield { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #cbd5e1; }
+.modal-head h3 { margin: 0; font-size: 18px; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.modal-head-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+.cgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.cgrid.three-teams { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cgrid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; }
+.loadout-with-preview .cgrid3 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 10px; }
+.cgrid3.crown-cols { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, auto); grid-auto-flow: column; }
+.cfield.crown-tm-0 { border-left: 3px solid #38bdf8; padding-left: 7px; }
+.cfield.crown-tm-1 { border-left: 3px solid #fb7185; padding-left: 7px; }
+.cfield.crown-tm-2 { border-left: 3px solid #4ade80; padding-left: 7px; }
+.cfield { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #cbd5e1; min-width: 0; }
 .cfield select:disabled { opacity: 0.45; cursor: not-allowed; }
 .csec { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.1); }
 .csec-title { font-size: 12.5px; font-weight: 800; color: var(--gold); margin-bottom: 8px; }
-.cfoot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.cfoot {
+  position: sticky; bottom: 0; z-index: 6;
+  display: flex; justify-content: flex-end; gap: 10px;
+  margin: 16px -24px 0; padding: 12px 24px 16px;
+  background: #0c1525;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 -10px 24px rgba(7, 13, 26, 0.72);
+}
+#customModal .modal-panel,
+#settingsModal .modal-panel,
+#onlineModal .modal-panel,
+#bpModal .modal-panel,
+#alertModal .modal-panel { padding-bottom: 0; }
+#olLobbyView { padding-bottom: 18px; }
+#customModal .modal-panel { width: 840px; }
+.cm-quick-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
 .cfield-check {
   display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 10px;
   border-radius: 8px; border: 1px solid rgba(56, 189, 248, 0.24); background: rgba(56, 189, 248, 0.08);
@@ -510,10 +646,11 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 .quota-chip {
   flex: 1; min-width: 130px; padding: 7px 10px; border-radius: 10px;
   background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.2);
-  font-size: 11.5px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center;
+  font-size: 11.5px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 6px;
   font-variant-numeric: tabular-nums;
 }
-.quota-chip b { color: #38bdf8; font-size: 13px; }
+.quota-chip span { white-space: nowrap; flex-shrink: 0; }
+.quota-chip b { color: #38bdf8; font-size: 12.5px; white-space: nowrap; text-align: right; }
 .quota-chip.warn b { color: #fb7185; }
 .room-list { display: flex; flex-direction: column; gap: 8px; max-height: 210px; overflow-y: auto; }
 .room-sec-hdr {
@@ -538,6 +675,7 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 }
 .rm-tm-a { color: #7dd3fc; font-weight: 700; }
 .rm-tm-b { color: #fda4af; font-weight: 700; }
+.rm-tm-c { color: #6ee7b7; font-weight: 700; }
 .rm-tm-vs { color: #64748b; font-weight: 800; font-size: 10.5px; }
 .rm-bot-tag { opacity: 0.78; font-weight: 500; }
 .live-dot {
@@ -554,9 +692,36 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   border-radius: 9px; background: rgba(15, 23, 42, 0.42); border: 1px dashed rgba(148, 163, 184, 0.18);
 }
 .room-teams {
-  display: grid; grid-template-columns: 1fr 42px 1fr; gap: 10px; align-items: stretch; margin-top: 10px;
+  display: grid; grid-template-columns: 1fr 96px 1fr; gap: 10px; align-items: stretch; margin-top: 10px;
 }
-@media (max-width: 720px) { .room-teams { grid-template-columns: 1fr; } .room-vs { display: none; } }
+.room-teams.three-teams { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.room-teams.three-teams .room-vs { display: none; }
+@media (max-width: 720px) {
+  .room-teams, .room-teams.three-teams { grid-template-columns: 1fr; }
+  .room-vs { flex-direction: row; padding: 2px 0; }
+  .room-vs-label { display: none; }
+}
+.ol-room-hdr {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  margin-bottom: 8px;
+}
+.ol-room-hdr-info {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 6px; min-width: 0; flex: 1;
+}
+.ol-room-hdr-info .bdg { max-width: 100%; white-space: normal; line-height: 1.35; word-break: break-word; }
+#olHostControls {
+  align-items: center; gap: 6px 8px; flex-wrap: wrap;
+  padding: 8px 10px; border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 8px; font-size: 12px;
+}
+#olHostControls .cfield,
+#olHostControls label {
+  display: inline-flex; flex-direction: row; align-items: center; gap: 5px;
+  white-space: nowrap; font-size: 12px; color: #cbd5e1; margin: 0;
+}
+#olHostControls .hx-select-btn.compact { min-height: 28px; max-width: 148px; }
+#olHostControls .btn { min-height: 28px; padding: 3px 9px; font-size: 11.5px; }
 .team-col { display: flex; flex-direction: column; gap: 7px; }
 .team-col-hdr {
   display: flex; justify-content: space-between; align-items: center;
@@ -564,17 +729,49 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 }
 .team-col-hdr.A { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
 .team-col-hdr.B { background: rgba(251, 113, 133, 0.16); color: #fda4af; border: 1px solid rgba(251, 113, 133, 0.35); }
+.team-col-hdr.C { background: rgba(52, 211, 153, 0.16); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.35); }
 .room-vs {
-  display: flex; align-items: center; justify-content: center;
-  font-weight: 900; font-size: 15px; color: var(--gold); opacity: 0.85;
+  display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  padding-top: 34px; gap: 8px;
+}
+.room-vs-label {
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  font-weight: 900; font-size: 16px; color: var(--gold); opacity: 0.85;
+}
+.unified-fill-pill {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  min-height: 48px; width: 100%; padding: 5px 4px; border-radius: 9px; text-align: center;
+  background: rgba(15, 23, 42, 0.82); border: 1px dashed rgba(148, 163, 184, 0.38);
+  color: #cbd5e1; font-size: 10.5px; font-weight: 800; line-height: 1.2; cursor: pointer; user-select: none;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
+}
+.unified-fill-pill input { accent-color: #facc15; width: 14px; height: 14px; margin: 0; }
+.unified-fill-pill.active {
+  border-style: solid; border-color: rgba(250, 204, 21, 0.72);
+  background: rgba(234, 179, 8, 0.16); color: #fef08a;
+}
+.unified-fill-pill.readonly { cursor: default; opacity: 0.82; }
+@media (max-width: 720px) {
+  .unified-fill-pill {
+    flex-direction: row; min-height: 36px; padding: 6px 12px; gap: 7px; font-size: 12px;
+  }
+  .unified-fill-pill br { display: none; }
+}
+.crown-unified-bar {
+  margin-top: 8px;
 }
 .seat-box {
   display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
   padding: 8px 10px; border-radius: 10px; background: rgba(15, 23, 42, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.12); font-size: 12px; min-height: 46px;
 }
+.seat-box.unified-fill {
+  border-color: rgba(250, 204, 21, 0.45);
+  background: rgba(234, 179, 8, 0.08);
+}
 .seat-box.teamA { border-left: 3px solid var(--teamA); }
 .seat-box.teamB { border-left: 3px solid var(--teamB); }
+.seat-box.teamC { border-left: 3px solid var(--teamC); }
 .seat-box.mine { border-color: var(--gold); background: rgba(234, 179, 8, 0.12); }
 .seat-actions { display: flex; align-items: center; gap: 4px; }
 .seat-actions select { padding: 3px 5px; font-size: 11px; max-width: 120px; }
@@ -587,7 +784,8 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 
 /* BP 弹窗与天梯表 */
 .bp-team-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
-@media (max-width: 680px) { .bp-team-grid { grid-template-columns: 1fr; } }
+.bp-team-grid.three-teams { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 680px) { .bp-team-grid, .bp-team-grid.three-teams { grid-template-columns: 1fr; } }
 .bp-card {
   padding: 9px 11px; border-radius: 10px; background: rgba(15, 23, 42, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.14); margin-bottom: 7px; cursor: pointer;
@@ -600,6 +798,60 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 .bp-bar > i { display: block; height: 100%; background: linear-gradient(90deg, #38bdf8, #facc15); transition: width 0.2s linear; }
 .lb-tabs { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .lb-tabs .btn[aria-pressed="true"] { border-color: #38bdf8; color: #bae6fd; background: rgba(56, 189, 248, 0.18); }
+.profile-link { cursor:pointer; font:inherit; border:0; background:none; padding:0; color:#93d9ff; text-decoration:underline; text-underline-offset:3px }
+#playerProfile {
+  color: var(--text); box-sizing: border-box; font-size: 13px; font-variant-numeric: tabular-nums;
+  overscroll-behavior: contain; width: 820px;
+}
+#playerProfile::backdrop { background: rgba(2,6,15,.76); backdrop-filter: blur(4px); }
+#playerProfile form { margin: 0; }
+#playerProfile .lb-tabs { margin: 0; }
+#playerProfile :is(.csec-title,.profile-line) {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 5px 12px;
+}
+#playerProfile .csec-title { margin: 14px 0 7px; font-size: 13px; }
+#playerProfile .profile-sub, #profileStatus, #profileEmpty { color: #a6b6cc; font-size: 12px; font-weight: 400; line-height: 1.55; }
+#profileStatus:empty { display: none; }
+#playerProfile .profile-box, #profileMetrics > div {
+  background: #0b1324; border: 1px solid var(--border); border-radius: 10px;
+}
+#profileCareer { padding: 10px 14px; display: grid; grid-template-columns: 1fr 2fr; gap: 18px; align-items: center; }
+#profileElo { font-size: 25px; color: var(--gold); margin: 0 7px; }
+#profileSplit { display: flex; height: 5px; border-radius: 4px; overflow: hidden; background: #263650; margin: 6px 0; }
+#profileSplit span { min-width: 0; }
+#playerProfile .profile-win { color: #6ee7b7; }
+#playerProfile .profile-loss { color: #fda4af; }
+#profileLifetime, #profileMetrics { display: grid; grid-template-columns: 1fr 1fr 1.45fr 1fr; text-align: center; }
+#profileLifetime { border-top: 1px solid var(--border); padding: 10px 0; }
+#profileLifetime > div + div { border-left: 1px solid var(--border); }
+#profileLifetime strong, #profileMetrics strong { display: block; color: #f1f5f9; font-size: 16px; line-height: 1.5; }
+#profileMetrics { gap: 8px; }
+#profileMetrics > div { padding: 8px 4px; }
+#profileMetrics strong { font-size: 20px; }
+#profileMetrics > div:first-child { background: rgba(56,189,248,.08); border-color: rgba(56,189,248,.34); }
+#profileMetrics > div:first-child strong { color: #7dd3fc; }
+#profileMetrics > div:nth-child(3) strong { font-size: 16px; line-height: 30px; }
+#playerProfile .st-tbl :is(td,th):not(:first-child) { text-align: right; }
+#playerProfile .st-tbl td { padding: 7px 12px; white-space: nowrap; }
+#playerProfile .st-tbl th { padding: 7px 12px; background: #101c31; }
+#playerProfile .profile-role td { color: #9fb6d2; font-size: 12px; }
+#playerProfile .profile-role td:first-child { padding-left: 24px; }
+#playerProfile .profile-rating { color: #bae6fd; font-weight: 700; }
+#profileRecent { max-height: 245px; overflow: auto; scrollbar-width: thin; scrollbar-color: #3a506c transparent; }
+#profileRecent th { position: sticky; top: 0; }
+#profileNote { margin: 6px 0 0; }
+#profileNote summary { cursor: pointer; width: fit-content; }
+@media(max-width:620px) {
+  #profileCareer { padding: 9px; grid-template-columns: auto 1fr; gap: 12px; }
+  #profileElo { display: block; margin: 0; font-size: 21px; }
+  #profileLifetime, #profileMetrics { grid-template-columns: repeat(2,1fr); gap: 6px; }
+  #profileLifetime > div:nth-child(3) { border-left: 0; }
+  #profileLifetime strong { font-size: 14px; }
+  #profileMetrics > div { padding: 5px 2px; }
+  #playerProfile .st-tbl :is(td,th) { padding: 7px 4px; font-size: 11px; letter-spacing: 0; }
+  #playerProfile .profile-role td:first-child { padding-left: 9px; }
+  #profileRecent td:first-child { white-space: normal; width: 40px; }
+}
 .home-player-pill {
   display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; margin-bottom: 14px;
   border-radius: 999px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14);
@@ -646,6 +898,11 @@ select, input[type="text"], input[type="number"], input[type="url"] {
   border-color: rgba(251, 113, 133, 0.34); background: rgba(251, 113, 133, 0.09); color: #ffe4e6;
 }
 .team-replace-row .cfield-check.team-b input { accent-color: #fb7185; }
+.team-replace-row .cfield-check.team-c {
+  border-color: rgba(52, 211, 153, 0.34); background: rgba(52, 211, 153, 0.09); color: #d1fae5;
+}
+.team-replace-row .cfield-check.team-c input { accent-color: #34d399; }
+.cgrid.three-teams { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
 /* 玩法教程弹窗：参照基础/高级统计面板视觉语言 */
 #tutorialModal.on { animation: stats-fade-in 0.24s ease-out both; }
@@ -733,11 +990,16 @@ select, input[type="text"], input[type="number"], input[type="url"] {
 }
 .tut-card-body { padding: 12px 14px; }
 .tut-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.tut-mode-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 860px) { .tut-mode-grid { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { .tut-grid { grid-template-columns: 1fr; } }
 .tut-box {
   padding: 10px 12px; border-radius: 10px;
   background: rgba(15, 23, 42, 0.66); border: 1px solid rgba(255, 255, 255, 0.08);
 }
+.tut-box.mode-classic { border-top: 2px solid rgba(56, 189, 248, 0.72); }
+.tut-box.mode-payload { border-top: 2px solid rgba(250, 204, 21, 0.72); }
+.tut-box.mode-crown { border-top: 2px solid rgba(52, 211, 153, 0.72); }
 .tut-box-hdr {
   display: flex; align-items: center; gap: 7px; margin-bottom: 6px;
   font-size: 12.5px; font-weight: 800; color: #f1f5f9;
@@ -915,6 +1177,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 }
 .st-team-hdr.A { background: rgba(37, 99, 235, 0.22); color: #93c5fd; }
 .st-team-hdr.B { background: rgba(225, 29, 72, 0.22); color: #fda4af; }
+.st-team-hdr.C { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
 .st-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .st-tbl th {
   text-align: left; padding: 7px 10px; color: #94a3b8; font-weight: 700; font-size: 11.5px;
@@ -928,14 +1191,37 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 .st-tbl td.num, .st-tbl th.num { text-align: right; }
 .st-kda { white-space: nowrap; font-weight: 700; letter-spacing: 0.2px; }
 .st-team-sum { white-space: nowrap; font-size: 12px; font-weight: 600; opacity: 0.92; }
+.st-name-cell { white-space: nowrap; }
+.st-lo-cell { white-space: nowrap; color: #94a3b8; }
+.st-seat {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 24px; margin-right: 6px; padding: 1px 5px; border-radius: 5px;
+  font-size: 10.5px; font-weight: 800; vertical-align: middle;
+}
+.st-seat.A { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
+.st-seat.B { background: rgba(251, 113, 133, 0.18); color: #fda4af; border: 1px solid rgba(251, 113, 133, 0.35); }
+.st-seat.C { background: rgba(52, 211, 153, 0.18); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.35); }
 .st-mvp {
-  display: inline-block; margin-left: 6px; padding: 1px 5px; border-radius: 4px;
-  background: linear-gradient(135deg, #f59e0b, #facc15); color: #0b1020; font-size: 10px; font-weight: 900;
+  display: inline-block; margin-left: 5px; padding: 0 4px; border-radius: 4px;
+  background: linear-gradient(135deg, #f59e0b, #facc15); color: #0b1020; font-size: 9.5px; font-weight: 900;
+  vertical-align: middle; line-height: 1.45;
 }
 .st-barwrap { display: flex; flex-direction: column; gap: 3px; min-width: 96px; }
 .st-bar { height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
 .st-bar > i { display: block; height: 100%; border-radius: 3px; }
 .st-cc-sub { font-size: 10.5px; color: #94a3b8; }
+.payload-stats-tabs {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 4px 0 12px; font-size: 12px; color: #bac9df;
+}
+.payload-stats-tabs .btn { padding: 5px 11px; font-size: 12px; }
+.payload-stats-tabs button:disabled {
+  border-color: #38bdf8; color: #bae6fd; background: #133756; opacity: 1; font-weight: 800;
+}
+.payload-stats-tabs.bo3-tabs button:disabled {
+  border-color: #facc15; color: #fef08a; background: rgba(234, 179, 8, 0.22);
+}
+.payload-stats-tabs .tab-hint { font-size: 11.5px; color: #94a3b8; margin-left: 4px; }
 
 #statsBody h4 {
   display: flex; align-items: center; gap: 8px; margin: 18px 0 8px;
@@ -1010,6 +1296,7 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 }
 .seat-pill.tmA { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
 .seat-pill.tmB { background: rgba(251, 113, 133, 0.18); color: #fda4af; border: 1px solid rgba(251, 113, 133, 0.35); }
+.seat-pill.tmC { background: rgba(52, 211, 153, 0.18); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.35); }
 .st-tbl tr.team-sep td { border-top: 2px solid rgba(148, 163, 184, 0.28); }
 .num-zero { color: #64748b; opacity: 0.72; }
 .num-hi { color: #fde68a; font-weight: 800; }
@@ -1196,6 +1483,64 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
 }
 #mActiveCancelBtn small { font-size: 9px; font-weight: 800; opacity: 0.95; }
 #mActiveCancelBtn.on { display: flex; }
+/* 移动端条件显示设施交互按钮（默认居中下方） */
+#mInteractBtn {
+  position: fixed; left: 50%; bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
+  transform: translateX(-50%); width: 84px; height: 84px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, rgba(245, 158, 11, 0.92), rgba(180, 83, 9, 0.92));
+  border: 2.5px solid #fef08a; color: #fff; font-weight: 900; font-size: 12px;
+  display: none; flex-direction: column; align-items: center; justify-content: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 18px rgba(250, 204, 21, 0.45);
+  z-index: 42; pointer-events: auto; touch-action: none; overflow: hidden; user-select: none;
+}
+#mInteractBtn.on { display: flex; }
+#mInteractBtn.cooling {
+  background: rgba(51, 65, 85, 0.85); border-color: #94a3b8; color: #cbd5e1; box-shadow: none;
+}
+#mInteractBtn.holding { border-color: #42ffd1; box-shadow: 0 0 22px rgba(66, 255, 209, 0.7); }
+#mInteractFill {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 0%;
+  background: rgba(66, 255, 209, 0.42); pointer-events: none; transition: height 0.05s linear;
+}
+#mInteractBtn span { position: relative; z-index: 2; text-align: center; line-height: 1.2; padding: 0 6px; }
+
+/* PC 设施交互范围提示条 */
+#facilityPrompt {
+  position: fixed; left: 50%; bottom: 138px; transform: translateX(-50%);
+  display: none; flex-direction: column; align-items: center; gap: 4px;
+  background: rgba(12, 18, 32, 0.92); border: 1.5px solid #f59e0b; border-radius: 10px;
+  padding: 7px 16px; color: #fef3c7; font-size: 13px; font-weight: 800; z-index: 41;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5); pointer-events: none; min-width: 210px;
+}
+#facilityPrompt.on { display: flex; }
+#facilityPromptBar {
+  width: 100%; height: 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.14); overflow: hidden;
+}
+#facilityPromptFill { width: 0%; height: 100%; background: #42ffd1; transition: width 0.05s linear; }
+
+/* 2D 迫击炮全图战术瞄准盘 */
+#mortarAimOverlay {
+  position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
+  background: rgba(5, 10, 20, 0.56); z-index: 55; pointer-events: none; user-select: none;
+}
+#mortarAimOverlay.on { display: flex; }
+#mortarAimCard {
+  pointer-events: auto; background: rgba(10, 16, 30, 0.94); border: 1.5px solid rgba(250, 204, 21, 0.72);
+  border-radius: 14px; padding: 10px 14px; box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65);
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+}
+#mortarAimTitle { font-size: 14px; font-weight: 800; color: #fde047; }
+#mortarAimHint { font-size: 12px; color: #cbd5e1; }
+#mortarMapCanvas {
+  width: min(460px, 84vw); height: min(398px, 66vh); border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.35); cursor: crosshair; display: block;
+}
+#mortarAimCancel {
+  display: none; align-items: center; justify-content: center; margin-top: 4px;
+  padding: 6px 20px; border-radius: 999px; background: rgba(239, 68, 68, 0.25);
+  border: 1.5px solid #f87171; color: #fecaca; font-weight: 800; font-size: 12px;
+}
+#mortarAimCancel.active { background: rgba(239, 68, 68, 0.85); color: #fff; }
 
 #mStatusPill {
   display: none; position: fixed; left: 50%;
@@ -1296,7 +1641,13 @@ body.render-mode .round-end-bar .re-progress > i { transition: none; }
   top: max(6px, env(safe-area-inset-top, 0px));
   display: flex; gap: 4px; pointer-events: auto; z-index: 31;
 }
-#mUtilBtns .btn { padding: 4px 8px; font-size: 11px; min-height: 30px; border-radius: 8px; }
+#mUtilBtns .btn {
+  padding: 4px 8px; font-size: 11px; min-height: 30px; border-radius: 8px;
+  background: rgba(11, 19, 34, 0.86); border-color: rgba(186, 230, 253, 0.32);
+  color: #f1f5f9; box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
+}
+#mUtilBtns .btn:hover { background: rgba(19, 32, 56, 0.94); }
+#mUtilBtns .btn.danger { background: rgba(220, 38, 38, 0.9); border-color: rgba(248, 113, 113, 0.72); color: #fff; }
 
 /* 设置弹窗 PC/移动端专属显隐 */
 body.touch-controls .pc-only-setting { display: none !important; }
@@ -1355,9 +1706,18 @@ body.is-mobile .home-sub-row .btn { min-width: 112px; padding: 9px 10px; font-si
 body.is-mobile .modal-panel,
 body.is-mobile #statsModal .panel {
   width: 96vw !important; max-width: 96vw !important;
-  max-height: 92dvh; padding: 14px 14px; border-radius: 14px;
+  max-height: 92dvh; border-radius: 14px;
 }
-body.is-mobile .modal-head h3, body.is-mobile .st-head h3 { font-size: 16px; }
+body.is-mobile .modal-panel { padding: 0 14px 14px; }
+body.is-mobile #customModal .modal-panel,
+body.is-mobile #settingsModal .modal-panel,
+body.is-mobile #onlineModal .modal-panel,
+body.is-mobile #bpModal .modal-panel,
+body.is-mobile #alertModal .modal-panel { padding-bottom: 0; }
+body.is-mobile .modal-head { margin: 0 -14px 10px; padding: 11px 14px 10px; }
+body.is-mobile .cfoot { margin: 12px -14px 0; padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); }
+body.is-mobile #statsModal .panel { padding: 10px 12px; }
+body.is-mobile .modal-head h3, body.is-mobile .st-head h3 { font-size: 15.5px; }
 body.is-mobile .btn { min-height: 36px; }
 body.is-mobile select,
 body.is-mobile input[type="text"],
@@ -1377,9 +1737,10 @@ body.is-mobile #topbar .scorebox { min-width: 62px; padding: 2px 7px; }
 body.is-mobile #topbar .scorebox .mainscore { font-size: 15px; gap: 4px; }
 body.is-mobile #topbar .scorebox .sep { font-size: 12px; }
 body.is-mobile #topbar .scorebox .zonescore { font-size: 9px; }
-body.is-mobile #topbar .clock { min-width: 56px; padding: 0 7px; }
-body.is-mobile #topbar .clock .t { font-size: 10.5px; }
-body.is-mobile #topbar .clock .t small { display: none; }
+body.is-mobile #topbar .clock { min-width: 68px; padding: 0 7px; }
+body.is-mobile #topbar .clock .t { font-size: 10.5px; white-space: nowrap; }
+body.is-mobile #topbar .clock .t small { font-size: 9.5px; margin-left: 2px; }
+body.is-mobile #topbar .clock .t .clk-unit { display: none; }
 body.is-mobile #zoneBadge { padding: 0 7px; font-size: 10px; }
 
 body.is-mobile #killbar {
@@ -1391,6 +1752,15 @@ body.is-mobile #topbarRestore {
 }
 body.is-mobile #killbar .krow { font-size: 10px; gap: 7px; }
 body.is-mobile #killbar .ksrow { display: none; }
+body.is-mobile #topbar .role-tag { font-size: 9px; padding: 1px 4px; }
+body.is-mobile #payloadBar { min-width: 0; width: min(350px, calc(100vw - 24px)); }
+body.is-mobile #payloadBar .pbar-cols { gap: 5px; }
+body.is-mobile #payloadBar .pcol { min-width: 0; padding: 2px 5px; }
+body.is-mobile #payloadBar .pcol-head { font-size: 9.5px; gap: 4px; }
+body.is-mobile #payloadBar .pbar-mid { font-size: 9.5px; }
+body.is-mobile #payloadBar .pbar-mid small { font-size: 8.5px; }
+body.is-mobile #crownCBar { min-width: 0; }
+body.is-mobile #crownCBar .crow-holds { font-size: 10px; gap: 6px; }
 
 body.is-mobile #feed {
   right: auto; left: max(8px, env(safe-area-inset-left));
@@ -1448,6 +1818,583 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
   body.is-mobile #mJoyKnob { width: 42px; height: 42px; }
   body.is-mobile #mVitalsBar { width: 158px; bottom: max(6px, env(safe-area-inset-bottom)); }
 }
+
+/* 推车炮台瞄准程序配置 */
+.turret-box {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+}
+.turret-box-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.turret-box-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #7dd3fc;
+}
+.turret-box-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.turret-box-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.turret-box-row select {
+  flex: 1 1 240px;
+  min-width: 190px;
+}
+.turret-desc {
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
+  background: rgba(2, 6, 23, 0.45);
+  border-left: 2px solid #38bdf8;
+  padding: 5px 8px;
+  border-radius: 4px;
+}
+.turret-status {
+  margin-top: 5px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+.turret-status.err { color: #fca5a5; }
+.turret-status.ok { color: #86efac; }
+
+/* 3D 实时配装小人预览 */
+.loadout-with-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 216px;
+  gap: 12px;
+  align-items: stretch;
+}
+.preview3d-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 11px;
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.92), rgba(7, 12, 26, 0.96));
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  overflow: hidden;
+  min-height: 224px;
+}
+.preview3d-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px 8px;
+  background: rgba(15, 23, 42, 0.85);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  font-size: 11px;
+  color: #94a3b8;
+}
+.preview3d-tabs {
+  display: inline-flex;
+  gap: 3px;
+}
+.preview3d-tab {
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.preview3d-tab[aria-pressed="true"] {
+  background: rgba(14, 165, 233, 0.26);
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #e0f2fe;
+}
+.preview3d-host {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 168px;
+  cursor: grab;
+  user-select: none;
+  touch-action: pan-y;
+}
+.preview3d-host:active { cursor: grabbing; }
+.preview3d-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  font-size: 10.5px;
+  color: #94a3b8;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+/* 教程 3D 交互实时演武场 */
+.tut3d-card {
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.88), rgba(8, 14, 29, 0.94));
+  overflow: hidden;
+}
+.tut3d-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  background: rgba(15, 23, 42, 0.9);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+.tut3d-groups {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.tut3d-groups .btn {
+  padding: 3px 9px;
+  font-size: 11.5px;
+}
+.tut3d-groups .btn[aria-pressed="true"] {
+  background: rgba(14, 165, 233, 0.28);
+  border-color: rgba(56, 189, 248, 0.75);
+  color: #e0f2fe;
+}
+.tut3d-shell {
+  display: grid;
+  grid-template-columns: 235px minmax(0, 1fr);
+  min-height: 330px;
+}
+.tut3d-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  max-height: 365px;
+  overflow-y: auto;
+  border-right: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(2, 6, 23, 0.32);
+}
+.tut3d-item {
+  text-align: left;
+  background: rgba(30, 41, 59, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  padding: 6px 8px;
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: border-color .14s, background .14s;
+}
+.tut3d-item:hover {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(30, 41, 59, 0.85);
+}
+.tut3d-item.active {
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.25);
+}
+.tut3d-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.tut3d-item-sub {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+.tut3d-stage-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.tut3d-stage-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 245px;
+  background: radial-gradient(circle at 50% 35%, rgba(14, 165, 233, 0.14), rgba(2, 6, 23, 0.92));
+  overflow: hidden;
+}
+.tut3d-host {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+  user-select: none;
+  touch-action: pan-y;
+}
+.tut3d-host:active { cursor: grabbing; }
+.tut3d-callouts {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.tut3d-callout {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #e0f2fe;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+.tut3d-callout.gold { border-color: rgba(250, 204, 21, 0.8); color: #fef08a; }
+.tut3d-callout.ok { border-color: rgba(74, 222, 128, 0.8); color: #bbf7d0; }
+.tut3d-callout.warn { border-color: rgba(251, 146, 60, 0.85); color: #fed7aa; }
+.tut3d-callout.bad { border-color: rgba(248, 113, 113, 0.85); color: #fecaca; }
+.tut3d-hpbar {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  width: 64px;
+  pointer-events: none;
+  text-align: center;
+}
+.tut3d-hpbar-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #f8fafc;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  margin-bottom: 1px;
+  white-space: nowrap;
+}
+.tut3d-hpbar-track {
+  position: relative;
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  overflow: hidden;
+  display: flex;
+}
+.tut3d-hpbar-hp {
+  height: 100%;
+  transition: width 60ms linear;
+}
+.tut3d-hpbar-hp.t0 { background: linear-gradient(90deg, #2563eb, #38bdf8); }
+.tut3d-hpbar-hp.t1 { background: linear-gradient(90deg, #e11d48, #fb7185); }
+.tut3d-hpbar-hp.t2 { background: linear-gradient(90deg, #16a34a, #4ade80); }
+.tut3d-hpbar-sh {
+  height: 100%;
+  background: #7dd3fc;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+  transition: width 60ms linear;
+}
+.tut3d-prog {
+  height: 3px;
+  background: rgba(148, 163, 184, 0.2);
+}
+.tut3d-prog > i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #38bdf8, #facc15);
+}
+.tut3d-info {
+  padding: 9px 12px;
+  background: rgba(15, 23, 42, 0.84);
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+.tut3d-info-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tut3d-info-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.tut3d-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.tut3d-controls .btn {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.tut3d-summary {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+
+@media (max-width: 760px) {
+  .loadout-with-preview { grid-template-columns: 1fr; }
+  .preview3d-card { min-height: 156px; order: -1; }
+  .preview3d-host { min-height: 118px; }
+  .tut3d-shell { grid-template-columns: 1fr; }
+  .tut3d-list { max-height: 155px; border-right: none; border-bottom: 1px solid rgba(148, 163, 184, 0.14); }
+  .tut3d-stage-wrap { min-height: 225px; }
+}
+
+/* ---------------- 自定义暗色胶囊选框 / 底部抽屉 / 移动端大厅手风琴 ---------------- */
+select.hx-native-hidden {
+  position: absolute !important; width: 1px !important; height: 1px !important;
+  opacity: 0 !important; pointer-events: none !important; margin: 0 !important; padding: 0 !important;
+}
+.hx-pills {
+  display: flex; flex-wrap: nowrap; gap: 3px; padding: 3px;
+  border-radius: 10px; background: rgba(7, 13, 26, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  min-width: 0;
+}
+.hx-pills.is-disabled { opacity: 0.48; pointer-events: none; }
+.hx-pill {
+  flex: 1 1 0; min-width: 0;
+  padding: 6px 6px; border-radius: 7px; border: 1px solid transparent;
+  background: transparent; color: #94a3b8;
+  font-size: 12px; font-weight: 700; line-height: 1.2;
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: background 0.12s, color 0.12s, border-color 0.12s, transform 0.08s;
+}
+.hx-pill:hover:not(:disabled) { color: #e2e8f0; background: rgba(255, 255, 255, 0.06); }
+.hx-pill:active:not(:disabled) { transform: scale(0.97); }
+.hx-pill.active {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.3), rgba(37, 99, 235, 0.28));
+  border-color: rgba(56, 189, 248, 0.72); color: #f0f9ff;
+  box-shadow: 0 2px 10px rgba(14, 165, 233, 0.22);
+}
+.hx-pills-mode .hx-pill.active {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.34), rgba(14, 165, 233, 0.24));
+  border-color: #38bdf8; color: #ffffff;
+}
+.hx-pill:disabled { opacity: 0.35; cursor: not-allowed; }
+
+.hx-select-btn {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; min-height: 34px; padding: 6px 10px; border-radius: 9px;
+  background: #0b1324; color: #f1f5f9;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  font-size: 12.5px; font-weight: 600; cursor: pointer; text-align: left;
+  transition: border-color 0.12s, background 0.12s, box-shadow 0.12s;
+}
+.hx-select-btn:hover:not(:disabled) { border-color: rgba(56, 189, 248, 0.58); background: #101b33; }
+.hx-select-btn.is-open { border-color: #38bdf8; background: #111f3a; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18); }
+.hx-select-btn.is-open .hx-sel-arr { transform: rotate(180deg); }
+.hx-select-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.hx-select-btn.compact { min-height: 28px; padding: 3px 8px; font-size: 11.5px; width: auto; max-width: 160px; }
+.hx-select-btn .hx-sel-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hx-select-btn .hx-sel-arr { color: #7dd3fc; font-size: 11px; flex-shrink: 0; opacity: 0.85; transition: transform 0.14s ease; }
+
+/* 席位色块直选网格（蓝/红/绿/观战，一点即切，零弹窗） */
+.hx-seat-grid {
+  display: flex; flex-wrap: nowrap; gap: 4px; padding: 3px;
+  border-radius: 10px; background: rgba(7, 13, 26, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+.hx-seat-grid.is-disabled { opacity: 0.48; pointer-events: none; }
+.hx-seat-chip {
+  flex: 1 1 0; min-width: 0; padding: 6px 2px; border-radius: 7px;
+  border: 1px solid transparent; background: transparent;
+  font-size: 11.5px; font-weight: 800; cursor: pointer; white-space: nowrap;
+  transition: background 0.12s, border-color 0.12s, color 0.12s, transform 0.08s;
+}
+.hx-seat-chip:active { transform: scale(0.96); }
+.hx-seat-chip.team-a { color: #7dd3fc; }
+.hx-seat-chip.team-b { color: #fda4af; }
+.hx-seat-chip.team-c { color: #6ee7b7; }
+.hx-seat-chip.team-spec { color: #cbd5e1; flex: 1.25 1 0; }
+.hx-seat-chip:hover:not(:disabled) { background: rgba(255, 255, 255, 0.07); }
+.hx-seat-chip.team-a.active { background: rgba(14, 165, 233, 0.28); border-color: #38bdf8; color: #f0f9ff; }
+.hx-seat-chip.team-b.active { background: rgba(225, 29, 72, 0.28); border-color: #fb7185; color: #fff1f2; }
+.hx-seat-chip.team-c.active { background: rgba(22, 163, 74, 0.28); border-color: #4ade80; color: #ecfdf5; }
+.hx-seat-chip.team-spec.active { background: rgba(250, 204, 21, 0.22); border-color: #facc15; color: #fef9c3; }
+
+/* PC 锚定下拉弹层（无全屏黑幕，紧贴按钮下方/上方） + 移动端紧凑 2 列游戏卡片抽屉 */
+.hx-picker-overlay {
+  position: fixed; inset: 0; z-index: 120; display: none;
+}
+.hx-picker-overlay.on { display: block; }
+.hx-picker-overlay.mode-desktop { background: transparent; }
+.hx-picker-overlay.mode-desktop .hx-picker-panel {
+  position: fixed;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: #0e192d;
+  border: 1px solid rgba(56, 189, 248, 0.42); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+}
+.hx-picker-overlay.mode-desktop .hx-picker-head { display: none; }
+.hx-picker-overlay.mode-desktop .hx-picker-search {
+  padding: 6px 6px 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.hx-picker-overlay.mode-desktop .hx-picker-search input {
+  width: 100%; padding: 5px 8px; font-size: 12px; border-radius: 6px;
+}
+.hx-picker-overlay.mode-desktop .hx-picker-list {
+  overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px;
+}
+.hx-pop-opt {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 7px 9px; border-radius: 7px; border: 1px solid transparent;
+  background: transparent; color: #dbeafe; font-size: 12.5px; font-weight: 600;
+  text-align: left; cursor: pointer; transition: background 0.08s, color 0.08s;
+}
+.hx-pop-opt:hover:not(:disabled) { background: rgba(56, 189, 248, 0.14); color: #ffffff; }
+.hx-pop-opt.active { background: rgba(14, 165, 233, 0.24); border-color: rgba(56, 189, 248, 0.5); color: #f0f9ff; font-weight: 800; }
+.hx-pop-opt:disabled { opacity: 0.4; cursor: not-allowed; }
+.hx-opt-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hx-opt-chk { color: #38bdf8; font-weight: 900; font-size: 13px; flex-shrink: 0; }
+
+.hx-picker-grp {
+  font-size: 10.5px; font-weight: 800; color: #facc15; padding: 6px 8px 3px; letter-spacing: 0.4px;
+}
+.hx-picker-empty { padding: 14px; text-align: center; font-size: 12px; color: #64748b; }
+
+/* 移动端紧凑 2 列游戏卡片抽屉（非丑陋系统白底大浮窗，也非单列网页长表） */
+.hx-picker-overlay.mode-mobile {
+  display: none; align-items: flex-end; justify-content: center;
+  background: rgba(3, 8, 18, 0.58); backdrop-filter: blur(3px);
+}
+.hx-picker-overlay.mode-mobile.on { display: flex; }
+.hx-picker-overlay.mode-mobile .hx-picker-panel {
+  width: 100%; max-width: 560px; max-height: 58dvh;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: linear-gradient(180deg, #13223b, #0c1628);
+  border-top: 1.5px solid rgba(56, 189, 248, 0.42);
+  border-radius: 16px 16px 0 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  box-shadow: 0 -14px 40px rgba(0, 0, 0, 0.72);
+}
+.hx-picker-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.hx-picker-title { font-size: 13.5px; font-weight: 800; color: #f8fafc; }
+.hx-picker-close {
+  width: 26px; height: 26px; border-radius: 7px; border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07); color: #cbd5e1; font-size: 12px; font-weight: 800; cursor: pointer;
+}
+.hx-picker-search { padding: 7px 12px 2px; }
+.hx-picker-search input { width: 100%; padding: 6px 10px; font-size: 12.5px; border-radius: 8px; }
+.hx-picker-overlay.mode-mobile .hx-picker-list {
+  overflow-y: auto; padding: 8px 12px 12px; -webkit-overflow-scrolling: touch;
+}
+.hx-card-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
+}
+.hx-card-opt {
+  display: flex; flex-direction: column; justify-content: center; gap: 2px;
+  min-height: 44px; padding: 7px 10px; border-radius: 10px; text-align: left;
+  background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(148, 163, 184, 0.18);
+  color: #e2e8f0; cursor: pointer; transition: background 0.1s, border-color 0.1s, transform 0.08s;
+}
+.hx-card-opt:active:not(:disabled) { transform: scale(0.97); }
+.hx-card-opt.active {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(37, 99, 235, 0.24));
+  border-color: #38bdf8; color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.28) inset;
+}
+.hx-card-opt:disabled { opacity: 0.38; cursor: not-allowed; }
+.hx-card-title { font-size: 12.5px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hx-card-sub { font-size: 10.5px; font-weight: 600; color: #94a3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hx-card-opt.active .hx-card-sub { color: #bae6fd; }
+
+/* 移动端手风琴抽屉：桌面端始终平铺展开，零额外点击 */
+.hx-drawer-hd { display: none; }
+.hx-drawer-body { display: block; }
+
+@media (max-width: 760px), (max-height: 480px) {
+  .modal-panel { width: 96vw !important; max-width: 96vw !important; padding: 0 14px 14px; border-radius: 14px; }
+  #customModal .modal-panel,
+  #settingsModal .modal-panel,
+  #onlineModal .modal-panel,
+  #bpModal .modal-panel,
+  #alertModal .modal-panel { padding-bottom: 0; }
+  .modal-head { margin: 0 -14px 10px; padding: 10px 14px 9px; }
+  .modal-head h3 { font-size: 15px; }
+  .modal-head-actions { gap: 5px; }
+  .modal-head-actions .btn { padding: 5px 9px; font-size: 11.5px; min-height: 30px; }
+  .modal-head-actions .mh-hide-sm { display: none; }
+  .cfoot {
+    margin: 12px -14px 0; padding: 9px 14px calc(9px + env(safe-area-inset-bottom, 0px));
+  }
+  .quota-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .quota-chip { min-width: 0; padding: 6px 8px; font-size: 11px; }
+  .quota-chip b { font-size: 11.5px; }
+  .ol-room-hdr { flex-wrap: nowrap; }
+  #btnOlLeave { flex-shrink: 0; padding: 5px 10px; font-size: 12px; min-height: 32px; }
+  .cfoot .btn.primary, .cfoot .btn.ready-go { flex: 1; }
+  .cm-quick-row { grid-template-columns: 1fr; gap: 8px; }
+  .loadout-with-preview .cgrid3 { grid-template-columns: 1fr; gap: 7px; }
+  .hx-pill { padding: 7px 4px; font-size: 12px; }
+  .hx-select-btn { min-height: 36px; font-size: 13px; }
+
+  /* 手游式大厅手风琴抽屉：一屏概览 + 点开微调 */
+  .hx-drawer {
+    margin-top: 10px; padding: 0 !important;
+    border: 1px solid rgba(148, 163, 184, 0.2) !important;
+    border-radius: 12px; background: rgba(10, 18, 34, 0.62); overflow: hidden;
+    scroll-margin-top: 56px; scroll-margin-bottom: 72px;
+  }
+  .hx-drawer-hd {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    width: 100%; padding: 11px 12px; border: none; background: transparent;
+    color: #f1f5f9; font-size: 13px; font-weight: 800; cursor: pointer; text-align: left;
+  }
+  .hx-drawer-hd:active { background: rgba(255, 255, 255, 0.05); }
+  .hx-drawer-title { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .hx-drawer-sum {
+    flex: 1; min-width: 0; text-align: right; font-size: 11.5px; font-weight: 600;
+    color: #7dd3fc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .hx-chev {
+    width: 8px; height: 8px; flex-shrink: 0;
+    border-right: 2px solid #94a3b8; border-bottom: 2px solid #94a3b8;
+    transform: rotate(45deg); transition: transform 0.16s ease; margin-top: -2px;
+  }
+  .hx-drawer.is-open .hx-chev { transform: rotate(-135deg); margin-top: 3px; border-color: #38bdf8; }
+  .hx-drawer-body { display: none; padding: 2px 12px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07); }
+  .hx-drawer.is-open .hx-drawer-body { display: block; }
+  .hx-drawer-body > .csec-title:first-child { display: none; }
+
+  /* 联机大厅移动端：建房折叠条置顶（单行 42px 不挡视线），房间列表紧跟其后 */
+  #olLobbyView { display: flex; flex-direction: column; }
+  #olLobbyView .ol-sec-create { order: 0; margin-top: 2px; margin-bottom: 6px; }
+  #olLobbyView .ol-sec-join { order: 1; margin-top: 4px; padding-top: 8px; border-top: none; }
+  #olLobbyView .ol-sec-live { order: 2; }
+  #olLobbyView #olLobbyChatMount { order: 3; }
+}
+
+/* 手机横屏（如 844x390）：利用宽屏让 3D 预览和配装并排，同时压缩顶底栏给内容留足视口 */
+@media (max-height: 480px) and (min-width: 600px) {
+  .cm-quick-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .loadout-with-preview { grid-template-columns: minmax(0, 1fr) 176px; }
+  .loadout-with-preview .cgrid3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .preview3d-card { order: 0; min-height: 150px; }
+  .preview3d-host { min-height: 110px; }
+  .modal-head { padding: 7px 14px; margin-bottom: 8px; }
+  .cfoot { padding: 6px 14px; margin-top: 8px; }
+  .cfoot .btn { min-height: 32px; padding: 5px 12px; font-size: 12.5px; }
+  .room-teams { grid-template-columns: 1fr 92px 1fr; }
+  .unified-fill-pill { min-height: 40px; padding: 4px 4px; font-size: 10px; }
+}
 </style>
 </head>
 <body data-screen="home">
@@ -1460,24 +2407,42 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
 
 <!-- 顶部比分条与击杀条 -->
 <div id="topbar" title="局内点击隐藏/显示计分板 · 回放点击切换导播视角">
-  <div class="side L"><div class="chip" style="background:var(--teamA)"></div><div class="tname" id="nameA">蓝方 A 队</div></div>
+  <div class="side L"><div class="chip" style="background:var(--teamA)"></div><div class="tname" id="nameA">蓝方 A 队</div><span class="role-tag atk" id="roleA">攻</span></div>
   <div class="scorebox">
-    <div class="mainscore"><span id="scoreA">0</span><span class="sep">:</span><span id="scoreB">0</span></div>
-    <div class="zonescore">占点 <b id="zoneScoreA">0</b> : <b id="zoneScoreB">0</b></div>
+    <div class="mainscore"><span id="scoreA" class="scA">0</span><span class="sep">:</span><span id="scoreB" class="scB">0</span><span class="sep crown-sep">:</span><span class="scC crown-sc" id="scoreC">0</span></div>
+    <div class="zonescore" id="zoneScoreRow">占点 <b id="zoneScoreA">0</b> : <b id="zoneScoreB">0</b></div>
   </div>
-  <div class="side R"><div class="chip" style="background:var(--teamB)"></div><div class="tname" id="nameB">红方 B 队</div></div>
+  <div class="side R"><div class="chip" style="background:var(--teamB)"></div><div class="tname" id="nameB">红方 B 队</div><span class="role-tag def" id="roleB">守</span></div>
+  <div class="side C"><div class="chip" style="background:var(--teamC)"></div><div class="tname" id="nameC">绿方 C 队</div></div>
   <div class="clock">
-    <div class="t"><span id="clkTick">0</span><small>/ <span id="clkMax">3000</span> 刻</small></div>
+    <div class="t"><span id="clkTick">0</span><small>/ <span id="clkMax">3000</span><span class="clk-unit"> 刻</span></small></div>
     <div class="bar"><i id="clkBar"></i></div>
   </div>
   <div id="zoneBadge"><span id="zoneDot"></span><span id="zoneTxt">占点中立</span></div>
 </div>
 <div id="killbar" title="点击隐藏/显示计分板">
-  <div class="krow"><span class="ka">蓝方击杀 <b id="killsA">0</b></span><span class="vs">⚔</span><span class="kb">红方击杀 <b id="killsB">0</b></span></div>
-  <div class="ksrow"><span>击杀得分 <b class="ka" id="killScoreA">0</b></span><span>·</span><span>击杀得分 <b class="kb" id="killScoreB">0</b></span></div>
+  <div class="classic-sub krow"><span class="ka">蓝方击杀 <b id="killsA">0</b></span><span class="vs">⚔</span><span class="kb">红方击杀 <b id="killsB">0</b></span></div>
+  <div class="classic-sub ksrow"><span>击杀得分 <b class="ka" id="killScoreA">0</b></span><span>·</span><span>击杀得分 <b class="kb" id="killScoreB">0</b></span></div>
+  <div class="mode-sub" id="crownCBar">
+    <div class="crow-holds" id="crownHolds">蓝持冠 0.0s · 红持冠 0.0s · 绿持冠 0.0s</div>
+  </div>
+  <div class="mode-sub" id="payloadBar">
+    <div class="pbar-cols">
+      <div class="pcol" id="pcolA">
+        <div class="pcol-head"><span class="ka">蓝方推车</span><span id="cartValA" class="ka">0 / 1600</span></div>
+        <div class="pbar-track"><div class="pbar-fill A" id="cartFillA"></div></div>
+      </div>
+      <div class="pbar-mid"><span id="payloadHalfLbl">上半场 蓝攻</span><small id="cartState">停滞</small></div>
+      <div class="pcol" id="pcolB">
+        <div class="pcol-head"><span class="kb">红方推车</span><span id="cartValB" class="kb">0 / 1600</span></div>
+        <div class="pbar-track"><div class="pbar-fill B" id="cartFillB"></div></div>
+      </div>
+    </div>
+  </div>
 </div>
 <button id="topbarRestore" type="button" title="点击恢复显示顶部计分板">▼ 显示比分</button>
 <div id="replayBadge">↺ 精彩回放 · 0.5×</div>
+<div id="payloadBanner"><div class="pb-title" id="payloadBannerTitle"></div><div class="pb-sub" id="payloadBannerSub"></div></div>
 
 <!-- 两侧角色状态卡（游玩时默认隐藏，按 Tab 呼出） -->
 <div class="roster" id="rosterA"></div>
@@ -1485,6 +2450,15 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
 <div id="feed"></div>
 <div id="previewHint"></div>
 <div id="targetPickerBar"></div>
+<div id="facilityPrompt"><div id="facilityPromptTxt">按 [F] 交互</div><div id="facilityPromptBar"><div id="facilityPromptFill"></div></div></div>
+<div id="mortarAimOverlay">
+  <div id="mortarAimCard">
+    <div id="mortarAimTitle">🎯 迫击炮全图战术瞄准</div>
+    <canvas id="mortarMapCanvas" width="460" height="398"></canvas>
+    <div id="mortarAimHint">移动鼠标选择落点 · 左键发射 · 再按 [F] 取消</div>
+    <div id="mortarAimCancel">✕ 拖至此处取消发射</div>
+  </div>
+</div>
 
 <!-- 兼容旧引用（隐藏） -->
 <div id="liveHud" style="display:none">
@@ -1553,6 +2527,7 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
     <div id="mJoyBase"><span id="mJoyLabel"></span><div id="mJoyKnob"></div></div>
   </div>
   <button id="mActiveCancelBtn" type="button"><span>✕</span><small>取消蓄力</small></button>
+  <button id="mInteractBtn" type="button"><div id="mInteractFill"></div><span id="mInteractLabel">交互</span></button>
   <div id="mSkillCluster"></div>
   <div id="mAimPad"><div id="mAimKnob"></div></div>
   <div id="mPortraitPicker"></div>
@@ -1642,22 +2617,21 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
 <!-- 全新主界面大厅 (#empty) -->
 <div id="empty">
   <div class="box">
-    <div class="home-pill">HEXARENA 3v3 · 实时动作与 AI 竞技场</div>
-    <h2>HexArena 3v3 · 在线竞技场</h2>
-    <div class="home-player-pill" id="homePlayerBadge">玩家：Player · 联机 ELO 1500</div>
+    <h2>HexArena 3v3 <span class="home-ver-tag">在线竞技场</span></h2>
+    <button type="button" style="cursor:pointer" class="home-player-pill" id="homePlayerBadge" title="查看个人战绩">玩家：Player · 联机 ELO 1500</button>
     <p>自由配装与体素形象，单机离线即开即战；也可直连联机大厅与好友组队开黑、上传 .cpp 打榜或本地跑分。</p>
     <div class="home-primary-grid">
       <button class="btn-hero" id="btnEmptyCustom" type="button">
         <span>🎮 离线游玩</span>
-        <small>本地引擎 · 支持亲自参战或自研程序对打</small>
+        <small>本地引擎 · 亲自参战或自研程序对打</small>
       </button>
       <button class="btn-online" id="btnEmptyOnline" type="button">
         <span>🌐 在线联机</span>
-        <small>自动连服 · 左右阵营 / BO3 / 开局 BP</small>
+        <small>自动连服 · 阵营对战 / BO3 / BP</small>
       </button>
     </div>
     <div class="home-sub-row">
-      <button class="btn gold" id="btnEmptyLeaderboard" type="button">🏆 排行榜 / 上传打榜</button>
+      <button class="btn gold-subtle" id="btnEmptyLeaderboard" type="button">🏆 排行榜 / 打榜</button>
       <button class="btn" id="btnEmptyTutorial" type="button">📖 教程与规则</button>
       <button class="btn" id="btnEmptyBench" type="button">🧪 本地评测</button>
       <button class="btn" id="btnEmptySettings" type="button">⚙ 设置与账号</button>
@@ -1673,103 +2647,188 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
   <div class="modal-panel">
     <div class="modal-head">
       <h3>🎮 离线游玩 · 对局配置</h3>
-      <button class="btn" id="cmCloseTop" type="button">关闭</button>
+      <div class="modal-head-actions">
+        <button type="button" class="btn" id="cmOpenSettings">⚙<span class="mh-hide-sm"> 游戏设置</span></button>
+        <button class="btn" id="cmCloseTop" type="button">关闭</button>
+      </div>
     </div>
-    <div class="cgrid">
+    <div class="cm-quick-row">
+      <label class="cfield">玩法模式
+        <select id="cmGameMode">
+          <option value="classic" selected>经典占点 (3v3)</option>
+          <option value="payload">推车攻防 (攻防互换 · 3攻2守)</option>
+          <option value="crown">皇冠湖心岛 (2v2v2)</option>
+        </select>
+      </label>
       <label class="cfield">地图<select id="cmMap"><option value="default">Default · 原图</option><option value="riverside">Riverside · 河岸</option><option value="crosshair">Crosshair · 十字</option></select></label>
-      <label class="cfield">己方队名<input id="cmTeamName" type="text" maxlength="12" placeholder="留空使用默认队名"></label>
-      <label class="cfield">你的席位
-        <select id="cmSeat">
-          <option value="0" selected>蓝方 A1 (0号位)</option>
-          <option value="1">蓝方 A2 (1号位)</option>
-          <option value="2">蓝方 A3 (2号位)</option>
-          <option value="3">红方 B1 (3号位)</option>
-          <option value="4">红方 B2 (4号位)</option>
-          <option value="5">红方 B3 (5号位)</option>
-          <option value="-1">不参战（全 6 AI / 自研程序对抗）</option>
-        </select>
-      </label>
-      <label class="cfield">你的体素形象
-        <select id="cmChar">
-          <option value="auto" selected>按昵称自动匹配</option>
-        </select>
-      </label>
-      <label class="cfield">随机种子 (Seed)
-        <input id="cmSeed" type="number" value="1" min="1">
-      </label>
-      <label class="cfield">对局时长 (20刻=1秒)
-        <select id="cmSteps">
-          <option value="3000" selected>3000 刻 (标准 · 150s)</option>
-          <option value="1800">1800 刻 (快速 · 90s)</option>
-        </select>
-      </label>
-      <label class="cfield">赛制
-        <select id="cmSeriesMode">
-          <option value="bo1" selected>单局对战 (BO1)</option>
-          <option value="bo3">系列赛 (BO3 · 换边)</option>
-        </select>
-      </label>
-      <label class="cfield">快捷设置
-        <button type="button" class="btn" id="cmOpenSettings">⚙ 游戏设置</button>
-      </label>
     </div>
-    <label class="cfield-check">
-      <input type="checkbox" id="cmEnableBp" checked>
-      <span>开启开局 BP 换装（参战时选换装位，观战时先查看阵容，再由双方 AI 自动换装）</span>
-    </label>
-    <label class="cfield-check">
-      <input type="checkbox" id="cmSaveReplay">
-      <span>记录并生成本局回放（勾选后赛后可手动点击下载/查看，不勾选则不记录回放）</span>
-    </label>
     <div class="csec">
-      <div class="csec-title">你的配装选择</div>
-      <div class="preset-bar" id="cmPresetBar"></div>
+      <div class="csec-title" id="cmLoadoutTitle">你的配装选择</div>
+      <div class="loadout-with-preview">
+        <div>
+          <div class="preset-bar" id="cmPresetBar"></div>
+          <div class="cgrid3">
+            <label class="cfield">体型
+              <select id="cmBody"><option value="0">重装 (150血)</option><option value="1" selected>均衡 (100血)</option><option value="2">轻盈 (60血)</option></select>
+            </label>
+            <label class="cfield">主武器
+              <select id="cmMain"><option value="0">能量弹</option><option value="1">狙击枪</option><option value="2" selected>刀</option><option value="3">法杖</option></select>
+            </label>
+            <label class="cfield">副武器
+              <select id="cmSub"><option value="0" selected>能量弹</option><option value="1">狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select>
+            </label>
+            <label class="cfield">位移技能
+              <select id="cmMove"><option value="0" selected>冲刺</option><option value="1">隐匿</option><option value="2">疾行</option></select>
+            </label>
+            <label class="cfield">防御技能
+              <select id="cmDef"><option value="0" selected>偏转力场</option><option value="1">应急护盾</option><option value="2">野蛮生长</option></select>
+            </label>
+            <label class="cfield">大招
+              <select id="cmUlt"><option value="0" selected>致命激光</option><option value="1">死亡宣告</option><option value="2">鬼魅一击</option><option value="3">神秘祝福</option></select>
+            </label>
+          </div>
+        </div>
+        <div class="preview3d-card" id="cmLoadoutPreviewCard">
+          <div class="preview3d-bar">
+            <span>🎭 3D 配装预览</span>
+            <span class="preview3d-tabs" id="cmPreviewSideTabs" style="display:none;">
+              <button type="button" class="preview3d-tab" id="cmPrevAtkBtn" aria-pressed="true">攻</button>
+              <button type="button" class="preview3d-tab" id="cmPrevDefBtn" aria-pressed="false">守</button>
+            </span>
+          </div>
+          <div class="preview3d-host" id="cmLoadoutPreviewHost" title="按住拖动旋转视角"></div>
+          <div class="preview3d-foot">
+            <span>按住拖动旋转视角</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="csec" id="cmDefLoadoutSection" style="display:none;">
+      <div class="csec-title">🛡 防守初始配装与炮台程序（攻防换边防守半场使用）</div>
+      <div class="preset-bar" id="cmDefPresetBar"></div>
       <div class="cgrid3">
         <label class="cfield">体型
-          <select id="cmBody"><option value="0">重装 (150血)</option><option value="1" selected>均衡 (100血)</option><option value="2">轻盈 (60血)</option></select>
+          <select id="cmDefBody"><option value="0">重装 (150血)</option><option value="1" selected>均衡 (100血)</option><option value="2">轻盈 (60血)</option></select>
         </label>
         <label class="cfield">主武器
-          <select id="cmMain"><option value="0">能量弹</option><option value="1">狙击枪</option><option value="2" selected>刀</option><option value="3">法杖</option></select>
+          <select id="cmDefMain"><option value="0" selected>能量弹</option><option value="1">狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select>
         </label>
         <label class="cfield">副武器
-          <select id="cmSub"><option value="0" selected>能量弹</option><option value="1">狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select>
+          <select id="cmDefSub"><option value="0">能量弹</option><option value="1" selected>狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select>
         </label>
         <label class="cfield">位移技能
-          <select id="cmMove"><option value="0" selected>冲刺</option><option value="1">隐匿</option><option value="2">疾行</option></select>
+          <select id="cmDefMove"><option value="0" selected>冲刺</option><option value="1">隐匿</option><option value="2">疾行</option></select>
         </label>
         <label class="cfield">防御技能
-          <select id="cmDef"><option value="0" selected>偏转力场</option><option value="1">应急护盾</option><option value="2">野蛮生长</option></select>
+          <select id="cmDefDef"><option value="0">偏转力场</option><option value="1" selected>应急护盾</option><option value="2">野蛮生长</option></select>
         </label>
         <label class="cfield">大招
-          <select id="cmUlt"><option value="0" selected>致命激光</option><option value="1">死亡宣告</option><option value="2">鬼魅一击</option><option value="3">神秘祝福</option></select>
+          <select id="cmDefUlt"><option value="0" selected>致命激光</option><option value="1">死亡宣告</option><option value="2">鬼魅一击</option><option value="3">神秘祝福</option></select>
+        </label>
+      </div>
+      <div class="turret-box">
+        <div class="turret-box-hdr">
+          <span class="turret-box-title">🔫 炮台瞄准程序（防守部署炮台时生效）</span>
+          <span class="turret-box-actions">
+            <button type="button" class="btn" id="btnCmUploadTurret" style="padding:2px 8px;font-size:11px;">上传独立炮台 (.js)…</button>
+            <button type="button" class="btn danger" id="btnCmDeleteTurret" style="padding:2px 7px;font-size:11px;display:none;">移除独立炮台</button>
+            <input type="file" id="cmTurretFileInput" accept=".js,text/javascript,application/javascript" style="display:none">
+          </span>
+        </div>
+        <div class="turret-box-row">
+          <select id="cmTurretSelect"></select>
+        </div>
+        <div class="turret-desc" id="cmTurretDesc"></div>
+        <div class="turret-status" id="cmTurretStatus"></div>
+      </div>
+    </div>
+    <div class="csec hx-drawer" data-drawer="cm-rules">
+      <button type="button" class="hx-drawer-hd" aria-expanded="false">
+        <span class="hx-drawer-title">⚙ 席位与对局规则</span>
+        <span class="hx-drawer-sum" id="hxSumCmRules">A1 · 3000刻 · BO1 · BP开</span>
+        <i class="hx-chev" aria-hidden="true"></i>
+      </button>
+      <div class="hx-drawer-body">
+        <div class="csec-title">席位与对局规则</div>
+        <div class="cgrid">
+          <label class="cfield">你的席位
+            <select id="cmSeat">
+              <option value="0" selected>蓝方 A1 (0号位)</option>
+              <option value="1">蓝方 A2 (1号位)</option>
+              <option value="2">蓝方 A3 (2号位)</option>
+              <option value="3">红方 B1 (3号位)</option>
+              <option value="4">红方 B2 (4号位)</option>
+              <option value="5">红方 B3 (5号位)</option>
+              <option value="-1">不参战（全 AI / 自研程序对抗）</option>
+            </select>
+          </label>
+          <label class="cfield">你的体素形象
+            <select id="cmChar">
+              <option value="auto" selected>按昵称自动匹配</option>
+            </select>
+          </label>
+          <label class="cfield">对局时长 (20刻=1秒)
+            <select id="cmSteps">
+              <option value="3000" selected>3000 刻 (标准 · 150s)</option>
+              <option value="2400">2400 刻 (推车标准 · 120s)</option>
+              <option value="1800">1800 刻 (快速 · 90s)</option>
+            </select>
+          </label>
+          <label class="cfield">赛制
+            <select id="cmSeriesMode">
+              <option value="bo1" selected>单局对战 (BO1)</option>
+              <option value="bo3">系列赛 (BO3 · 换边)</option>
+            </select>
+          </label>
+          <label class="cfield">己方队名<input id="cmTeamName" type="text" maxlength="12" placeholder="留空使用默认队名"></label>
+          <label class="cfield">随机种子 (Seed)
+            <input id="cmSeed" type="number" value="1" min="1">
+          </label>
+        </div>
+        <label class="cfield-check">
+          <input type="checkbox" id="cmEnableBp" checked>
+          <span>开启开局 BP 换装（参战时选换装位，观战时先查看阵容，再由双方 AI 自动换装）</span>
+        </label>
+        <label class="cfield-check">
+          <input type="checkbox" id="cmSaveReplay">
+          <span>记录并生成本局回放（勾选后赛后可手动点击下载/查看，不勾选则不记录回放）</span>
         </label>
       </div>
     </div>
-    <div class="csec">
-      <div class="csec-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <span>AI 队友与对手阵容</span>
-        <span>
-          <button type="button" class="btn" id="btnUploadBot" style="padding:3px 9px;font-size:12px;">加载本地自研程序 (.js)…</button>
-          <input type="file" id="botFileInput" accept=".js,text/javascript,application/javascript" multiple style="display:none">
-        </span>
-      </div>
-      <div id="customBotHint" style="font-size:11.5px;color:#94a3b8;margin-bottom:6px;">支持载入 build_wasm.py --single-file 编译出的单文件 .js 程序。</div>
-      <div class="cgrid">
-        <label class="cfield">蓝方整队<select id="cmLineupA"></select></label>
-        <label class="cfield">红方整队<select id="cmLineupB"></select></label>
-      </div>
-      <small>勾选整队参加后可选完整 AI 队伍，或同步替换同侧 AI。完整队伍需三个空闲 AI 席位。日冕、月蚀仅作对手。</small>
-      <div class="cgrid team-replace-row">
-        <label class="cfield-check team-a"><input type="checkbox" id="cmReplaceTeamA"> 蓝方整队参加</label>
-        <label class="cfield-check team-b"><input type="checkbox" id="cmReplaceTeamB"> 红方整队参加</label>
-      </div>
-      <div class="cgrid3">
-        <label class="cfield">蓝方 A1 AI<select class="cmBot" data-slot="0"></select></label>
-        <label class="cfield">蓝方 A2 AI<select class="cmBot" data-slot="1"></select></label>
-        <label class="cfield">蓝方 A3 AI<select class="cmBot" data-slot="2"></select></label>
-        <label class="cfield">红方 B1 AI<select class="cmBot" data-slot="3"></select></label>
-        <label class="cfield">红方 B2 AI<select class="cmBot" data-slot="4"></select></label>
-        <label class="cfield">红方 B3 AI<select class="cmBot" data-slot="5"></select></label>
+    <div class="csec hx-drawer" data-drawer="cm-bots">
+      <button type="button" class="hx-drawer-hd" aria-expanded="false">
+        <span class="hx-drawer-title">🤖 AI 队友与对手阵容</span>
+        <span class="hx-drawer-sum" id="hxSumCmBots">单席配置</span>
+        <i class="hx-chev" aria-hidden="true"></i>
+      </button>
+      <div class="hx-drawer-body">
+        <div class="csec-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span>AI 队友与对手阵容</span>
+          <span>
+            <button type="button" class="btn" id="btnUploadBot" style="padding:3px 9px;font-size:12px;">加载本地自研程序 (.js)…</button>
+            <input type="file" id="botFileInput" accept=".js,text/javascript,application/javascript" multiple style="display:none">
+          </span>
+        </div>
+        <div id="customBotHint" style="font-size:11.5px;color:#94a3b8;margin-bottom:6px;">支持载入 build_wasm.py --single-file 编译出的单文件 .js 程序。</div>
+        <div class="cgrid" id="cmLineupRow">
+          <label class="cfield"><span id="cmLineupALbl">蓝方整队</span><select id="cmLineupA"></select></label>
+          <label class="cfield"><span id="cmLineupBLbl">红方整队</span><select id="cmLineupB"></select></label>
+          <label class="cfield" id="cmLineupCWrap" style="display:none"><span id="cmLineupCLbl">绿方整队</span><select id="cmLineupC"></select></label>
+        </div>
+        <small id="cmLineupNote">勾选整队参加后可选完整 AI 队伍，或同步替换同侧 AI。日冕、月蚀仅作对手。</small>
+        <div class="cgrid team-replace-row" id="cmReplaceRow">
+          <label class="cfield-check team-a"><input type="checkbox" id="cmReplaceTeamA"> <span id="cmReplaceALbl">蓝方整队参加</span></label>
+          <label class="cfield-check team-b"><input type="checkbox" id="cmReplaceTeamB"> <span id="cmReplaceBLbl">红方整队参加</span></label>
+          <label class="cfield-check team-c" id="cmReplaceTeamCWrap" style="display:none"><input type="checkbox" id="cmReplaceTeamC"> <span id="cmReplaceCLbl">绿方整队参加</span></label>
+        </div>
+        <div class="cgrid3" id="cmBotGrid">
+          <label class="cfield" id="cmBotWrap0"><span class="cmBotLbl">蓝方 A1 AI</span><select class="cmBot" data-slot="0"></select></label>
+          <label class="cfield" id="cmBotWrap1"><span class="cmBotLbl">蓝方 A2 AI</span><select class="cmBot" data-slot="1"></select></label>
+          <label class="cfield" id="cmBotWrap2"><span class="cmBotLbl">蓝方 A3 AI</span><select class="cmBot" data-slot="2"></select></label>
+          <label class="cfield" id="cmBotWrap3"><span class="cmBotLbl">红方 B1 AI</span><select class="cmBot" data-slot="3"></select></label>
+          <label class="cfield" id="cmBotWrap4"><span class="cmBotLbl">红方 B2 AI</span><select class="cmBot" data-slot="4"></select></label>
+          <label class="cfield" id="cmBotWrap5"><span class="cmBotLbl">红方 B3 AI</span><select class="cmBot" data-slot="5"></select></label>
+        </div>
       </div>
     </div>
     <div class="cfoot">
@@ -1789,7 +2848,7 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
     <div class="csec" style="margin-top:0;padding-top:0;border-top:none;">
       <div class="cgrid">
         <label class="cfield">玩家昵称（本地与联机共用）
-          <input id="setPlayerName" type="text" maxlength="16" value="Player">
+          <input id="setPlayerName" type="text" maxlength="16" placeholder="输入玩家昵称">
         </label>
       </div>
     </div>
@@ -1832,12 +2891,20 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
           <button type="button" class="btn" id="btnSetFull" style="width:100%;">⛶ 进入全屏</button>
         </label>
       </div>
-      <label class="cfield pc-only-setting" style="margin-top:8px;">PC 狙击枪操作模式
-        <select id="setPcSniperMode">
-          <option value="hold" selected>按住瞄准，松开发射（默认 · 提前松开入窗立即早射）</option>
-          <option value="toggle">点击起蓄，再次点击早射（替代）</option>
-        </select>
-      </label>
+      <div class="cgrid" style="margin-top:8px;">
+        <label class="cfield pc-only-setting">PC 狙击枪操作模式
+          <select id="setPcSniperMode">
+            <option value="toggle" selected>短按瞄准 · 再点早射（默认）</option>
+            <option value="hold">按住瞄准 · 松开发射（备选）</option>
+          </select>
+        </label>
+        <label class="cfield pc-only-setting">PC 迫击炮瞄准模式
+          <select id="setPcMortarMode">
+            <option value="toggle" selected>短按瞄准 · 左键发射 / 再按取消</option>
+            <option value="hold">按住瞄准 · 松开发射（备选）</option>
+          </select>
+        </label>
+      </div>
       <label class="cfield-check pc-only-setting">
         <input type="checkbox" id="setComfortChk">
         <span>防晕 3D 模式（锁定俯仰角，自由鼠标指向瞄准，左右边缘停留 1 秒后加速至 0.5 秒/次步进转向 30°）</span>
@@ -1910,6 +2977,27 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
       <div class="preset-list" id="setPresetList"></div>
       <div id="setPresetMsg" class="preset-msg" style="margin-top:6px;"></div>
     </div>
+    <div class="csec" id="setTurretSection">
+      <div class="csec-title">🔫 推车攻防 · 自定义炮台瞄准程序</div>
+      <div style="font-size:11.5px;color:#94a3b8;margin-bottom:7px;">
+        选择预设或上传独立炮台程序（联机传 .cpp 经安全白名单+沙箱编译验证，离线传 --single-file 编译的 .js；打榜程序若含炮台函数也会自动识别）。与房间内炮台选项实时同步。
+      </div>
+      <div class="turret-box" style="margin-top:0;">
+        <div class="turret-box-row">
+          <select id="setTurretSelect"></select>
+        </div>
+        <div class="turret-desc" id="setTurretDesc"></div>
+        <div class="turret-box-actions" style="margin-top:8px;">
+          <button type="button" class="btn" id="btnSetUploadTurretCpp" style="padding:3px 9px;font-size:11.5px;">上传联机独立炮台 (.cpp)…</button>
+          <button type="button" class="btn danger" id="btnSetDeleteTurretCpp" style="padding:3px 8px;font-size:11.5px;display:none;">移除联机炮台</button>
+          <input type="file" id="setTurretCppInput" accept=".cpp,.cc,.cxx,.h,.hpp,text/plain" style="display:none">
+          <button type="button" class="btn" id="btnSetUploadTurretJs" style="padding:3px 9px;font-size:11.5px;">上传离线独立炮台 (.js)…</button>
+          <button type="button" class="btn danger" id="btnSetDeleteTurretJs" style="padding:3px 8px;font-size:11.5px;display:none;">移除离线炮台</button>
+          <input type="file" id="setTurretJsInput" accept=".js,text/javascript,application/javascript" style="display:none">
+        </div>
+        <div class="turret-status" id="setTurretStatus"></div>
+      </div>
+    </div>
     <div class="csec">
       <div class="csec-title">🔑 账号口令（本地 Cookie 自动记忆，跨设备可导入恢复 ELO / Bot 归属 / 键位）</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -1927,12 +3015,12 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
 
 <!-- 在线联机大厅与房间弹窗 (#onlineModal) -->
 <div id="onlineModal" class="modal-backdrop">
-  <div class="modal-panel" style="width:860px;">
+  <div class="modal-panel" style="width:940px;">
     <div class="modal-head">
       <h3>🌐 在线联机大厅</h3>
-      <div style="display:flex;gap:8px;align-items:center;">
-        <button class="btn" id="btnOnlineSettings" type="button">⚙ 游戏设置</button>
-        <button class="btn" id="btnToggleCustomUrl" type="button" style="padding:4px 9px;font-size:12px;">⚙ 自定义服务器</button>
+      <div class="modal-head-actions">
+        <button class="btn" id="btnOnlineSettings" type="button">⚙<span class="mh-hide-sm"> 游戏设置</span></button>
+        <button class="btn" id="btnToggleCustomUrl" type="button">🌐<span class="mh-hide-sm"> 自定义服务器</span></button>
         <button class="btn" id="btnOnlineClose" type="button">返回</button>
       </div>
     </div>
@@ -1945,7 +3033,7 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
     </div>
 
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
-      <span id="olMyEloBadge" class="bdg bdg-info">联机 ELO 1500</span>
+      <button type="button" style="cursor:pointer" id="olMyEloBadge" class="bdg bdg-info" title="查看个人战绩">联机 ELO 1500</button>
       <span id="olStatusMsg" style="font-size:12px;color:#94a3b8;margin-left:auto;">正在连接默认联机服务器...</span>
     </div>
 
@@ -1956,17 +3044,30 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
       <div class="quota-chip" id="olQuotaOnline"><span>联机在线</span><b>—</b></div>
       <div class="quota-chip" id="olQuotaRooms"><span>活跃房间</span><b>— / —</b></div>
     </div>
-    <div style="font-size:11.5px;color:#64748b;margin-bottom:8px;">提示：创建/加入房间与查看列表不占对局配额；仅“开始对战”时检查实时真人与 AI 上限，单房间最多允许 4 个 Bot。</div>
+    <div style="font-size:11.5px;color:#64748b;margin-bottom:8px;">提示：创建/加入房间与查看列表不占对局配额；仅“开始对战”时检查实时真人与 AI 上限（每房最多 4 Bot）。</div>
 
     <!-- 视图 A：大厅房间列表 + 创建房间 -->
     <div id="olLobbyView">
-      <div class="csec" style="margin-top:6px;">
+      <div class="csec hx-drawer ol-sec-create" data-drawer="ol-create" style="margin-top:6px;">
+        <button type="button" class="hx-drawer-hd" aria-expanded="false">
+          <span class="hx-drawer-title">＋ 创建新房间</span>
+          <span class="hx-drawer-sum" id="hxSumOlCreate">经典 3v3 · 对战 AI · 3000刻</span>
+          <i class="hx-chev" aria-hidden="true"></i>
+        </button>
+        <div class="hx-drawer-body">
         <div class="csec-title">创建新房间</div>
         <div class="cgrid3">
-          <label class="cfield">房间模式
+          <label class="cfield">玩法模式
+            <select id="olCreateGameMode">
+              <option value="classic" selected>经典占点 (3v3)</option>
+              <option value="payload">推车攻防 (攻防互换 · 3攻2守)</option>
+              <option value="crown">皇冠湖心岛 (2v2v2)</option>
+            </select>
+          </label>
+          <label class="cfield">房间类型
             <select id="olRoomMode">
-              <option value="pve" selected>对战 AI（红方 3 AI · 人机 ELO）</option>
-              <option value="pvp">真人对战（两队各≥1真人 · 真人 ELO）</option>
+              <option value="pve" selected>对战 AI（人机 ELO）</option>
+              <option value="pvp">真人对战（各队≥1真人 · 真人 ELO）</option>
             </select>
           </label>
           <label class="cfield">地图<select id="olRoomMap"><option value="default">Default · 原图</option><option value="riverside">Riverside · 河岸</option><option value="crosshair">Crosshair · 十字</option></select></label>
@@ -1992,6 +3093,7 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
           <label class="cfield">对局时长
             <select id="olRoomSteps">
               <option value="3000" selected>3000 刻 (标准)</option>
+              <option value="2400">2400 刻 (推车标准)</option>
               <option value="1800">1800 刻 (快速)</option>
             </select>
           </label>
@@ -2004,9 +3106,10 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
             <button class="btn gold" id="btnOlCreate" type="button" disabled>+ 创建房间</button>
           </div>
         </div>
+        </div>
       </div>
 
-      <div class="csec">
+      <div class="csec ol-sec-join">
         <div class="room-sec-hdr">
           <div class="csec-title">可加入房间</div>
           <span id="olJoinableCount" class="bdg bdg-ok">0 房</span>
@@ -2016,7 +3119,7 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
         </div>
       </div>
 
-      <div class="csec">
+      <div class="csec ol-sec-live">
         <div class="room-sec-hdr">
           <div class="csec-title">🔥 正在游玩的房间</div>
           <span id="olPlayingCount" class="bdg bdg-warn">0 房</span>
@@ -2069,11 +3172,11 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
         </div>
       </div>
 
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
-        <div>
+      <div class="ol-room-hdr">
+        <div class="ol-room-hdr-info">
           <strong id="olCurRoomName" style="font-size:16px;color:#f8fafc;">房间</strong>
-          <span id="olCurRoomMeta" class="bdg bdg-info" style="margin-left:8px;"></span>
-          <span id="olBotCountBadge" class="bdg bdg-gold" style="margin-left:6px;">Bot: 0 / 4</span>
+          <span id="olCurRoomMeta" class="bdg bdg-info"></span>
+          <span id="olBotCountBadge" class="bdg bdg-gold">Bot: 0 / 4</span>
         </div>
         <button class="btn danger" id="btnOlLeave" type="button">离开房间</button>
       </div>
@@ -2082,48 +3185,118 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
         <label class="cfield">己方队名<input id="olInRoomTeamName" type="text" maxlength="12" placeholder="留空使用默认队名"></label>
         <button type="button" class="btn" id="olRenameBtn">更新己方队名</button>
       </div>
-      <div id="olHostControls" style="display:none;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;border-radius:9px;background:rgba(255,255,255,0.04);margin-bottom:6px;font-size:12px;">
-        <span>房主配置：</span><label class="cfield">模式<select id="olInRoomMode"><option value="pve">对战 AI</option><option value="pvp">真人对战</option></select></label><label class="cfield">地图<select id="olInRoomMap"><option value="default">Default · 原图</option><option value="riverside">Riverside · 河岸</option><option value="crosshair">Crosshair · 十字</option></select></label><label id="olPresetWholeWrap"><input type="checkbox" id="olPresetWhole"> 整队参加</label><label id="olPresetBotWrap">AI 对手 <select id="olPresetBot"></select></label>
+      <div id="olHostControls" style="display:none;">
+        <span>房主配置：</span><label class="cfield">玩法<select id="olInRoomGameMode"><option value="classic">经典 3v3</option><option value="payload">推车攻防</option><option value="crown">皇冠混战</option></select></label><label class="cfield">类型<select id="olInRoomMode"><option value="pve">对战 AI</option><option value="pvp">真人对战</option></select></label><label class="cfield">地图<select id="olInRoomMap"><option value="default">Default · 原图</option><option value="riverside">Riverside · 河岸</option><option value="crosshair">Crosshair · 十字</option></select></label><label id="olPresetWholeWrap"><input type="checkbox" id="olPresetWhole"> 整队参加</label><label id="olPresetBotWrap"><span id="olPresetBotLbl">AI 对手</span> <select id="olPresetBot"></select></label>
         <select id="olInRoomSeries" style="padding:4px 7px;font-size:12px;">
           <option value="bo1">单局 (BO1)</option>
           <option value="bo3">系列赛 (BO3 · 换边)</option>
         </select>
         <select id="olInRoomSteps" style="padding:4px 7px;font-size:12px;">
-          <option value="3000">3000 刻</option>
-          <option value="1800">1800 刻</option>
+          <option value="3000">3000 刻 (默认)</option>
+          <option value="2400">2400 刻</option>
+          <option value="1800">1800 刻 (快速)</option>
         </select>
         <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
           <input type="checkbox" id="olInRoomBp" checked> 开局 BP
         </label>
-        <button class="btn" id="btnOlPreset2v3" type="button" style="padding:3px 8px;font-size:11.5px;">预设: 2+1AI vs 3AI</button>
-        <button class="btn" id="btnOlPreset3v3" type="button" style="padding:3px 8px;font-size:11.5px;">预设: 3人 vs 3AI</button>
-        <button class="btn" id="btnOlPresetPvp6" type="button" style="padding:3px 8px;font-size:11.5px;">预设: 6人纯真人</button>
+        <button class="btn" id="btnOlPreset2v3" type="button" style="padding:3px 8px;font-size:11.5px;">预设: 补1队友AI</button>
+        <button class="btn" id="btnOlPreset3v3" type="button" style="padding:3px 8px;font-size:11.5px;">预设: 满真人 vs AI</button>
+        <button class="btn" id="btnOlPresetPvpFill" type="button" style="padding:3px 8px;font-size:11.5px;display:none;">预设: 4真人+2补位AI</button>
+        <button class="btn" id="btnOlPresetCrown4v2" type="button" style="padding:3px 8px;font-size:11.5px;display:none;">预设: 4真人 vs 2 AI</button>
+        <button class="btn" id="btnOlPresetPvp6" type="button" style="padding:3px 8px;font-size:11.5px;">预设: 全真人</button>
       </div>
 
-      <!-- 红蓝左右分栏 -->
-      <div class="room-teams">
+      <!-- 阵营分栏（经典/推车 2 栏，皇冠 3 栏） -->
+      <div class="room-teams" id="olRoomTeams">
         <div class="team-col">
           <div class="team-col-hdr A"><span id="olSideA">蓝方 A 队</span><small id="olSideASub">左侧阵营</small></div>
           <div id="olTeamACol" class="team-col"></div>
         </div>
-        <div class="room-vs">VS</div>
+        <div class="room-vs">
+          <div class="room-vs-label">VS</div>
+          <label class="unified-fill-pill" id="olUnifiedFillWrap" title="开启后两边 3 号位锁定为同一 AI，房主在任意一边选定/移除即两边同步，其他玩家不可坐入">
+            <input type="checkbox" id="olUnifiedFillChk">
+            <span>统一补位<br>AI</span>
+          </label>
+        </div>
         <div class="team-col">
           <div class="team-col-hdr B"><span id="olSideB">红方 B 队</span><small id="olSideBSub">右侧阵营</small></div>
           <div id="olTeamBCol" class="team-col"></div>
         </div>
+        <div class="team-col" id="olTeamCColWrap" style="display:none;">
+          <div class="team-col-hdr C"><span id="olSideC">绿方 C 队</span><small id="olSideCSub">第三阵营</small></div>
+          <div id="olTeamCCol" class="team-col"></div>
+        </div>
+      </div>
+      <div id="olCrownUnifiedBar" class="crown-unified-bar" style="display:none;">
+        <label class="cfield-check" id="olCrownUnifiedWrap" style="margin-top:0;padding:6px 10px;">
+          <input type="checkbox" id="olCrownUnifiedChk">
+          <span id="olCrownUnifiedTxt">🔒 统一补位 AI（锁定三队 2 号位 A2 / B2 / C2 为同一 AI，任意一队选定/移除即三队同步，玩家不可坐入）</span>
+        </label>
       </div>
 
-      <div class="csec">
-        <div class="csec-title">你的联机配装与体素形象</div>
-        <div class="preset-bar" id="olPresetBar"></div>
+      <div class="csec hx-drawer" data-drawer="ol-loadout">
+        <button type="button" class="hx-drawer-hd" aria-expanded="false">
+          <span class="hx-drawer-title">⚔ 你的联机配装与预览</span>
+          <span class="hx-drawer-sum" id="hxSumOlLoadout">均衡 · 刀/能量弹 · 致命激光</span>
+          <i class="hx-chev" aria-hidden="true"></i>
+        </button>
+        <div class="hx-drawer-body">
+        <div class="csec-title" id="olLoadoutTitle">你的联机配装与体素形象</div>
+        <div class="loadout-with-preview">
+          <div>
+            <div class="preset-bar" id="olPresetBar"></div>
+            <div class="cgrid3">
+              <label class="cfield">体素形象<select id="olChar"></select></label>
+              <label class="cfield">体型<select id="olBody"><option value="0">重装</option><option value="1" selected>均衡</option><option value="2">轻盈</option></select></label>
+              <label class="cfield">主武器<select id="olMain"><option value="0">能量弹</option><option value="1">狙击枪</option><option value="2" selected>刀</option><option value="3">法杖</option></select></label>
+              <label class="cfield">副武器<select id="olSub"><option value="0" selected>能量弹</option><option value="1">狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select></label>
+              <label class="cfield">位移<select id="olMove"><option value="0" selected>冲刺</option><option value="1">隐匿</option><option value="2">疾行</option></select></label>
+              <label class="cfield">防御<select id="olDef"><option value="0" selected>偏转力场</option><option value="1">应急护盾</option><option value="2">野蛮生长</option></select></label>
+              <label class="cfield">大招<select id="olUlt"><option value="0" selected>致命激光</option><option value="1">死亡宣告</option><option value="2">鬼魅一击</option><option value="3">神秘祝福</option></select></label>
+            </div>
+          </div>
+          <div class="preview3d-card" id="olLoadoutPreviewCard">
+            <div class="preview3d-bar">
+              <span>🎭 3D 实时预览</span>
+              <span class="preview3d-tabs" id="olPreviewSideTabs" style="display:none;">
+                <button type="button" class="preview3d-tab" id="olPrevAtkBtn" aria-pressed="true">攻</button>
+                <button type="button" class="preview3d-tab" id="olPrevDefBtn" aria-pressed="false">守</button>
+              </span>
+            </div>
+            <div class="preview3d-host" id="olLoadoutPreviewHost" title="按住拖动旋转视角"></div>
+            <div class="preview3d-foot">
+              <span>按住拖动旋转视角</span>
+            </div>
+          </div>
+        </div>
+        </div>
+      </div>
+      <div class="csec" id="olDefLoadoutSection" style="display:none;">
+        <div class="csec-title">🛡 防守初始配装与炮台程序（攻防换边防守半场使用）</div>
+        <div class="preset-bar" id="olDefPresetBar"></div>
         <div class="cgrid3">
-          <label class="cfield">体素形象<select id="olChar"></select></label>
-          <label class="cfield">体型<select id="olBody"><option value="0">重装</option><option value="1" selected>均衡</option><option value="2">轻盈</option></select></label>
-          <label class="cfield">主武器<select id="olMain"><option value="0">能量弹</option><option value="1">狙击枪</option><option value="2" selected>刀</option><option value="3">法杖</option></select></label>
-          <label class="cfield">副武器<select id="olSub"><option value="0" selected>能量弹</option><option value="1">狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select></label>
-          <label class="cfield">位移<select id="olMove"><option value="0" selected>冲刺</option><option value="1">隐匿</option><option value="2">疾行</option></select></label>
-          <label class="cfield">防御<select id="olDef"><option value="0" selected>偏转力场</option><option value="1">应急护盾</option><option value="2">野蛮生长</option></select></label>
-          <label class="cfield">大招<select id="olUlt"><option value="0" selected>致命激光</option><option value="1">死亡宣告</option><option value="2">鬼魅一击</option><option value="3">神秘祝福</option></select></label>
+          <label class="cfield">体型<select id="olDefBody"><option value="0">重装</option><option value="1" selected>均衡</option><option value="2">轻盈</option></select></label>
+          <label class="cfield">主武器<select id="olDefMain"><option value="0" selected>能量弹</option><option value="1">狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select></label>
+          <label class="cfield">副武器<select id="olDefSub"><option value="0">能量弹</option><option value="1" selected>狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select></label>
+          <label class="cfield">位移<select id="olDefMove"><option value="0" selected>冲刺</option><option value="1">隐匿</option><option value="2">疾行</option></select></label>
+          <label class="cfield">防御<select id="olDefDef"><option value="0">偏转力场</option><option value="1" selected>应急护盾</option><option value="2">野蛮生长</option></select></label>
+          <label class="cfield">大招<select id="olDefUlt"><option value="0" selected>致命激光</option><option value="1">死亡宣告</option><option value="2">鬼魅一击</option><option value="3">神秘祝福</option></select></label>
+        </div>
+        <div class="turret-box">
+          <div class="turret-box-hdr">
+            <span class="turret-box-title">🔫 炮台瞄准程序（推车防守部署炮台生效 · 自动识别已上传打榜程序中的炮台函数）</span>
+            <span class="turret-box-actions">
+              <button type="button" class="btn" id="btnOlUploadTurret" style="padding:2px 8px;font-size:11px;">上传独立炮台 (.cpp)…</button>
+              <button type="button" class="btn danger" id="btnOlDeleteTurret" style="padding:2px 7px;font-size:11px;display:none;">移除独立炮台</button>
+              <input type="file" id="olTurretFileInput" accept=".cpp,.cc,.cxx,.h,.hpp,text/plain" style="display:none">
+            </span>
+          </div>
+          <div class="turret-box-row">
+            <select id="olTurretSelect"></select>
+          </div>
+          <div class="turret-desc" id="olTurretDesc"></div>
+          <div class="turret-status" id="olTurretStatus"></div>
         </div>
       </div>
       <div id="olRoomChatMount"></div>
@@ -2150,14 +3323,18 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
     <div class="bp-bar"><i id="bpBarFill" style="width:100%"></i></div>
     <div id="bpHintText" style="font-size:12.5px;color:#cbd5e1;margin-bottom:6px;">查看双方初始阵容，投票选择一名队友换装（或投“不换装”）。</div>
     <div id="bpVoteView">
-      <div class="bp-team-grid">
+      <div class="bp-team-grid" id="bpTeamGrid">
         <div>
-          <div class="team-col-hdr A" style="margin-bottom:7px;">蓝方 A 队</div>
+          <div class="team-col-hdr A" id="bpTeamAHdr" style="margin-bottom:7px;">蓝方 A 队</div>
           <div id="bpTeamA"></div>
         </div>
         <div>
-          <div class="team-col-hdr B" style="margin-bottom:7px;">红方 B 队</div>
+          <div class="team-col-hdr B" id="bpTeamBHdr" style="margin-bottom:7px;">红方 B 队</div>
           <div id="bpTeamB"></div>
+        </div>
+        <div id="bpTeamCWrap" style="display:none;">
+          <div class="team-col-hdr C" id="bpTeamCHdr" style="margin-bottom:7px;">绿方 C 队</div>
+          <div id="bpTeamC"></div>
         </div>
       </div>
       <div class="cfoot">
@@ -2167,14 +3344,25 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
     <div id="bpSwapView" style="display:none;">
       <div class="csec" style="margin-top:0;border-top:none;padding-top:0;">
         <div class="csec-title">你已被队伍选为换装位，请调整最终配装：</div>
-        <div class="preset-bar" id="bpPresetBar"></div>
-        <div class="cgrid3">
-          <label class="cfield">体型<select id="bpBody"><option value="0">重装</option><option value="1">均衡</option><option value="2">轻盈</option></select></label>
-          <label class="cfield">主武器<select id="bpMain"><option value="0">能量弹</option><option value="1">狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select></label>
-          <label class="cfield">副武器<select id="bpSub"><option value="0">能量弹</option><option value="1">狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select></label>
-          <label class="cfield">位移<select id="bpMove"><option value="0">冲刺</option><option value="1">隐匿</option><option value="2">疾行</option></select></label>
-          <label class="cfield">防御<select id="bpDef"><option value="0">偏转力场</option><option value="1">应急护盾</option><option value="2">野蛮生长</option></select></label>
-          <label class="cfield">大招<select id="bpUlt"><option value="0">致命激光</option><option value="1">死亡宣告</option><option value="2">鬼魅一击</option><option value="3">神秘祝福</option></select></label>
+        <div class="loadout-with-preview">
+          <div>
+            <div class="preset-bar" id="bpPresetBar"></div>
+            <div class="cgrid3">
+              <label class="cfield">体型<select id="bpBody"><option value="0">重装</option><option value="1">均衡</option><option value="2">轻盈</option></select></label>
+              <label class="cfield">主武器<select id="bpMain"><option value="0">能量弹</option><option value="1">狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select></label>
+              <label class="cfield">副武器<select id="bpSub"><option value="0">能量弹</option><option value="1">狙击枪</option><option value="2">刀</option><option value="3">法杖</option></select></label>
+              <label class="cfield">位移<select id="bpMove"><option value="0">冲刺</option><option value="1">隐匿</option><option value="2">疾行</option></select></label>
+              <label class="cfield">防御<select id="bpDef"><option value="0">偏转力场</option><option value="1">应急护盾</option><option value="2">野蛮生长</option></select></label>
+              <label class="cfield">大招<select id="bpUlt"><option value="0">致命激光</option><option value="1">死亡宣告</option><option value="2">鬼魅一击</option><option value="3">神秘祝福</option></select></label>
+            </div>
+          </div>
+          <div class="preview3d-card" id="bpLoadoutPreviewCard">
+            <div class="preview3d-bar"><span>🎭 3D 实时预览</span></div>
+            <div class="preview3d-host" id="bpLoadoutPreviewHost" title="按住拖动旋转视角"></div>
+            <div class="preview3d-foot">
+              <span>按住拖动旋转视角</span>
+            </div>
+          </div>
         </div>
       </div>
       <div class="cfoot">
@@ -2200,6 +3388,11 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
     <div id="lbGlobalMsg" style="font-size:12px;color:#94a3b8;margin-bottom:8px;"></div>
 
     <div id="lbBotsView">
+      <div class="lb-tabs" id="lbBotModeTabs" style="margin-bottom:8px;">
+        <button class="btn" type="button" data-lb-mode="classic" aria-pressed="true" style="padding:4px 10px;font-size:12px;">🎯 经典占点 (3v3)</button>
+        <button class="btn" type="button" data-lb-mode="payload" aria-pressed="false" style="padding:4px 10px;font-size:12px;">🚂 推车攻防 (3攻2守)</button>
+        <button class="btn" type="button" data-lb-mode="crown" aria-pressed="false" style="padding:4px 10px;font-size:12px;">👑 皇冠混战 (2v2v2)</button>
+      </div>
       <div class="replay-table-wrap">
         <table class="st-tbl">
           <thead>
@@ -2230,9 +3423,16 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
         <div class="csec-title" id="lbMyBotSlots" role="status">我的打榜程序</div>
         <div id="lbMyBotList"></div>
       </div>
-      <div class="cgrid">
+      <div class="cgrid3">
         <label class="cfield">程序名称（展示在排行榜上）
           <input id="lbBotName" type="text" maxlength="24" placeholder="同名提交可更新原程序">
+        </label>
+        <label class="cfield">所属天梯模式
+          <select id="lbBotMode">
+            <option value="classic" selected>经典占点 (3v3)</option>
+            <option value="payload">推车攻防 (3攻2守)</option>
+            <option value="crown">皇冠混战 (2v2v2)</option>
+          </select>
         </label>
         <label class="cfield">选择 C++ 源码文件 (.cpp，≤ 256 KB)
           <input id="lbCppFile" type="file" accept=".cpp,.cc,.cxx,.txt" style="padding:4px;">
@@ -2341,34 +3541,94 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
     <div class="st-head">
       <div>
         <h3 style="display:inline-block" id="tutorialTitle">📖 玩法教程与完整规则</h3>
-        <span class="st-sub">HexArena 3v3 · v3.4 规则指南</span>
+        <span class="st-sub">HexArena · 全模式规则与操控指南 (v3.4+)</span>
       </div>
       <button class="btn" id="btnTutorialClose" type="button">关闭</button>
     </div>
 
     <div id="tutDepthToggle" role="group" aria-label="教程详略切换">
-      <button class="btn" type="button" data-tut-depth="brief" aria-pressed="true">⚡ 简略教程（默认 · 新手速览）</button>
+      <button class="btn" type="button" data-tut-depth="brief" aria-pressed="true">🎬 3D 演武场 &amp; 新手速览</button>
       <button class="btn" type="button" data-tut-depth="detail" aria-pressed="false">📘 详细教程（完整机制与数值）</button>
     </div>
 
-    <!-- 简略教程（默认）：面向新玩家，不含武器/技能繁琐数值 -->
+    <!-- 3D 实时交互演武场（点击各槽位武器/技能/玩法实时 3D 演示） -->
     <div id="tutBriefView">
+      <section class="tut3d-card" id="tut3dShowcase">
+        <div class="tut3d-top">
+          <div>
+            <strong style="font-size:13.5px;color:#f8fafc;">🎬 3D 实时演武场</strong>
+            <span style="font-size:11.5px;color:#94a3b8;margin-left:6px;">点击左侧槽位查看实时 3D 技能与玩法效果（支持拖动旋转）</span>
+          </div>
+          <div class="tut3d-groups" id="tut3dGroupTabs"></div>
+        </div>
+        <div class="tut3d-shell">
+          <div class="tut3d-list" id="tut3dDemoList"></div>
+          <div class="tut3d-stage-col">
+            <div class="tut3d-stage-wrap">
+              <div class="tut3d-host" id="tut3dStageHost" title="按住拖动旋转视角"></div>
+              <div class="tut3d-callouts" id="tut3dCallouts"></div>
+            </div>
+            <div class="tut3d-prog"><i id="tut3dProgFill"></i></div>
+            <div class="tut3d-info">
+              <div class="tut3d-info-hdr">
+                <div class="tut3d-info-title">
+                  <span class="bdg bdg-info" id="tut3dBadge">武器</span>
+                  <span id="tut3dTitle">能量弹 · 普攻</span>
+                  <span class="bdg bdg-mute" id="tut3dKeys" style="font-weight:500;">左键 / 右键</span>
+                </div>
+                <div class="tut3d-controls">
+                  <button type="button" class="btn" id="btnTut3dSpeed">⏱ 1.0×</button>
+                  <button type="button" class="btn" id="btnTut3dReplay">↺ 重播</button>
+                </div>
+              </div>
+              <div class="tut3d-summary" id="tut3dSummary"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="tut-card">
         <div class="tut-card-hdr">
-          <h4 class="tut-card-title"><span class="round-no">01</span>核心玩法与地图目标</h4>
-          <span class="adv-sec-sub">3v3 占点 + 击杀得分 · 绕后背刺 · 抢夺河道道具</span>
+          <h4 class="tut-card-title"><span class="round-no">01</span>通用基础框架与战场法则</h4>
+          <span class="adv-sec-sub">实时动作对抗 · 地形交互 · 背刺机制 · 复活与出生点</span>
         </div>
         <div class="tut-card-body">
           <div class="tut-grid">
             <div class="tut-box">
-              <div class="tut-box-hdr"><span class="bdg bdg-info">怎么赢</span>占领区域 + 击杀拿分</div>
-              <p>双方 3v3 在六边形竞技场内实时对抗，结束时<b>总积分更高的一方获胜</b>。击杀敌人与己方人数占优地站稳地图占领区都能持续加分。</p>
-              <p>连续击杀或久居占领区会累积<b>悬赏分</b>，终结高赏金对手能瞬间拉回分差。</p>
+              <div class="tut-box-hdr"><span class="bdg bdg-info">核心框架</span>六边形竞技场 · 实时行动</div>
+              <p>所有玩法共用同一套实时动作战斗底层（<b>20 刻 = 1 秒</b>）：自由组合体型、双武器与技能参战，通过走位、弹道博弈与技能配合争夺胜利。</p>
+              <p>每刻内攻击/施法与移动互斥（仅挥刀前摇可半速移动）；<b>AI 固定有 3 刻（150ms）操作延迟</b>，真人玩家当刻即时生效。</p>
             </div>
             <div class="tut-box">
-              <div class="tut-box-hdr"><span class="bdg bdg-ok">战场要素</span>道具、地形与背刺</div>
-              <p>地图两侧会定期刷新<b>生命道具</b>（回满血、短暂无敌并治疗队友）与<b>充能道具</b>（全队涨大招能量并给拾取者解控与霸体）。</p>
-              <p>绕到敌人背后攻击会触发高额<b>背刺伤害</b>（有护盾时免疫背刺）；普通移动无法涉水，但冲刺和弹道可以跨水，激光还能穿墙；回到己方出生点可快速回血并获得减伤。</p>
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">通用战场要素</span>背刺、地形与复活</div>
+              <p>绕到敌人背后攻击会触发高额<b>背刺伤害（1.5×）</b>（有临时护盾时免疫背刺）；阵亡 <b>5 秒</b>后在己方出生点复活并获出征加速，回到己方出生点可快速回血并获得减伤。</p>
+              <p><b>水体</b>阻挡常规移动，但冲刺和弹道可以跨水；<b>墙体</b>阻挡移动与常规弹道，仅<b>致命激光</b>穿墙、<b>死亡宣告</b>可绕墙追踪。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="tut-card">
+        <div class="tut-card-hdr rose">
+          <h4 class="tut-card-title"><span class="round-no">02</span>三大玩法模式</h4>
+          <span class="adv-sec-sub">经典占点 (3v3) · 推车攻防 (3攻2守) · 皇冠湖心岛 (2v2v2)</span>
+        </div>
+        <div class="tut-card-body">
+          <div class="tut-mode-grid">
+            <div class="tut-box mode-classic">
+              <div class="tut-box-hdr"><span class="bdg bdg-info">经典占点</span>3v3 占区 + 击杀</div>
+              <p>默认 <b>3000 刻（2.5 分钟）</b>，总积分高者胜。击杀敌人与己方人数占优地站稳占领区均可得分，连杀与久占会累积<b>悬赏分</b>，终结高赏金对手可瞬间翻盘。</p>
+              <p>场边定期刷新<b>生命道具</b>与<b>充能道具</b>；支持 Default / Riverside / Crosshair 三张地图。</p>
+            </div>
+            <div class="tut-box mode-payload">
+              <div class="tut-box-hdr"><span class="bdg bdg-gold">推车攻防</span>3攻2守 · 攻防互换</div>
+              <p>折返工厂 V3 地图，单局分上下两半场攻防互换（每半场默认 <b>2400 刻 / 2 分钟</b>），<b>3 号位在防守半场轮休</b>。先比两半场最高推车进度，均完赛比耗时，否则比防守击杀分。</p>
+              <p>推车是可挡子弹的移动掩体；地图含单向高台、<b>守方双炮台</b>与<b>公共迫击炮</b>（靠近按 <kbd>F</kbd> 交互，注意迫击炮有友伤）。</p>
+            </div>
+            <div class="tut-box mode-crown">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">皇冠湖心岛</span>2v2v2 三方混战</div>
+              <p>蓝 / 红 / 绿三队混战，默认 <b>3000 刻（2.5 分钟）</b>，总分最高队伍夺魁。夺取并持有皇冠持续得分，持冠者享<b>减伤、减冷却与击杀回血/回能</b>强力增益，但击杀持冠者得分翻倍。</p>
+              <p>环形湖泊配三座窄桥与 <b>4 片潜行草丛</b>，湖心岛西侧设中立迫击炮，本模式<b>无常规生命/充能道具</b>。</p>
             </div>
           </div>
         </div>
@@ -2376,14 +3636,14 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
 
       <section class="tut-card">
         <div class="tut-card-hdr gold">
-          <h4 class="tut-card-title"><span class="round-no">02</span>自由配装思路</h4>
+          <h4 class="tut-card-title"><span class="round-no">03</span>自由配装思路</h4>
           <span class="adv-sec-sub">体型 + 主/副武器 + 位移 + 防御 + 大招</span>
         </div>
         <div class="tut-card-body">
           <div class="tut-grid">
             <div class="tut-box">
               <div class="tut-box-hdr"><span class="bdg bdg-info">体型定位</span>决定坦度、移速与体积</div>
-              <p><b>重装</b>血厚、适合前排承伤与占点；<b>均衡</b>攻防兼备、万金油；<b>轻盈</b>极速灵活、体积小易躲弹道，擅长绕后偷袭。</p>
+              <p><b>重装</b>血厚、适合前排承伤与占点/推车；<b>均衡</b>攻防兼备、万金油；<b>轻盈</b>极速灵活、体积小易躲弹道，擅长绕后偷袭与抢冠。</p>
             </div>
             <div class="tut-box">
               <div class="tut-box-hdr"><span class="bdg bdg-gold">主 / 副武器</span>双持互补，主手带专属小技能</div>
@@ -2405,49 +3665,50 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
 
       <section class="tut-card">
         <div class="tut-card-hdr mint">
-          <h4 class="tut-card-title"><span class="round-no">03</span>上手操控与联机模式</h4>
+          <h4 class="tut-card-title"><span class="round-no">04</span>上手操控与联机模式</h4>
           <span class="adv-sec-sub">PC 键鼠 · 移动端触屏 · 离线与在线房间</span>
         </div>
         <div class="tut-card-body">
           <div class="tut-grid">
             <div class="tut-box">
               <div class="tut-box-hdr"><span class="bdg bdg-ok">PC 键鼠操控</span></div>
-              <p><kbd>WASD</kbd> 移动，鼠标瞄准，左/右键释放主/副武器（<b>狙击枪默认按住瞄准、松开发射</b>，可在设置切回点按模式），<kbd>Q</kbd> / <kbd>Shift</kbd> / <kbd>E</kbd> / <kbd>R</kbd> 分别释放武器小技能 / 位移 / 防御 / 大招，<kbd>Tab</kbd> 查看战绩。</p>
+              <p><kbd>WASD</kbd> 移动，鼠标瞄准，左/右键释放主/副武器（<b>狙击枪默认点按起蓄、再次点击早射</b>，可在设置切回按住模式），<kbd>Q</kbd> / <kbd>Shift</kbd> / <kbd>E</kbd> / <kbd>R</kbd> 分别释放武器小技能 / 位移 / 防御 / 大招，<kbd>F</kbd> 交互设施（部署/重部署炮台与迫击炮，迫击炮默认点按瞄准左键发射），<kbd>Tab</kbd> 查看战绩。</p>
               <p>长按指向性技能可预览射程并用鼠标或 <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 选目标；容易 3D 晕眩可在设置开启「防晕 3D 模式」。</p>
             </div>
             <div class="tut-box">
               <div class="tut-box-hdr"><span class="bdg bdg-info">移动端触屏 &amp; 联机模式</span></div>
-              <p>手机端采用俯视角：<b>左轮盘移动</b>（激光期间兼任激光转向），<b>右侧技能拖动瞄准松手释放</b>，拖进取消圆框可取消；指向性技能按住弹出目标头像轮盘，轻点自动锁定最近有效目标。默认可拖动右半屏空白处水平旋转镜头方向，点击顶部计分板可隐藏/恢复，设置中支持自定义按键布局、视角远近以及分别锁定俯仰角/镜头方向。</p>
-              <p>在线联机分为<b>对战 AI</b>（我方组队打红方 3 AI）与<b>真人对战</b>（两队均含真人），两套排位分独立计算，支持单局与 BO3 换边及开局 BP 换装。</p>
+              <p>手机端采用俯视角：<b>左轮盘移动</b>（激光期间兼任激光转向），<b>右侧技能拖动瞄准松手释放</b>，拖进取消圆框可取消；指向性技能按住弹出目标头像轮盘，轻点自动锁定最近有效目标。靠近炮台/迫击炮时自动弹出交互圆钮，设置中支持自定义按键布局、视角远近及镜头锁定。</p>
+              <p>在线联机三大模式均支持<b>对战 AI</b>与<b>真人对战</b>（独立排位 ELO）、<b>统一补位 AI</b>（锁定补位席位同步同一 AI）、<b>开局 BP</b> 以及 <b>BO3 系列赛</b>。</p>
             </div>
           </div>
           <div class="tut-brief-note">
-            💡 想查阅精确伤害、冷却、射程、移速叠加公式、穿墙/跨水/偏转与取消返还等全部底层细节？点击顶部「<b>📘 详细教程（完整机制与数值）</b>」切换查看。
+            💡 想查阅三大模式的精确积分/设施参数，以及全部武器、技能、移速公式与底层细节？点击顶部「<b>📘 详细教程（完整机制与数值）</b>」切换查看。
           </div>
         </div>
       </section>
     </div>
 
-    <!-- 详细教程：完整规则、全部底层机制与精确数值 -->
+    <!-- 详细教程：通用框架 + 独立玩法模式 + 配装 + 操控 + 联机 -->
     <div class="replay-actions" id="tutTabs" aria-label="教程分区筛选" hidden>
       <button class="btn" type="button" data-tut-tab="all" aria-pressed="true">全部总览</button>
-      <button class="btn" type="button" data-tut-tab="core" aria-pressed="false">1. 核心与地图</button>
-      <button class="btn" type="button" data-tut-tab="loadout" aria-pressed="false">2. 配装与技能</button>
-      <button class="btn" type="button" data-tut-tab="control" aria-pressed="false">3. 实机操控</button>
-      <button class="btn" type="button" data-tut-tab="online" aria-pressed="false">4. 联机与排位</button>
+      <button class="btn" type="button" data-tut-tab="core" aria-pressed="false">1. 通用框架</button>
+      <button class="btn" type="button" data-tut-tab="modes" aria-pressed="false">2. 玩法模式</button>
+      <button class="btn" type="button" data-tut-tab="loadout" aria-pressed="false">3. 配装与技能</button>
+      <button class="btn" type="button" data-tut-tab="control" aria-pressed="false">4. 实机操控</button>
+      <button class="btn" type="button" data-tut-tab="online" aria-pressed="false">5. 联机与排位</button>
     </div>
 
     <div id="tutDetailView" hidden>
       <div class="tut-kpi-grid">
         <div class="tut-kpi">
-          <span class="tut-kpi-lbl">标准赛制时长</span>
-          <span class="tut-kpi-val">3000 刻 · 2.5 分钟</span>
-          <span class="tut-kpi-sub">3v3 实时对抗 · 20 刻 = 1 秒 · BO1 / BO3</span>
+          <span class="tut-kpi-lbl">实时时间基准</span>
+          <span class="tut-kpi-val">20 刻 = 1 秒</span>
+          <span class="tut-kpi-sub">经典/皇冠默认 3000 刻 · 推车半场默认 2400 刻</span>
         </div>
         <div class="tut-kpi gold">
-          <span class="tut-kpi-lbl">击杀与赏金</span>
-          <span class="tut-kpi-val">+10 基础 / +15 赏金</span>
-          <span class="tut-kpi-sub">击杀 +3 赏金 · 占点区存活 6s +1 赏金</span>
+          <span class="tut-kpi-lbl">三大玩法模式</span>
+          <span class="tut-kpi-val">3v3 / 3攻2守 / 2v2v2</span>
+          <span class="tut-kpi-sub">均支持 BO1 / BO3 与开局 BP</span>
         </div>
         <div class="tut-kpi rose">
           <span class="tut-kpi-lbl">朝向背刺机制</span>
@@ -2461,52 +3722,116 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
         </div>
       </div>
 
-      <!-- 1. 核心玩法、胜负与地图机制 -->
+      <!-- 1. 通用基础框架与底层战斗机制 -->
       <section class="tut-card" data-tut-sec="core">
         <div class="tut-card-hdr">
-          <h4 class="tut-card-title"><span class="round-no">01</span>核心玩法、胜负与地图机制</h4>
-          <span class="adv-sec-sub">积分 · 赏金 · 地形跨水 · 道具优先 · 单刻互斥 · 移速叠加</span>
+          <h4 class="tut-card-title"><span class="round-no">01</span>通用基础框架与底层战斗机制</h4>
+          <span class="adv-sec-sub">全模式共用：时间刻度 · 地形交互 · 背刺 · 复活 · 单刻互斥 · 移速叠加</span>
         </div>
         <div class="tut-card-body">
           <div class="tut-grid">
             <div class="tut-box">
-              <div class="tut-box-hdr"><span class="bdg bdg-info">对局与积分</span>胜负判定与占点速率</div>
-              <p>3v3 实时对抗，单局 <b>2.5 分钟</b>（<span class="num-hi">3000 刻</span>，快速模式 1800 刻，<b>20 刻 = 1 秒</b>），总积分高者胜。支持 BO1 单局与 BO3 换边系列赛。</p>
-              <p>每次击杀敌方基础 <span class="num-hi">+10 分</span>；占领圆形区域（半径 180 格）按区内净多存活人数持续加分：净多 <b>1 / 2 / 3</b> 人分别为每 <b>1.5s / 1.0s / 0.8s</b> 加 1 分。</p>
-            </div>
-            <div class="tut-box">
-              <div class="tut-box-hdr"><span class="bdg bdg-gold">赏金与防滚雪球</span>连杀赏金、复活加速与团灭补偿</div>
-              <p>每击杀 1 人赏金 <b>+3 分</b>，在占领区内每存活 <b>6 秒</b> 赏金 <b>+1 分</b>（上限 <span class="num-hi">+15 分</span>），阵亡时击杀方额外获得其赏金。</p>
-              <p>阵亡 <b>5 秒</b>（100 刻）后在己方出生点随机位置复活，获得 <b>4 秒 +50% 出征加速</b>（执行攻击/施法或受控即提前结束）；己方三人同时阵亡（团灭）时全队每人额外 <b>+15 SP</b>。</p>
-            </div>
-            <div class="tut-box">
-              <div class="tut-box-hdr"><span class="bdg bdg-ok">地图、出生点与地形交互</span>墙体与水体规则</div>
-              <p>Default 为原图，Riverside 占领区偏左，Crosshair 中央有柱体和十字掩体。己方出生点（半径 180 格）内拥有 <b>50% 减伤</b>与每秒 <b>30% 最大血量</b>回复。</p>
-              <p><b>水体</b>阻挡常规移动，但<b>冲刺</b>可跨水（若冲刺终点落水，到入水点距离 &gt; 4× 到最近陆地距离则拉至最近陆地，否则回退入水点）；所有子弹与激光均可跨水。<b>墙体</b>阻挡移动与普通/狙击子弹，仅<b>致命激光</b>穿墙，<b>死亡宣告</b>会自动绕墙寻路。</p>
-            </div>
-            <div class="tut-box">
-              <div class="tut-box-hdr"><span class="bdg bdg-ok">道具刷新与拾取优先级</span>25 格半径 · 就近优先</div>
-              <p>道具每 <b>30 秒</b>刷新，拾取半径 <b>25 格</b>；多名单位同时在拾取圈内时由<b>离道具中心最近者</b>拾取（等距随机）。</p>
-              <p><span class="bdg bdg-ok">生命道具</span> 开局 30s 初刷，拾取者回满血 + <b>2s 无敌</b>，队友回 <b>30% 最大血量</b>（队友回血受重伤影响）；<span class="bdg bdg-info">充能道具</span> 开局 15s 初刷，拾取者 <b>+30 SP</b> + <b>净化眩晕/减速</b> + <b>4s 不可阻挡</b>，队友 <b>+10 SP</b>。</p>
+              <div class="tut-box-hdr"><span class="bdg bdg-info">时间与空间基准</span>20 TPS 确定性实时引擎</div>
+              <p>全场为外接半径 <b>1000 格</b>（内切半高 866 格）的正六边形场地，统一以 <b>20 刻 = 1 秒</b>（每刻 50ms）步进结算。各模式默认时长不同（经典/皇冠默认 3000 刻、推车每半场默认 2400 刻，均可选 1800 刻快速模式）。</p>
+              <p>存活角色之间具有刚体碰撞（不可重叠），技能射程按圆心距或模型边缘判定，具体模式胜负与特殊设施见「<b>02 三大玩法模式详解</b>」。</p>
             </div>
             <div class="tut-box">
               <div class="tut-box-hdr"><span class="bdg bdg-bad">单刻行动、前后摇与延迟</span>动作互斥与受控规则</div>
               <p>同一刻内攻击/施法与移动<b>互斥</b>，动作完成后进入后摇（<code>recovery_t &gt; 0</code>）期间不可移动或施法；仅<b>挥刀前摇</b>允许边走边挥（移速 ×0.5），<b>偏转力场</b>不锁移动但移速 ×0.5。</p>
-              <p>来自目标背后 <b>120° 扇形</b>的伤害造成 <span class="num-hi">1.5 倍背刺伤害</span>（护盾存在期间免疫背刺）。AI 操作固定有 <b>3 刻（150ms）</b>指令延迟，真人玩家当刻即时生效。</p>
+              <p>来自目标背后 <b>120° 扇形</b>的伤害造成 <span class="num-hi">1.5 倍背刺伤害</span>（存在临时护盾期间免疫背刺）。AI 操作固定有 <b>3 刻（150ms）</b>指令延迟，真人玩家当刻即时生效。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">通用地形：墙体与水体</span>跨水、穿墙与寻路</div>
+              <p><b>水体</b>阻挡常规移动，但<b>冲刺</b>可跨水（若冲刺终点落水，到入水点距离 &gt; 4× 到最近陆地距离则拉至最近陆地，否则回退入水点）；所有子弹与激光均可跨水。</p>
+              <p><b>墙体</b>阻挡移动与普通/狙击子弹，仅<b>致命激光</b>穿墙，<b>死亡宣告</b>会自动绕墙寻路。</p>
+            </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-gold">复活、出征加速与出生点保护</span>全模式通用</div>
+              <p>阵亡 <b>5 秒</b>（100 刻）后在己方出生点复活，获得 <b>4 秒 +50% 出征加速</b>（执行攻击/施法或受控即提前结束）。</p>
+              <p>在己方出生点区域内拥有 <b>50% 减伤</b>与每秒 <b>30% 最大血量</b>回复（受重伤减疗影响）。</p>
             </div>
             <div class="tut-box">
               <div class="tut-box-hdr"><span class="bdg bdg-warn">移速叠加公式</span>加减法先合并再乘倍率</div>
               <p>各类加速/减速在 <b>100%</b> 基础上按加减法叠加（不同来源叠加，同来源取更强/更久；<b>强力击减速</b>与<b>能量弹减速</b>可独立叠加），总和钳位至 <b>[20%, 240%]</b>。</p>
               <p>最后再乘以动作状态倍率：刀前摇 <b>×0.5</b>、偏转力场 <b>×0.5</b>（同时触发为 <b>×0.25</b>）。</p>
             </div>
+            <div class="tut-box">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">SP 获取与道具拾取规则</span>通用数值</div>
+              <p><b>SP 能量</b>上限 100：自然回复 <b>1 SP/s</b>、击杀 <b>+5</b>、助攻 <b>+3</b>、己方阵亡全队每人 <b>+6</b>、大招前摇被打断或目标失效返还 <b>60 SP</b>；同一目标 <b>20s</b> 内不可连点同一指向性大招。</p>
+              <p>含有常规道具的模式（经典占点、推车攻防）中，道具每 <b>30 秒</b>刷新、拾取半径 <b>25 格</b>（多单位同时在圈内由最近者优先拾取）。</p>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- 2. 体型、武器、技能与大招配置 -->
+      <!-- 2. 三大玩法模式详解 -->
+      <section class="tut-card" data-tut-sec="modes">
+        <div class="tut-card-hdr rose">
+          <h4 class="tut-card-title"><span class="round-no">02</span>三大玩法模式详解</h4>
+          <span class="adv-sec-sub">经典占点 (3v3) · 推车攻防 (3攻2守) · 皇冠湖心岛 (2v2v2)</span>
+        </div>
+        <div class="tut-card-body">
+          <div class="tut-subhdr">
+            <span class="tut-subhdr-l"><span class="bdg bdg-info">模式 1</span> 经典占点 (3v3)</span>
+            <span class="adv-sec-sub">默认 3000 刻 (150s) · 占领区 + 击杀/赏金 · 3 张对称地图</span>
+          </div>
+          <div class="tut-grid">
+            <div class="tut-box mode-classic">
+              <div class="tut-box-hdr"><span class="bdg bdg-info">积分与赏金</span>占点速率与防滚雪球</div>
+              <p>双方 3v3 对抗，结束时总积分高者胜。击杀基础 <span class="num-hi">+10 分</span>；占领区（半径 180 格）按净多存活人数持续加分：净多 <b>1 / 2 / 3</b> 人分别为每 <b>1.5s / 1.0s / 0.8s</b> 加 1 分。</p>
+              <p>每击杀 1 人赏金 <b>+3 分</b>，在占领区内每存活 <b>6 秒</b> 赏金 <b>+1 分</b>（上限 <span class="num-hi">+15 分</span>），阵亡时击杀方收割全部赏金。全队 3 人同时阵亡（团灭）时全队额外 <b>+15 SP</b>。</p>
+            </div>
+            <div class="tut-box mode-classic">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">地图与双道具</span>Default / Riverside / Crosshair</div>
+              <p>Default 为原图，Riverside 占领区偏左并带河道池塘，Crosshair 中央有柱体与十字掩体及环状水体；三图均上下镜像对称。BO3 系列赛逐局换边。</p>
+              <p><span class="bdg bdg-ok">生命道具</span> 开局 30s 初刷，拾取者回满血 + <b>2s 无敌</b>，队友回 <b>30% 最大血量</b>；<span class="bdg bdg-info">充能道具</span> 开局 15s 初刷，拾取者 <b>+30 SP</b> + <b>净化眩晕/减速</b> + <b>4s 不可阻挡</b>，队友 <b>+10 SP</b>。</p>
+            </div>
+          </div>
+
+          <div class="tut-subhdr">
+            <span class="tut-subhdr-l"><span class="bdg bdg-gold">模式 2</span> 推车攻防 (3攻2守 · 折返工厂 V3)</span>
+            <span class="adv-sec-sub">每半场默认 2400 刻 (120s) · 攻防互换 · 炮台 &amp; 迫击炮</span>
+          </div>
+          <div class="tut-grid">
+            <div class="tut-box mode-payload">
+              <div class="tut-box-hdr"><span class="bdg bdg-gold">两半场攻防互换</span>胜负判定与推车速率</div>
+              <p>单局包含上下两半场（先蓝攻红守，再红攻蓝守，每半场前独立 BP，默认 <b>2400 刻 / 120s</b>）。每队 3 人中，<b>3 号位（A3 / B3）进攻上场、防守轮休</b>，玩家可单独预设「进攻配装」与「防守配装」。</p>
+              <p><b>胜负顺序</b>：先比两半场推车最高进度（满分 <span class="num-hi">1600 = 100%</span>）；若均推满 100% 比完赛用时（更短胜）；若进度相同且均未完赛，比防守半场击杀分（守方击杀 +10 分）。</p>
+              <p><b>推车机制</b>：推车本身是可阻挡移动与弹道的<b>移动掩体</b>；圈内攻方净多 <b>≥2 人全速</b>（+1.5 进度/刻，约 80 格/秒），净多 <b>1 人半速</b>（约 40 格/秒），人数相等停滞，守方占优时倒退（约 40 格/秒）。</p>
+            </div>
+            <div class="tut-box mode-payload">
+              <div class="tut-box-hdr"><span class="bdg bdg-warn">工厂地形与可交互设施</span>高台 · 炮台 · 迫击炮</div>
+              <p><b>单向高台</b>：工厂内设有多段单向高台，可从高处跃下、向下冲刺或向下射击，不可从低处直接向上攀爬或穿透弹道；场内含生命与充能道具各 1 个。</p>
+              <p><b>防卫炮台（2 座 · 守方专属）</b>：血量 <b>250 HP</b>，守方在 60 格内按 <kbd>F</kbd> 瞬间部署未激活底座，或原地不受伤按住 <kbd>F</kbd> <b>5 秒（100 刻）</b>重部署/修复。射程 <b>650 格</b>，每 4 发循环为 3 发常规能量弹（10 伤）+ 1 发高能弹（<b>25 伤</b>、2s 减速、高速）；可被攻方集火摧毁。</p>
+              <p><b>公共迫击炮（1 座 · 双方可用）</b>：位于地图上方，<b>250 HP</b>，CD <b>25 秒</b>（500 刻），全图选点轰炸：<b>3 秒（60 刻）</b>落地（公开半径 <b>250 格</b>预警圈），造成中心 <b>200 → 边缘 40</b> 伤害与 <b>30% 减速</b>（4.0s→0.8s），并减速推车 30%；<b>敌我无差别伤害</b>！损毁后按住 <kbd>F</kbd> <b>5 秒</b>修复。</p>
+            </div>
+          </div>
+
+          <div class="tut-subhdr">
+            <span class="tut-subhdr-l"><span class="bdg bdg-ok">模式 3</span> 皇冠湖心岛 (2v2v2 · 湖心岛 V3b)</span>
+            <span class="adv-sec-sub">默认 3000 刻 (150s) · 三方混战 · 持冠增益 · 草丛潜行</span>
+          </div>
+          <div class="tut-grid">
+            <div class="tut-box mode-crown">
+              <div class="tut-box-hdr"><span class="bdg bdg-ok">皇冠争夺与持冠增益</span>高回报高风险核心</div>
+              <p>蓝 / 红 / 绿三队 2v2v2 混战，默认 <b>3000 刻（150s）</b>，结束时总分最高队伍获胜（同分比较累计持冠时长）。</p>
+              <p><b>得分规则</b>：首次拾取或从其他队伍手中夺取皇冠立即 <span class="num-hi">+25 分</span>（同队重新拾取不重复加分）；持冠期间每秒为本队 <b>+1 分</b>；普通击杀 <b>+10 分</b>，击杀持冠者额外奖至 <span class="num-hi">+20 分</span>。</p>
+              <p><b>持冠者强力增益</b>：受到伤害 <b>-20%</b>、技能冷却 <b>-20%</b>，且持冠者完成击杀时回复 <b>30 HP</b> 并将击杀 SP 提升至 <b>20 SP</b>（鬼魅一击击杀 <b>25 SP</b>）。阵亡时皇冠原地掉落。</p>
+            </div>
+            <div class="tut-box mode-crown">
+              <div class="tut-box-hdr"><span class="bdg bdg-info">湖心岛、草丛与中立迫击炮</span>视野博弈</div>
+              <p><b>环形湖泊与三桥</b>：中央湖心岛被环形水域包围，仅 3 座窄桥连接西北 / 东北 / 南方三座圆形单向出生屏障（外部无法向内穿透）。本模式<b>无生命与充能常规道具</b>。</p>
+              <p><b>草丛潜行（4 片）</b>：进入草丛且距上次攻击/交互满 <b>2 秒（40 刻）</b>后，对草丛外的敌方隐形（同片草丛内可见）；<b>持冠者无法通过草丛隐身</b>。</p>
+              <p><b>中立迫击炮</b>：湖心岛西侧设 1 座公共迫击炮，三队均可在 55 格内按 <kbd>F</kbd> 发射或按住 5s 修复（250 HP、25s CD、3s 落地、半径 250 格、200→40 伤 + 30% 减速，<b>敌我无差别伤害</b>）。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 体型、武器、技能与大招配置 -->
       <section class="tut-card" data-tut-sec="loadout">
         <div class="tut-card-hdr gold">
-          <h4 class="tut-card-title"><span class="round-no">02</span>体型、武器、技能与大招配置</h4>
+          <h4 class="tut-card-title"><span class="round-no">03</span>体型、武器、技能与大招配置</h4>
           <span class="adv-sec-sub">3 体型 · 4 主/副武器 · 3 位移 · 3 防御 · 4 大招</span>
         </div>
         <div class="tut-card-body">
@@ -2662,11 +3987,11 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
         </div>
       </section>
 
-      <!-- 3. 实机操控（PC 与移动端） -->
+      <!-- 4. 实机操控（PC 与移动端） -->
       <section class="tut-card" data-tut-sec="control">
         <div class="tut-card-hdr mint">
-          <h4 class="tut-card-title"><span class="round-no">03</span>实机操控（PC 键鼠 &amp; 移动端触屏）</h4>
-          <span class="adv-sec-sub">支持自定义键位、PC 狙击双模式、移动端拖拽布局与视角调节</span>
+          <h4 class="tut-card-title"><span class="round-no">04</span>实机操控（PC 键鼠 &amp; 移动端触屏）</h4>
+          <span class="adv-sec-sub">支持自定义键位、设施交互与迫击炮瞄准、狙击双模式、移动端拖拽布局</span>
         </div>
         <div class="tut-card-body">
           <div class="tut-key-grid">
@@ -2678,52 +4003,53 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
             <div class="tut-key-item"><span>位移技能</span><kbd>Shift</kbd></div>
             <div class="tut-key-item"><span>防御技能</span><kbd>E</kbd></div>
             <div class="tut-key-item"><span>释放大招</span><kbd>R</kbd></div>
+            <div class="tut-key-item"><span>设施交互 / 迫击炮</span><kbd>F</kbd></div>
             <div class="tut-key-item"><span>呼出计分板</span><kbd>Tab</kbd></div>
             <div class="tut-key-item"><span>解锁光标 / 退出</span><kbd>Esc</kbd></div>
             <div class="tut-key-item"><span>快速锁定目标</span><kbd>1 / 2 / 3</kbd></div>
-            <div class="tut-key-item"><span>隐藏顶部比分</span><span class="bdg bdg-info">点击计分板</span></div>
           </div>
           <div class="tut-grid">
             <div class="tut-box">
-              <div class="tut-box-hdr"><span class="bdg bdg-gold">PC 狙击双模式 &amp; 防晕 3D</span></div>
-              <p><b>狙击枪（默认按住模式）</b>：按住左/右键起蓄瞄准，松开即击发；若在第 1~7 刻提前松手，系统会在第 8 刻进入窗口瞬间自动早射。可在设置切换为「点击起蓄，再次点击早射」替代模式。</p>
+              <div class="tut-box-hdr"><span class="bdg bdg-gold">PC 狙击双模式、设施交互 &amp; 防晕 3D</span></div>
+              <p><b>狙击枪（默认点按模式）</b>：短按左/右键起蓄瞄准，蓄满自动发射或再次点击提前早射；可在设置切换为「按住蓄力、松开发射」模式。</p>
+              <p><b>设施交互 (<kbd>F</kbd>)</b>：推车/皇冠模式下靠近底座或迫击炮自动弹出提示；炮台空底座点按即部署，修复/重部署需原地按住 5 秒；迫击炮默认点按 <kbd>F</kbd> 打开 2D 全图战术盘左键发射（也可在设置切为按住瞄准、松开发射）。</p>
               <p><b>防晕 3D 模式</b>：锁定俯仰角、自由鼠标指向瞄准；指针停留左右边缘 <b>1 秒</b>后步进 <b>30°</b> 转向（连转 3 次内加速至 <b>0.5 秒/次</b>）。<kbd>Shift</kbd> 冲刺优先朝键盘移动方向。</p>
             </div>
             <div class="tut-box">
               <div class="tut-box-hdr"><span class="bdg bdg-ok">PC 指向性技能 &amp; 移动端触屏</span></div>
               <p><b>PC 指向性技能</b>：长按预览射程并弹出底部头像栏，可用鼠标指点或按 <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 锁定目标；<b>鬼魅一击</b>闪现成功会同步一帧朝向目标。</p>
-              <p><b>移动端触屏</b>：左轮盘移动（激光期间接管转向），右侧方向技能按住拖动出死区显真实射程/扇形预览、松手释放，拖入圆形取消框可取消；狙击拖动出死区后站定蓄力、松手发射（提前松手入窗早射，也可点取消圆框）；指向性技能按住弹出头像轮盘、轻点锁最近。移动时可直接多指点击界面按钮；默认锁定俯仰角、不锁定镜头方向（可拖动右半屏空白处旋转视角），设置中支持近/中/远视角、自定义拖拽布局、框量调节及分别开关俯仰角/镜头方向锁定。</p>
+              <p><b>移动端触屏</b>：左轮盘移动（激光期间接管转向），右侧方向技能按住拖动出死区显真实射程/扇形预览、松手释放，拖入圆形取消框可取消；靠近炮台/迫击炮时居中弹出专属交互圆钮；指向性技能按住弹出头像轮盘、轻点锁最近。默认锁定俯仰角、可拖动右半屏空白处水平旋转视角，点击顶部计分板可隐藏/恢复。</p>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- 4. 联机大厅、BP 换装、BO3 连续对局与排位规则 -->
+      <!-- 5. 联机大厅、统一补位 AI、BP 换装、BO3 连续对局与排位规则 -->
       <section class="tut-card" data-tut-sec="online">
         <div class="tut-card-hdr rose">
-          <h4 class="tut-card-title"><span class="round-no">04</span>联机大厅、BP 换装、BO3 连续对局与排位规则</h4>
-          <span class="adv-sec-sub">对战 AI / 真人对战双模式 · 最多 4 Bot · 真人 / 人机 / AI 三榜独立</span>
+          <h4 class="tut-card-title"><span class="round-no">05</span>联机大厅、统一补位 AI、BO3 与排位规则</h4>
+          <span class="adv-sec-sub">全模式对战 AI / 真人对战 · 统一补位 AI · BO3 轮换 · 三榜独立</span>
         </div>
         <div class="tut-card-body">
           <div class="tut-grid">
             <div class="tut-box">
-              <div class="tut-box-hdr"><span class="bdg bdg-info">房间模式与特邀 AI 限制</span></div>
-              <p>联机房间分为<b>对战 AI（红方固定 3 AI · 显示人机 ELO）</b>与<b>真人对战（两队各至少 1 名真人 · 显示真人 ELO）</b>，房主可在房内切换模式（切至对战 AI 需红方无真人；切至真人对战会自动移出特邀 AI）。</p>
-              <p>每房最多 <b>4 个 AI Bot</b>；特邀队伍<b>日冕 / 月蚀</b>仅在对战 AI 模式的红方对手位可用。满 6 席且有非房主超 <b>15 秒未准备</b>会自动移出。</p>
+              <div class="tut-box-hdr"><span class="bdg bdg-info">房间类型、预设与统一补位 AI</span></div>
+              <p>三大模式均支持<b>对战 AI（显示人机 ELO）</b>与<b>真人对战（至少两队各含真人 · 显示真人 ELO）</b>，每房最多 <b>4 个 AI Bot</b>。推车真人对战提供「<b>4真人 + 2进攻补位AI</b>」预设，皇冠真人对战提供「<b>两队4真人 vs 绿队2AI</b>」预设。</p>
+              <p>房主可在房内勾选<b>统一补位 AI</b>（经典/推车锁定两边 3 号位 A3/B3；皇冠锁定三队 2 号位 A2/B2/C2），开启后对应席位禁止玩家入座，任一侧选定或移除 AI 即全侧同步生效。</p>
             </div>
             <div class="tut-box">
-              <div class="tut-box-hdr"><span class="bdg bdg-gold">BO3 连续赛与回放录制</span></div>
-              <p>BO3 系列赛每小局结束后在统计界面停留最多 <b>10 秒</b>后自动换边开下一局，全员点击「开始下一局」可立刻开战；整场结束后回到房间，所有非房主须重新准备。</p>
+              <div class="tut-box-hdr"><span class="bdg bdg-gold">全模式 BO3 连续赛与回放录制</span></div>
+              <p>三大模式均支持 BO3 系列赛（小局间在统计界面停留最多 <b>10 秒</b>，全员点击即刻开战；整场结束后自动恢复原席位且非房主重新准备）：<b>经典占点</b>逐局换边；<b>推车攻防</b>互换先攻且守方两人三局按 <b>AB → BC → CA</b> 轮换（先赢 2 局结束）；<b>皇冠湖心岛</b>蓝/红/绿三队逐局轮换点位（先拿 2 胜提前结束，1:1:1 按三局总积分结算）。</p>
               <p>默认不记录回放，勾选「记录并生成本局回放」后赛后可查看或下载回放文件。</p>
             </div>
             <div class="tut-box">
-              <div class="tut-box-hdr"><span class="bdg bdg-warn">按序排队 &amp; 单号防多开</span></div>
-              <p>仅点击「开始对战」后占用服务器对局配额；满载时严格按先来后到排队开局。正式环境默认禁止同账号多开，新窗口登录会把旧窗口踢回主界面。</p>
+              <div class="tut-box-hdr"><span class="bdg bdg-warn">按序排队、未准备踢出 &amp; 防多开</span></div>
+              <p>仅点击「开始对战」后占用服务器对局配额；满载时严格按先来后到排队开局。满 6 席且有非房主超 <b>15 秒未准备</b>会自动移出；正式环境禁止同账号多开，新窗口登录会把旧窗口踢回主界面。</p>
             </div>
             <div class="tut-box">
               <div class="tut-box-hdr"><span class="bdg bdg-ok">开局 BP 与三榜独立 ELO</span></div>
-              <p>开启 BP 时双方先见初始配装并有 <b>10 秒</b>投票选择 1 名本队换装位，再给被选人最多 <b>10 秒</b>换装。</p>
-              <p>排位分为<b>真人 ELO</b>（仅 6 真人 3v3）、<b>人机 ELO</b>（蓝方含真人对抗红方 3 AI）与 <b>AI Bot 天梯榜</b>（仅 C++ 程序打榜），三榜互不污染。</p>
+              <p>开启 BP 时双方先见初始配装并有 <b>10 秒</b>投票选择 1 名本队换装位，再给被选人最多 <b>10 秒</b>换装（推车攻防上下两半场开局前各进行一次 BP）。</p>
+              <p>排位分为<b>真人 ELO</b>（纯 6 真人对局）、<b>人机 ELO</b>（己方真人对抗全 AI 敌阵）与 <b>AI Bot 天梯榜</b>（按玩法模式分榜，仅 C++ 程序打榜），互不污染；特邀队伍日冕/月蚀仅在经典对战 AI 红方可用。</p>
             </div>
           </div>
         </div>
@@ -2770,6 +4096,47 @@ body.is-mobile #steplbl { min-width: 68px; font-size: 11.5px; }
   });
 })();
 </script>
-<script type="module" src="./stage/stage.js?v=20261224.5"></script>
+<dialog class="modal-panel" id="playerProfile" aria-labelledby="profileName">
+  <header class="modal-head">
+    <h3 id="profileName">个人战绩</h3>
+    <form method="dialog"><button type="submit" class="btn" aria-label="关闭个人战绩">关闭</button></form>
+  </header>
+  <div class="lb-tabs">
+    <button type="button" class="btn" id="profilePvp">真人 PvP</button>
+    <button type="button" class="btn" id="profilePve">人机 PvE</button>
+  </div>
+  <p id="profileStatus" role="status"></p>
+  <section id="profileBody" hidden>
+    <h4 class="csec-title">生涯数据概览 <span class="profile-sub" id="profileCount"></span></h4>
+    <div class="profile-box">
+      <div id="profileCareer">
+        <div class="profile-sub">天梯 ELO <strong id="profileElo"></strong><span id="profileRd"></span></div>
+        <div>
+          <div class="profile-line"><span id="profileRanked"></span><b id="profileRate"></b></div>
+          <div id="profileSplit" aria-hidden="true"></div>
+          <div class="profile-line profile-sub"><span class="profile-win" id="profileWins"></span><span class="profile-loss" id="profileLosses"></span><span id="profileDraws"></span></div>
+        </div>
+      </div>
+      <div id="profileLifetime"></div>
+    </div>
+    <h4 class="csec-title">近期数据 <span id="profileWindow" class="profile-sub"></span></h4>
+    <div id="profileMetrics"></div>
+    <h4 class="csec-title">模式生涯统计</h4>
+    <div class="tut-tbl-wrap profile-box"><table class="st-tbl" aria-label="模式生涯统计">
+      <thead><tr><th>模式</th><th>场次</th><th>胜率</th><th>Rating</th><th>KDA</th><th>场均 K / D / A</th></tr></thead>
+      <tbody id="profileGroups"></tbody>
+    </table></div>
+    <details id="profileNote" class="profile-sub"><summary>统计说明</summary>
+      生涯明细从有记录的小局开始累计，包含非计分对局。推车攻防按实际出战半场统计，胜负按整局计算。KDA 为总击杀与助攻之和除以总死亡，分母至少为 1。
+    </details>
+    <h4 class="csec-title">近期对局 <span id="profileGameCount" class="profile-sub"></span></h4>
+    <p id="profileEmpty" hidden>暂无近期记录</p>
+    <div id="profileRecent" class="tut-tbl-wrap profile-box"><table class="st-tbl" aria-label="近期对局">
+      <thead><tr><th>时间</th><th>模式</th><th>结果</th><th>Rating</th><th>K / D / A</th><th>ELO 变化</th></tr></thead>
+      <tbody id="profileGames"></tbody>
+    </table></div>
+  </section>
+</dialog>
+<script type="module" src="./stage/stage.js?v=20261227.8"></script>
 </body>
 </html>

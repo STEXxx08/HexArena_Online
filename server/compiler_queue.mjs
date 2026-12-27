@@ -4,8 +4,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isBotEvaluating } from './db.mjs';
+import { botSupportsMode, defaultBotForMode, defaultMapForMode, modeDefaultSteps, normalizeMode } from '../docs/stage/roster.mjs';
+import { isBotEvaluating, sourceHasTurretHint } from './db.mjs';
 import { buildNextSeriesHistory, runHeadlessBotMatch } from './engine_proc.mjs';
+import { SandboxBot } from './sandbox_bot.mjs';
 import {
   CALIBRATION_MIN_GAMES,
   CALIBRATION_TARGET_RD,
@@ -19,6 +21,40 @@ import {
   updateGlicko2,
 } from './rating.mjs';
 import { checkCppSource } from './source_check.mjs';
+
+const TURRET_PROBE_PAYLOAD = [
+  'HEXARENA_TURRET 1',
+  '0 0 0 0 0',
+  '10 18000 0 0 12000 0 200',
+  '1 12000 0 6000 0 1 0 0 0 0 0',
+  '0 0 0 0 0 1 0 0 0 0 0',
+  '0 0 0 0 0 1 0 0 0 0 0',
+  '0 0 0 0 0 1 0 0 0 0 0',
+  '0 0 0 0 0 1 0 0 0 0 0',
+  '',
+].join('\n');
+
+export async function probeTurretBinary(binaryPath, timeoutMs = 1500) {
+  if (!binaryPath || !fs.existsSync(binaryPath)) return { ok: false, error: '可执行文件不存在' };
+  const bot = new SandboxBot(binaryPath, { nice: 5, maxTimeouts: 2 });
+  try {
+    bot.pushInput(TURRET_PROBE_PAYLOAD);
+    const line = await bot.readOutputLine(timeoutMs, '');
+    const trimmed = String(line || '').trim();
+    if (!/^-?\d+$/.test(trimmed)) {
+      return { ok: false, error: trimmed ? `炮台协议输出格式无效：${trimmed.slice(0, 40)}` : '程序未响应 HEXARENA_TURRET 1 炮台协议' };
+    }
+    const val = Number.parseInt(trimmed, 10);
+    if (val !== -1 && (val < 0 || val >= 360000)) {
+      return { ok: false, error: `炮台输出角度越界：${val}（需为 -1 或 0..359999）` };
+    }
+    return { ok: true, angle: val };
+  } catch (err) {
+    return { ok: false, error: err?.message || '炮台协议冒烟检测异常' };
+  } finally {
+    bot.close();
+  }
+}
 
 const UPDATE_CHECK_GAMES = 2;
 const UPDATE_CHECK_STEPS = 600;
@@ -250,7 +286,70 @@ export class CompilerQueue {
     return this.queue.length + (this.activeJob ? 1 : 0);
   }
 
-  enqueueSubmit({ botId, name, authorName, ownerId, code }) {
+  async compileStandaloneTurret({ playerId, name = '自定义炮台', code }) {
+    const probs = checkCppSource(code);
+    if (probs.length > 0) {
+      return { ok: false, error: probs.join('；') };
+    }
+    if (!this.gxx) {
+      return { ok: false, error: '服务器未配置 C++ 编译器' };
+    }
+    const cleanName = String(name || '自定义炮台').trim().replace(/[^\w\u4e00-\u9fa5.\-_ ]/g, '').slice(0, 24).trim() || '自定义炮台';
+    const root = path.join(this.db.dataDir, 'turrets', playerId);
+    fs.mkdirSync(root, { recursive: true });
+    const revisionDir = fs.mkdtempSync(path.join(root, 'rev-'));
+    const srcPath = path.join(revisionDir, 'turret.cpp');
+    const outBin = path.join(revisionDir, process.platform === 'win32' ? 'turret.exe' : 'turret');
+    try {
+      fs.writeFileSync(srcPath, code, 'utf8');
+      const args = ['-std=c++17', '-O2', '-I', this.devDir];
+      if (process.platform === 'win32') args.push('-static', '-Wl,--stack,67108864');
+      args.push(srcPath, '-o', outBin);
+      let cmd = this.gxx;
+      let finalArgs = args;
+      if (process.platform === 'linux') {
+        cmd = 'nice';
+        finalArgs = ['-n', '19', this.gxx, ...args];
+      }
+      const env = { ...process.env };
+      env.PATH = path.dirname(this.gxx) + path.delimiter + (env.PATH || '');
+      const compRes = await runSubprocess(cmd, finalArgs, { cwd: revisionDir, env, timeoutMs: 45000 });
+      if (compRes.timedOut || compRes.code !== 0 || !fs.existsSync(outBin)) {
+        try { fs.rmSync(revisionDir, { recursive: true, force: true }); } catch (_) {}
+        return {
+          ok: false,
+          error: compRes.timedOut
+            ? '炮台程序编译超时 (45s)'
+            : `炮台程序编译失败：\n${(compRes.stderr || compRes.stdout).slice(-1200)}`,
+        };
+      }
+      const probe = await probeTurretBinary(outBin, 2000);
+      if (!probe.ok) {
+        try { fs.rmSync(revisionDir, { recursive: true, force: true }); } catch (_) {}
+        return {
+          ok: false,
+          error: `${probe.error}。请确认程序在读取首行 "HEXARENA_TURRET 1" 后调用 turret::run(...) 或按炮台协议输出 -1 / 0..359999。`,
+        };
+      }
+      return {
+        ok: true,
+        turret: {
+          name: cleanName,
+          status: 'ready',
+          error: '',
+          binaryPath: outBin,
+          srcPath,
+          updatedAt: Date.now(),
+        },
+      };
+    } catch (err) {
+      try { fs.rmSync(revisionDir, { recursive: true, force: true }); } catch (_) {}
+      return { ok: false, error: err?.message || '炮台编译失败' };
+    }
+  }
+
+  enqueueSubmit({ botId, name, authorName, ownerId, code, mode = 'classic' }) {
+    const gm = normalizeMode(mode);
     const probs = checkCppSource(code);
     if (probs.length > 0) {
       return { ok: false, error: probs.join('；') };
@@ -279,6 +378,8 @@ export class CompilerQueue {
       authorName: authorName || '匿名玩家',
       ownerId,
       tier: 'user',
+      mode: gm,
+      modes: [gm],
       status: 'queued',
       error: '',
       ...getBotRating(),
@@ -327,7 +428,7 @@ export class CompilerQueue {
         return { ok: false, error: `对手 ${cleanOppId} 不存在或未就绪（缺少可执行文件）` };
       }
     } else {
-      const others = this._placementCandidates().filter((b) => b.id !== cleanBotId);
+      const others = this._placementCandidates(this._botMode(bot)).filter((b) => b.id !== cleanBotId);
       if (others.length === 0) {
         return { ok: false, error: '没有可用的就绪对手参与自动匹配' };
       }
@@ -525,6 +626,15 @@ export class CompilerQueue {
         );
       }
 
+      let hasTurretAi = false;
+      try {
+        const srcText = fs.readFileSync(srcPath, 'utf8');
+        if (sourceHasTurretHint(srcText)) {
+          const probe = await probeTurretBinary(outBin, 1500);
+          hasTurretAi = probe.ok;
+        }
+      } catch (_) {}
+
       const updating = submission.kind === 'update';
       const evaluation = updating
         ? await this._checkUpdate(bot, outBin, progress, wasDeleted)
@@ -547,6 +657,7 @@ export class CompilerQueue {
         status: 'ready', error: '',
         hasNative: true, binaryPath: outBin, srcPath,
         hasWasm: false, wasmJsPath: '',
+        hasTurretAi,
         updatedAt: Date.now(),
       });
       delete submission.srcPath;
@@ -582,22 +693,66 @@ export class CompilerQueue {
     }
   }
 
-  _placementCandidates() {
-    return Array.from(this.db.bots.values()).filter(bot =>
-      this.db.rankedId(bot.id) === bot.id && this.db.resolveBotBinary(bot.id));
+  _botMode(bot) {
+    return normalizeMode(bot?.mode || bot?.modes?.[0] || 'classic');
   }
 
-  _matchPaths(bot, binary, opponent, otherBinary, asBlue) {
+  _placementCandidates(mode = 'classic') {
+    const gm = normalizeMode(mode);
+    return Array.from(this.db.bots.values()).filter((bot) =>
+      this.db.rankedId(bot.id) === bot.id &&
+      botSupportsMode(bot, gm) &&
+      this.db.resolveBotBinary(bot.id));
+  }
+
+  _pickThirdCrownBot(botId, oppId) {
+    const anchor = defaultBotForMode('crown');
+    const cands = this._placementCandidates('crown').filter((b) => b.id !== botId && b.id !== oppId);
+    return cands.find((b) => b.id === anchor) || cands[0] || this.db.bots.get(oppId) || this.db.bots.get(botId);
+  }
+
+  _matchPaths(bot, binary, opponent, otherBinary, asBlue, mode = 'classic') {
+    const gm = normalizeMode(mode);
+    if (gm === 'payload') {
+      const a = asBlue ? [binary, binary, binary] : [otherBinary, otherBinary, otherBinary];
+      const b = asBlue ? [otherBinary, otherBinary] : [binary, binary];
+      return [...a, ...b];
+    }
+    if (gm === 'crown') {
+      const a = this.db.rankedPaths(bot.id, binary, 2);
+      const b = this.db.rankedPaths(opponent.id, otherBinary, 2);
+      const third = this._pickThirdCrownBot(bot.id, opponent.id);
+      const thirdBin = third ? this.db.resolveBotBinary(third.id) : otherBinary;
+      const c = third ? this.db.rankedPaths(third.id, thirdBin || otherBinary, 2) : [otherBinary, otherBinary];
+      return asBlue ? [...a, ...b, ...c] : [...b, ...a, ...c];
+    }
     if (!this.db.lineups?.has(bot.id) && !this.db.lineups?.has(opponent.id)) return undefined;
-    const a = this.db.rankedPaths(bot.id, binary);
-    const b = this.db.rankedPaths(opponent.id, otherBinary);
+    const a = this.db.rankedPaths(bot.id, binary, 3);
+    const b = this.db.rankedPaths(opponent.id, otherBinary, 3);
     return asBlue ? a.concat(b) : b.concat(a);
   }
 
+  _scoreFromMatchResult(result, mode, asBlue) {
+    if (normalizeMode(mode) === 'crown') {
+      const mySc = asBlue ? (result.scoreA ?? 0) : (result.scoreB ?? 0);
+      const oppSc = asBlue ? (result.scoreB ?? 0) : (result.scoreA ?? 0);
+      if (mySc !== oppSc) return mySc > oppSc ? 1 : 0;
+      const hold = Array.isArray(result.crownHold) ? result.crownHold : [0, 0, 0];
+      const myH = asBlue ? hold[0] : hold[1];
+      const oppH = asBlue ? hold[1] : hold[0];
+      if (myH !== oppH) return myH > oppH ? 1 : 0;
+      return 0.5;
+    }
+    return result.winner === 'draw' ? 0.5 : Number(result.winner === (asBlue ? 'A' : 'B'));
+  }
+
   async _checkUpdate(bot, outBin, progress, wasDeleted) {
+    const mode = this._botMode(bot);
+    const mapId = defaultMapForMode(mode);
     const rating = getBotRating(bot);
-    const opponent = pickNextPlacementOpponent(bot, this._placementCandidates(), new Set(), {
-      matches: this.db.botMatches,
+    const modeMatches = this.db.botMatches.filter((m) => normalizeMode(m.mode || 'classic') === mode);
+    const opponent = pickNextPlacementOpponent(bot, this._placementCandidates(mode), new Set(), {
+      matches: modeMatches,
       forceClose: true,
     });
     if (!opponent) return { rating, done: 0 };
@@ -612,7 +767,9 @@ export class CompilerQueue {
       try {
         const result = await this.matchRunner({
           engineBin: this.engineBin,
-          botPaths: this._matchPaths(bot, outBin, opponent, opponent.binaryPath, asBlue),
+          mode,
+          mapId,
+          botPaths: this._matchPaths(bot, outBin, opponent, opponent.binaryPath, asBlue, mode),
           botAPath: asBlue ? outBin : opponent.binaryPath,
           botBPath: asBlue ? opponent.binaryPath : outBin,
           botAName: asBlue ? bot.name : opponent.name,
@@ -624,7 +781,7 @@ export class CompilerQueue {
         });
         if (wasDeleted() || !this.db.bots.has(opponent.id) || result.timeouts >= 15) break;
         prevResult = result;
-        const score = result.winner === 'draw' ? 0.5 : Number(result.winner === (asBlue ? 'A' : 'B'));
+        const score = this._scoreFromMatchResult(result, mode, asBlue);
         checks.push({ elo: opponent.elo, rd: opponent.rd, score });
       } catch (_) {
         break;
@@ -640,13 +797,19 @@ export class CompilerQueue {
   }
 
   async _placeNewBot(bot, outBin, total, progress, wasDeleted) {
+    const mode = this._botMode(bot);
+    const mapId = defaultMapForMode(mode);
+    const anchorId = defaultBotForMode(mode);
+    const defaultSteps = mode === 'payload' ? Math.min(this.matchSteps, 2400) : this.matchSteps;
     progress('testing', 'smoke_test');
     const smoke = await this.matchRunner({
       engineBin: this.engineBin,
+      mode,
+      mapId,
       botAPath: outBin,
-      botBPath: this.db.resolveBotBinary('baseline') || outBin,
+      botBPath: this.db.resolveBotBinary(anchorId) || outBin,
       botAName: bot.name,
-      botBName: 'baseline',
+      botBName: anchorId,
       seed: 7,
       steps: 200,
       shouldAbort: wasDeleted,
@@ -659,9 +822,10 @@ export class CompilerQueue {
     const matches = [];
     const played = new Set();
     let doneCount = 0;
+    const modeHist = this.db.botMatches.filter((m) => normalizeMode(m.mode || 'classic') === mode);
     while (doneCount < total) {
       const seriesLen = Math.min(2, total - doneCount);
-      const candidates = this._placementCandidates().map((c) => {
+      const candidates = this._placementCandidates(mode).map((c) => {
         const sim = opponentRatings.get(c);
         return sim ? { ...c, ...sim } : c;
       });
@@ -669,7 +833,7 @@ export class CompilerQueue {
         { id: bot.id, ratingSince: bot.ratingSince || 0, ...rating },
         candidates,
         played,
-        { matches: [...this.db.botMatches, ...matches] },
+        { matches: [...modeHist, ...matches] },
       );
       const opp = oppRef ? this.db.bots.get(oppRef.id) : null;
       if (!opp) break;
@@ -684,13 +848,15 @@ export class CompilerQueue {
         const seed = ((baseSeed ^ (r * 9973)) >>> 0) || (r + 1);
         const result = await this.matchRunner({
           engineBin: this.engineBin,
-          botPaths: this._matchPaths(bot, outBin, opp, opp.binaryPath, asBlue),
+          mode,
+          mapId,
+          botPaths: this._matchPaths(bot, outBin, opp, opp.binaryPath, asBlue, mode),
           botAPath: asBlue ? outBin : opp.binaryPath,
           botBPath: asBlue ? opp.binaryPath : outBin,
           botAName: asBlue ? bot.name : opp.name,
           botBName: asBlue ? opp.name : bot.name,
           seed,
-          steps: this.matchSteps,
+          steps: defaultSteps,
           seriesHistory,
           shouldAbort: wasDeleted,
         });
@@ -698,18 +864,19 @@ export class CompilerQueue {
         if (!this.db.bots.has(opp.id)) break;
         prevResult = result;
 
-        const score = result.winner === 'draw' ? 0.5 : Number(result.winner === (asBlue ? 'A' : 'B'));
+        const score = this._scoreFromMatchResult(result, mode, asBlue);
         const oppRating = opponentRatings.get(opp) || getBotRating(opp);
         recordBotResult(rating, oppRating, score);
         recordBotResult(oppRating, rating, 1 - score);
         opponentRatings.set(opp, oppRating);
         matches.push({
           t: Date.now(),
+          mode,
           botA: asBlue ? bot.id : opp.id,
           botB: asBlue ? opp.id : bot.id,
           scoreA: result.scoreA,
           scoreB: result.scoreB,
-          winner: result.winner,
+          winner: score === 0.5 ? 'draw' : (asBlue ? (score === 1 ? 'A' : 'B') : (score === 1 ? 'B' : 'A')),
         });
         doneCount++;
       }
@@ -788,12 +955,16 @@ export class CompilerQueue {
       return;
     }
 
+    const mode = this._botMode(bot);
+    const mapId = defaultMapForMode(mode);
+    const modeMatches = this.db.botMatches.filter((m) => normalizeMode(m.mode || 'classic') === mode);
+
     let opp = null;
     if (job.opponentId) {
       opp = this.db.bots.get(job.opponentId) || null;
     } else {
-      opp = pickNextPlacementOpponent(bot, this._placementCandidates(), new Set(), {
-        matches: this.db.botMatches,
+      opp = pickNextPlacementOpponent(bot, this._placementCandidates(mode), new Set(), {
+        matches: modeMatches,
       });
     }
     const oppBin = opp ? this.db.resolveBotBinary(opp.id) : null;
@@ -814,7 +985,7 @@ export class CompilerQueue {
     const totalRounds = Math.max(1, job.seriesGames ?? (job.kind === 'calibrate' ? 2 : 1));
     const startRound = Math.max(0, job.roundIdx || 0);
     const rated = job.rated !== false;
-    const steps = job.steps || this.matchSteps;
+    const steps = job.steps || (mode === 'payload' ? Math.min(this.matchSteps, 2400) : this.matchSteps);
     let prevResult = job.prevResult || null;
     const baseSeed = job.baseSeed || (((Date.now() ^ (((bot.games || 0) + 1) * 9973)) >>> 0) || 1);
     const botEloBefore = Math.round(bot.elo ?? DEFAULT_ELO);
@@ -844,7 +1015,9 @@ export class CompilerQueue {
       try {
         const mRes = await this.matchRunner({
           engineBin: this.engineBin,
-          botPaths: this._matchPaths(bot, botBin, opp, oppBin, asBlue),
+          mode,
+          mapId,
+          botPaths: this._matchPaths(bot, botBin, opp, oppBin, asBlue, mode),
           botAPath: asBlue ? botBin : oppBin,
           botBPath: asBlue ? oppBin : botBin,
           botAName: asBlue ? bot.name : opp.name,
@@ -860,9 +1033,9 @@ export class CompilerQueue {
         if (!this.db.bots.has(bot.id) || !this.db.bots.has(opp.id)) return;
 
         prevResult = mRes;
-        const botWon = (asBlue && mRes.winner === 'A') || (!asBlue && mRes.winner === 'B');
-        const isDraw = mRes.winner === 'draw';
-        const score = isDraw ? 0.5 : (botWon ? 1 : 0);
+        const score = this._scoreFromMatchResult(mRes, mode, asBlue);
+        const isDraw = score === 0.5;
+        const botWon = score === 1;
 
         if (rated) {
           recordBotResult(bot, opp, score);
@@ -870,11 +1043,12 @@ export class CompilerQueue {
 
           this.db.botMatches.push({
             t: Date.now(),
+            mode,
             botA: asBlue ? bot.id : opp.id,
             botB: asBlue ? opp.id : bot.id,
             scoreA: mRes.scoreA,
             scoreB: mRes.scoreB,
-            winner: mRes.winner,
+            winner: isDraw ? 'draw' : (asBlue ? (botWon ? 'A' : 'B') : (botWon ? 'B' : 'A')),
           });
           this.db.dirtyForRefit = true;
           this.db.scheduleSave();
@@ -945,20 +1119,22 @@ export class CompilerQueue {
 
   _rankedCalibrationCandidates(now = Date.now(), { includeSkipped = false } = {}) {
     const lastMatchMap = this._lastMatchAtByBot();
-    const readyByElo = this._placementCandidates()
-      .sort((a, b) => (b.elo ?? DEFAULT_ELO) - (a.elo ?? DEFAULT_ELO));
-
     const eligible = [];
     const skipped = [];
-    for (const bot of readyByElo) {
-      if (!((bot.rd ?? DEFAULT_RD) > CALIBRATION_TARGET_RD || (bot.games || 0) < CALIBRATION_MIN_GAMES)) {
-        continue;
-      }
-      const priority = computeCalibrationPriority(bot, lastMatchMap.get(bot.id) || 0, now);
-      if (shouldSkipProactiveCalibration(bot, readyByElo, this.db.botMatches)) {
-        skipped.push({ bot, priority, reason: 'extreme_rank_neighbors_played' });
-      } else {
-        eligible.push({ bot, priority });
+    for (const mode of ['classic', 'payload', 'crown']) {
+      const modeMatches = this.db.botMatches.filter((m) => normalizeMode(m.mode || 'classic') === mode);
+      const readyByElo = this._placementCandidates(mode)
+        .sort((a, b) => (b.elo ?? DEFAULT_ELO) - (a.elo ?? DEFAULT_ELO));
+      for (const bot of readyByElo) {
+        if (!((bot.rd ?? DEFAULT_RD) > CALIBRATION_TARGET_RD || (bot.games || 0) < CALIBRATION_MIN_GAMES)) {
+          continue;
+        }
+        const priority = computeCalibrationPriority(bot, lastMatchMap.get(bot.id) || 0, now);
+        if (shouldSkipProactiveCalibration(bot, readyByElo, modeMatches)) {
+          skipped.push({ bot, priority, reason: 'extreme_rank_neighbors_played' });
+        } else {
+          eligible.push({ bot, priority });
+        }
       }
     }
     eligible.sort((a, b) => (b.priority - a.priority) || ((b.bot.rd ?? 0) - (a.bot.rd ?? 0)));
@@ -1016,8 +1192,18 @@ export class CompilerQueue {
     }
 
     if (this.db.dirtyForRefit) {
-      const changed = globalBradleyTerryRefit(this.db.bots, this.db.botMatches, 'baseline', 1400);
-      if (changed) {
+      let anyChanged = false;
+      for (const mode of ['classic', 'payload', 'crown']) {
+        const modeBots = new Map();
+        for (const [id, b] of this.db.bots.entries()) {
+          if (botSupportsMode(b, mode)) modeBots.set(id, b);
+        }
+        const modeMatches = this.db.botMatches.filter((m) => normalizeMode(m.mode || 'classic') === mode);
+        if (globalBradleyTerryRefit(modeBots, modeMatches, defaultBotForMode(mode), 1400)) {
+          anyChanged = true;
+        }
+      }
+      if (anyChanged) {
         this.db.dirtyForRefit = false;
         this.db.scheduleSave();
       }

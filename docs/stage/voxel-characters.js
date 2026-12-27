@@ -43,6 +43,13 @@ const CHARACTER_RULES = [
     test: (s) => /(?:^|[^a-z])neon(?:\d|[^a-z]|$)/i.test(s),
   },
   {
+    id: 'gemini_helium',
+    label: 'GEMINI Helium',
+    kind: 'glb',
+    url: './assets/characters/hexarena/gemini_helium.glb',
+    test: (s) => /(?:^|[^a-z])helium(?:\d|[^a-z]|$)/i.test(s),
+  },
+  {
     id: 'gemini_hydrogen',
     label: 'GEMINI 4 Hydrogen',
     kind: 'glb',
@@ -132,6 +139,13 @@ const CHARACTER_RULES = [
     test: (s) => /文心/.test(s) || /(?:^|[^a-z])ernie(?:\d|[^a-z]|$)/i.test(s),
   },
   {
+    id: 'minimax',
+    label: 'Minimax M4',
+    kind: 'glb',
+    url: './assets/characters/hexarena/minimax.glb',
+    test: (s) => /(?:^|[^a-z])minimax(?:\d|[^a-z]|$)/i.test(s),
+  },
+  {
     id: 'mimo',
     label: 'MiMo',
     kind: 'glb',
@@ -157,7 +171,7 @@ const CHARACTER_RULES = [
 ];
 
 // 匿名/陪练名显式拦截（防止队伍名意外命中模型名时破坏匿名识别；仅在整串或去队名后仍是匿名标记时触发）
-const ANON_MODEL_RE = /^(?:p\d+|player\d*|bot\d*|rookie|baseline|mid_balanced|mid_extreme_top|strong_balanced|strong_melee|strong_ranged|strong_sniper|solo)$/i;
+const ANON_MODEL_RE = /^(?:p\d+|player\d*|bot\d*|rookie|rookie_follow|baseline|baseline_stock|baseline_basic|mid_balanced|mid_extreme_top|mid_energy|mid_melee|mid_mixed|strong_balanced|strong_melee|strong_ranged|strong_sniper|strong_control|strong_energy|solo)$/i;
 
 /**
  * 根据选手名匹配体素小人规格。

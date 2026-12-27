@@ -1,11 +1,13 @@
-// server_engine.cpp —— HexArena 3v3 原生权威引擎进程（供 Node.js 联机服与本地 CLI 评测调用）
+// server_engine.cpp —— HexArena 多模式原生权威引擎进程（Classic 3v3 / Payload V3 / Crown Lake V3b）
 //
 // 通过 stdin/stdout 行分隔 JSON (NDJSON) 通信，支持：
-//   - 任意 6 位 humanMask（多位真人零延迟 + 完整视角映射/瞄准跟踪）
-//   - 完整 3 阶段 BP 握手（含真人队伍投票换装）
-//   - 高速无内存膨胀推帧（不缓存 2MB 回放字符串，赛后回放由客户端拼装）
+//   - 三大模式：classic (3v3) / payload (3攻2守, 5席) / crown (2v2v2, 6席)
+//   - 任意 6 位 humanMask（多位真人零延迟 + 迫击炮免后摇 + 设施动作 9/10 映射）
+//   - 完整 3 阶段 BP 握手（支持 2 队及 3 队独立换人裁决、以及 Payload 守方 TURRET_AI 声明）
+//   - Payload 独立哨兵 AI 观测/指令接口 (turret_obs / turretOrders)
+//   - 高速无内存膨胀推帧，附带 extLines（CART/SITE/REPAIR/NOTICE/CROWN/MORTAR/BOOST）
 
-#include "maps.hpp"
+#include "engine_shared.hpp"
 
 #include <algorithm>
 #include <array>
@@ -21,10 +23,11 @@
 #include <vector>
 
 using namespace hexarena;
+using namespace hexarena_online;
+using hexarena_proto::Mode;
 
 namespace {
 
-// ------------------------------------------------------------ 轻量级 JSON 解析与序列化
 struct JVal {
     enum Type { J_NULL, J_BOOL, J_NUM, J_STR, J_ARR, J_OBJ } type = J_NULL;
     bool b = false;
@@ -79,23 +82,13 @@ struct JsonParser {
             return parse_str(out.str);
         }
         if (c == 't' && s.compare(i, 4, "true") == 0) {
-            i += 4;
-            out = JVal{};
-            out.type = JVal::J_BOOL;
-            out.b = true;
-            return true;
+            i += 4; out = JVal{}; out.type = JVal::J_BOOL; out.b = true; return true;
         }
         if (c == 'f' && s.compare(i, 5, "false") == 0) {
-            i += 5;
-            out = JVal{};
-            out.type = JVal::J_BOOL;
-            out.b = false;
-            return true;
+            i += 5; out = JVal{}; out.type = JVal::J_BOOL; out.b = false; return true;
         }
         if (c == 'n' && s.compare(i, 4, "null") == 0) {
-            i += 4;
-            out = JVal{};
-            return true;
+            i += 4; out = JVal{}; return true;
         }
         if (c == '-' || (c >= '0' && c <= '9')) return parse_num(out);
         return false;
@@ -166,11 +159,9 @@ struct JsonParser {
         }
         out = JVal{};
         out.type = JVal::J_NUM;
-        if (is_float) {
-            out.num = i64(std::strtod(s.substr(start, i - start).c_str(), nullptr));
-        } else {
-            out.num = std::strtoll(s.substr(start, i - start).c_str(), nullptr, 10);
-        }
+        out.num = is_float
+            ? i64(std::strtod(s.substr(start, i - start).c_str(), nullptr))
+            : std::strtoll(s.substr(start, i - start).c_str(), nullptr, 10);
         return true;
     }
     bool parse_arr(JVal& out) {
@@ -215,334 +206,46 @@ struct JsonParser {
     }
 };
 
-std::string json_escape(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    out.push_back('"');
-    for (unsigned char c : s) {
-        if (c == '"' || c == '\\') {
-            out.push_back('\\');
-            out.push_back(char(c));
-        } else if (c == '\n') {
-            out += "\\n";
-        } else if (c == '\r') {
-            out += "\\r";
-        } else if (c == '\t') {
-            out += "\\t";
-        } else if (c < 0x20) {
-            char b[8];
-            std::snprintf(b, sizeof b, "\\u%04x", c);
-            out += b;
-        } else {
-            out.push_back(char(c));
-        }
-    }
-    out.push_back('"');
-    return out;
-}
-
-std::string json_str_array(const std::vector<std::string>& items) {
-    std::string out = "[";
-    for (size_t i = 0; i < items.size(); ++i) {
-        if (i) out.push_back(',');
-        out += json_escape(items[i]);
-    }
-    out.push_back(']');
-    return out;
-}
-
-std::string loadout_to_json(const Loadout& lo) {
-    char b[160];
-    std::snprintf(
-        b, sizeof b,
-        "{\"body\":%d,\"main\":%d,\"sub\":%d,\"move\":%d,\"def\":%d,\"ult\":%d}",
-        lo.body, lo.main_w, lo.sub_w, lo.move_s, lo.def_s, lo.ult_s);
-    return b;
-}
-
-// ------------------------------------------------------------ 规则与人类输入映射（复用 engine_wasm.cpp 逻辑）
-int unit_flags(const Unit& u) {
-    int fl = 0;
-    if (u.stun_t > 0) fl |= 1 << 0;
-    if (u.public_windup_t() > 0) fl |= 1 << 1;
-    if (u.recovery_t > 0) fl |= 1 << 2;
-    if (u.dash_t > 0) fl |= 1 << 3;
-    if (u.deflect_t > 0) fl |= 1 << 4;
-    if (u.stealth_t > 0) fl |= 1 << 5;
-    if (u.invuln_t > 0) fl |= 1 << 6;
-    if (u.unstop_t > 0) fl |= 1 << 7;
-    if (u.bless_lock_t > 0) fl |= 1 << 8;
-    if (u.growth_t > 0) fl |= 1 << 9;
-    if (u.phantom_t > 0) fl |= 1 << 10;
-    if (Game::effective_speed_cmp(u) > 0) fl |= 1 << 11;
-    if (u.overload_t > 0) fl |= 1 << 12;
-    if (u.double_ready_t > 0 || u.double_fire_cd > 0 || (u.windup_kind == 3 && u.windup_empowered)) fl |= 1 << 13;
-    if (u.empower_blade_t > 0 || (u.windup_kind == 1 && u.windup_empowered)) fl |= 1 << 14;
-    if (Game::effective_speed_cmp(u) < 0) fl |= 1 << 15;
-    if (u.grievous_t > 0) fl |= 1 << 16;
-    return fl;
-}
-
-std::string state_line(const Game& g) {
-    char b[256];
-    int n = std::snprintf(
-        b, sizeof b, "S %lld %lld %lld %d %lld %d %lld %d %lld",
-        g.t, g.score[0], g.score[1], g.zone_owner, g.zone_prog,
-        g.items[0].active ? 1 : 0, g.items[0].timer,
-        g.items[1].active ? 1 : 0, g.items[1].timer);
-    std::string out(b, size_t(n));
-    for (int p = 0; p < 6; ++p) {
-        const Unit& u = g.units[p];
-        char ub[448];
-        int un = std::snprintf(
-            ub, sizeof ub,
-            " | %lld %lld %lld %lld %lld %lld %lld %d %lld %d %lld %lld %lld %lld %d %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld",
-            u.x, u.y, u.dir, u.hp, u.max_hp, u.shield, u.sp, u.alive ? 1 : 0, u.respawn_t,
-            unit_flags(u), u.laser_t, u.laser_dir, u.bounty, u.deflect_dir,
-            u.public_windup_kind(), u.public_windup_t(), u.recovery_t,
-            u.cd_main, u.cd_sub, u.cd_skill, u.cd_move, u.cd_def, u.public_windup_dir(),
-            u.kills, u.deaths, u.assists);
-        out.append(ub, size_t(un));
-    }
-    return out;
-}
-
-std::string fmt_event(const Event& e) {
-    char b[200];
-    const char* nm = nullptr;
-    switch (e.type) {
-        case EV_KILL: nm = "kill"; break;
-        case EV_WIPED: nm = "wiped"; break;
-        case EV_ITEM: nm = "item"; break;
-        case EV_ULT: nm = "ult"; break;
-        case EV_TRAP: nm = "trap"; break;
-        case EV_SLICE: nm = "slice"; break;
-        case EV_HEAL: nm = "heal"; break;
-        case EV_PHANTOM: nm = "phantom"; break;
-        case EV_DEFLECT: nm = "deflect"; break;
-        case EV_SCORE: nm = "score"; break;
-        case EV_SKILL: nm = "skill"; break;
-        case EV_MOVE_S: nm = "move_s"; break;
-        case EV_DEF_S: nm = "def_s"; break;
-        case EV_SHOT: nm = "shot"; break;
-        case EV_WINDUP: nm = "windup"; break;
-        case EV_CRIT: nm = "crit"; break;
-        case EV_DAMAGE: nm = "damage"; break;
-        case EV_CONTROL: nm = "control"; break;
-        default: return "";
-    }
-    std::snprintf(b, sizeof b, "EV %lld %s %lld %lld %lld %lld", e.t, nm, e.a, e.b, e.c, e.d);
-    return b;
-}
-
-int abs_to_vis_slot(const Game& g, int viewer_slot, int abs_slot) {
-    for (int k = 0; k < 6; ++k) {
-        if (g.resolve_vis_slot(viewer_slot, k) == abs_slot) return k;
-    }
-    return 0;
-}
-
-Action world_to_raw_action(const Game& g, int slot, const Action& world_a) {
-    Action r = world_a;
-    const Unit& u = g.units[slot];
-    if (!r.ok) return Action{};
-    if (r.kind == ACT_PRIMARY || r.kind == ACT_SECONDARY) {
-        const int w = (r.kind == ACT_PRIMARY) ? u.lo.main_w : u.lo.sub_w;
-        if (w == WEP_STAFF) {
-            r.arg0 = abs_to_vis_slot(g, slot, int(world_a.arg0));
-        } else if (u.team == 1) {
-            r.arg0 = mirror_mdeg(world_a.arg0);
-        }
-    } else if (r.kind == ACT_MOVE || r.kind == ACT_MOVE_SKILL) {
-        if (u.team == 1) r.arg0 = mirror_mdeg(world_a.arg0);
-    } else if (r.kind == ACT_SKILL) {
-        if (u.lo.main_w == WEP_STAFF && u.team == 1) r.arg1 = -world_a.arg1;
-    } else if (r.kind == ACT_DEF_SKILL) {
-        if (u.lo.def_s == DEF_DEFLECT) {
-            if (u.team == 1) r.arg0 = mirror_mdeg(world_a.arg0);
-        } else if (u.lo.def_s == DEF_SHIELD) {
-            r.arg0 = abs_to_vis_slot(g, slot, int(world_a.arg0));
-        }
-    } else if (r.kind == ACT_ULT) {
-        if (u.laser_t > 0 || u.lo.ult_s == ULT_LASER) {
-            if (u.team == 1) r.arg0 = mirror_mdeg(world_a.arg0);
-        } else {
-            r.arg0 = abs_to_vis_slot(g, slot, int(world_a.arg0));
-        }
-    }
-    return r;
-}
-
-constexpr i64 BLADE_STEER_DEADZONE_MDEG = 30000; // 刀前摇 30° 死区阈值
-
-// 计算刀前摇转向时的沿刀向正向推进比例（0..1000）：WASD 与新刀向夹角 < 75° 时按余弦投影推进，侧移/后撤则原地转刀
-i64 blade_forward_permille(i64 cur_dir, i64 target_aim, int mv_on, i64 mv_dir) {
-    if (mv_on == 0) return 0;
-    const i64 turn_diff = angle_diff_mdeg(cur_dir, norm_mdeg(target_aim));
-    const i64 next_dir = norm_mdeg(cur_dir + iclamp(turn_diff, -30000, 30000));
-    const i64 mv_diff = iabs(angle_diff_mdeg(next_dir, norm_mdeg(mv_dir)));
-    if (mv_diff >= 75000) return 0;
-    return iclamp(tdiv(cos_mdeg(mv_diff), 10), 0, 1000);
-}
-
-bool can_human_cast_now(const Game& g, int slot, const Action& raw_a) {
-    if (!raw_a.ok || raw_a.kind < ACT_PRIMARY || raw_a.kind > ACT_CANCEL_LASER) return false;
-    const Unit& u = g.units[slot];
-    if (!u.alive || u.stun_t > 0 || u.dash_t > 0) return false;
-
-    if (raw_a.kind == ACT_CANCEL_LASER) return u.windup_kind == 6;
-    if (raw_a.kind == ACT_ULT && (u.laser_t > 0 || u.windup_kind == 6)) return true;
-    if (raw_a.kind == ACT_PRIMARY &&
-        (u.windup_kind == 1 || u.windup_kind == 3 || (u.lo.main_w == WEP_SNIPER && u.double_fire_cd > 0))) {
-        return true;
-    }
-    if (raw_a.kind == ACT_SECONDARY && (u.windup_kind == 2 || u.windup_kind == 4)) return true;
-
-    if (u.windup_t > 0 || u.recovery_t > 0 || u.laser_t > 0) return false;
-
-    if (raw_a.kind == ACT_PRIMARY) return u.cd_main <= 1 && u.cd_gcd <= 1;
-    if (raw_a.kind == ACT_SECONDARY) return u.cd_sub <= 1 && u.cd_gcd <= 1;
-    if (raw_a.kind == ACT_SKILL) return u.cd_skill <= 1;
-    if (raw_a.kind == ACT_MOVE_SKILL) return u.cd_move <= 1;
-    if (raw_a.kind == ACT_DEF_SKILL) return u.cd_def <= 1;
-    if (raw_a.kind == ACT_ULT) {
-        if (u.sp < g.cfg.sp_max) return false;
-        if (u.lo.ult_s == ULT_LASER) return true;
-        int tg = g.resolve_vis_slot(slot, raw_a.arg0);
-        if (u.lo.ult_s == ULT_DEATH || u.lo.ult_s == ULT_PHANTOM) {
-            if (tg < 0 || tg >= 6 || g.units[tg].team == u.team || !g.units[tg].alive || g.units[tg].stealth_t > 0)
-                return false;
-            const i64 dx = g.units[tg].x - u.x, dy = g.units[tg].y - u.y;
-            const i64 maxd = (u.lo.ult_s == ULT_DEATH) ? 80000LL : 60000LL;
-            if (dx * dx + dy * dy > maxd * maxd) return false;
-            return g.units[tg].ult_target_cd[u.lo.ult_s] <= 1;
-        }
-        if (u.lo.ult_s == ULT_BLESS) {
-            if (tg < 0 || tg >= 6 || g.units[tg].team != u.team || !g.units[tg].alive) tg = slot;
-            const i64 dx = g.units[tg].x - u.x, dy = g.units[tg].y - u.y;
-            if (dx * dx + dy * dy > 60000LL * 60000LL) tg = slot;
-            return g.units[tg].ult_target_cd[ULT_BLESS] <= 1;
-        }
-    }
-    return false;
-}
-
-Action build_human_raw_action(
-    const Game& g, int hs,
-    i64 h_kind, i64 h_a0, i64 h_a1, i64 h_a2,
-    int mv_on, i64 mv_dir, int aim_on, i64 aim_dir) {
-    Action human_world{h_kind, h_a0, h_a1, h_a2, 0, true};
-    if (!Game::action_in_range(human_world)) human_world.ok = false;
-
-    const Unit& hu = g.units[hs];
-    Action act = world_to_raw_action(g, hs, human_world);
-    if (human_world.kind >= ACT_PRIMARY && !can_human_cast_now(g, hs, act)) {
-        if (mv_on != 0) {
-            act = world_to_raw_action(g, hs, Action{ACT_MOVE, mv_dir, 1000, 0, 0, true});
-        } else {
-            act = Action{};
-        }
-    }
-    if (hu.alive && hu.stun_t == 0 && hu.dash_t == 0) {
-        if (hu.windup_t > 0 && (hu.windup_kind == 1 || hu.windup_kind == 2)) {
-            const i64 expect_k = (hu.windup_kind == 1) ? ACT_PRIMARY : ACT_SECONDARY;
-            const i64 cur_dir = norm_mdeg(hu.windup_arg0);
-            if (human_world.ok && human_world.kind == expect_k) {
-                const i64 fwd = blade_forward_permille(cur_dir, human_world.arg0, mv_on, mv_dir);
-                act = world_to_raw_action(g, hs, Action{expect_k, human_world.arg0, fwd, 0, 0, true});
-            } else if (mv_on != 0) {
-                const i64 aim_diff = (aim_on != 0) ? iabs(angle_diff_mdeg(cur_dir, norm_mdeg(aim_dir))) : 0;
-                if (aim_on != 0 && aim_diff > BLADE_STEER_DEADZONE_MDEG) {
-                    const i64 fwd = blade_forward_permille(cur_dir, aim_dir, mv_on, mv_dir);
-                    act = world_to_raw_action(g, hs, Action{expect_k, aim_dir, fwd, 0, 0, true});
-                } else {
-                    act = world_to_raw_action(g, hs, Action{ACT_MOVE, mv_dir, 1000, 0, 0, true});
-                }
-            } else if (aim_on != 0) {
-                act = world_to_raw_action(g, hs, Action{expect_k, aim_dir, 0, 0, 0, true});
-            }
-        } else if (aim_on != 0) {
-            if (hu.laser_t > 0 || hu.windup_kind == 6) {
-                if (human_world.kind != ACT_ULT && human_world.kind != ACT_CANCEL_LASER) {
-                    act = world_to_raw_action(g, hs, Action{ACT_ULT, aim_dir, 0, 0, 0, true});
-                }
-            } else if (hu.windup_t > 0 && (hu.windup_kind == 3 || hu.windup_kind == 4)) {
-                const i64 expect_k = (hu.windup_kind == 3) ? ACT_PRIMARY : ACT_SECONDARY;
-                if (!act.ok || act.kind == ACT_NONE) {
-                    act = world_to_raw_action(g, hs, Action{expect_k, aim_dir, 0, 0, 0, true});
-                }
-            } else if (hu.double_fire_cd > 0 && hu.lo.main_w == WEP_SNIPER) {
-                if (!act.ok || act.kind == ACT_NONE || (act.kind == ACT_MOVE && hu.recovery_t > 0)) {
-                    act = world_to_raw_action(g, hs, Action{ACT_PRIMARY, aim_dir, 0, 0, 0, true});
-                }
-            }
-        }
-    }
-    return act;
-}
-
-std::vector<std::string> stat_lines_vec(const Game& g) {
-    std::vector<std::string> out;
-    out.reserve(26);
-    for (int p = 0; p < 6; ++p) {
-        const Unit& u = g.units[p];
-        char sb[384];
-        int sn = std::snprintf(
-            sb, sizeof sb, "STAT %d %lld %lld %lld %lld %lld %lld %lld %lld",
-            p, u.dmg_dealt, u.dmg_taken, u.heal_done, u.stun_dealt_t, u.slow_dealt_t,
-            u.kills, u.deaths, u.assists);
-        out.emplace_back(sb, size_t(sn));
-
-        std::string ds = "DMG_SRC " + std::to_string(p);
-        for (i64 v : u.dmg_by_source) ds += ' ' + std::to_string(v);
-        out.push_back(std::move(ds));
-
-        sn = std::snprintf(
-            sb, sizeof sb, "HIT_STAT %d %lld %lld %lld %lld %lld %lld",
-            p, u.proj_hits, u.proj_deflected, u.proj_wall_hits, u.proj_out_of_range,
-            u.skill_whiffs, u.windup_evaded);
-        out.emplace_back(sb, size_t(sn));
-
-        sn = std::snprintf(
-            sb, sizeof sb,
-            "ADV_STAT %d %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld",
-            p, u.grievous_heal_blocked, u.slow_weighted_t, u.potential_dmg_evaded, u.zone_hold_t,
-            u.zone_suppress_dmg, u.zone_suppress_kills, u.hp_item_picks, u.sp_item_picks,
-            u.item_value_gained, u.death_intercept_saved, u.ally_shield_absorbed,
-            u.bless_dmg_saved, u.bless_lethal_saves);
-        out.emplace_back(sb, size_t(sn));
-    }
-    for (int tm = 0; tm < 2; ++tm) {
-        char tb[160];
-        int tn = std::snprintf(
-            tb, sizeof tb, "TEAM_STAT %d %lld %lld %lld %lld",
-            tm, g.kill_score[tm], g.zone_score[tm], g.hp_item_picks[tm], g.sp_item_picks[tm]);
-        out.emplace_back(tb, size_t(tn));
-    }
-    return out;
-}
-
 struct Session {
+    Mode mode = Mode::Classic;
     u64 seed = 1;
     int human_mask = 0;
     std::unique_ptr<Game> game;
     std::array<std::string, 6> names{"A1", "A2", "A3", "B1", "B2", "B3"};
     std::array<Loadout, 6> init_los{};
+    std::array<bool, 6> has_turret{};
     std::array<i64, 6> draft_msgs{};
     std::array<Loadout, 6> req_los{};
     SeriesHistory series_hist{};
     std::vector<std::string> player_lines;
     std::string init_state_line;
+    std::vector<std::string> init_ext_lines;
     size_t ev_done = 0;
+    size_t notice_cursor_obs = 0;
+    size_t notice_cursor_frame = 0;
 };
 
 std::unique_ptr<Session> g_sess;
 
+std::string mode_summary_fields(Mode mode, const Game& g) {
+    std::string out = ",\"mode\":" + json_escape(hexarena_proto::mode_name(mode));
+    out += ",\"scoreA\":" + std::to_string(g.score[0]);
+    out += ",\"scoreB\":" + std::to_string(g.score[1]);
+    out += ",\"scoreC\":" + std::to_string(g.score[2]);
+    if (mode == Mode::Payload) {
+        out += ",\"cartProgress\":" + std::to_string(g.cart_progress);
+        out += ",\"cartBest\":" + std::to_string(g.cart_best);
+        out += ",\"cartFinished\":" + std::to_string(g.cart_finished);
+    } else if (mode == Mode::Crown) {
+        out += ",\"crownHold\":[" + std::to_string(g.crown_hold[0]) + "," +
+               std::to_string(g.crown_hold[1]) + "," + std::to_string(g.crown_hold[2]) + "]";
+    }
+    return out;
+}
+
 std::string handle_cmd(const JVal& req) {
     const std::string cmd = req.as_str("cmd");
-    if (cmd == "quit") {
-        return "{\"ok\":true,\"quit\":true}";
-    }
+    if (cmd == "quit") return "{\"ok\":true,\"quit\":true}";
 
     if (cmd == "create") {
         g_sess = std::make_unique<Session>();
@@ -554,14 +257,29 @@ std::string handle_cmd(const JVal& req) {
         g_sess->seed = seed;
         g_sess->human_mask = int(req.as_int("humanMask", 0)) & 63;
 
+        const std::string mode_str = req.as_str("mode", "classic");
+        const std::string map_id = req.as_str("mapId", "");
+        const i64 steps_req = req.as_int("steps", 0);
+        const bool mirror = req.as_bool("mirror", false);
+
         Config cfg;
-        if (!select_map(cfg, req.as_str("mapId", "default")))
-            return "{\"ok\":false,\"error\":\"bad_map\"}";
-        cfg.steps = std::max<i64>(100, std::min<i64>(7200, req.as_int("steps", 3000)));
+        Mode mode = Mode::Classic;
+        if (!select_mode_and_map(mode, cfg, mode_str, map_id, steps_req, mirror)) {
+            return "{\"ok\":false,\"error\":\"bad_mode_or_map\"}";
+        }
+        cfg.steps = std::max<i64>(100, std::min<i64>(7200, cfg.steps));
+        g_sess->mode = mode;
         g_sess->game = std::make_unique<Game>(cfg, seed, true);
         for (int p = 0; p < 6; ++p) {
+            if (!hexarena_proto::slot_active(mode, p)) {
+                g_sess->init_los[p] = Loadout{};
+                g_sess->init_los[p].ok = true;
+                g_sess->req_los[p].ok = false;
+                continue;
+            }
             if ((g_sess->human_mask >> p) & 1) {
                 g_sess->game->no_input_delay[p] = true;
+                g_sess->game->is_human[p] = true;
             }
             g_sess->init_los[p] = Loadout{p % 3, WEP_ENERGY, WEP_BLADE, MOVE_DASH, DEF_SHIELD, ULT_LASER, true};
             g_sess->req_los[p].ok = false;
@@ -577,9 +295,10 @@ std::string handle_cmd(const JVal& req) {
             SeriesHistory hist{};
             hist.round_idx = std::max<i64>(0, sh->as_int("roundIdx", 0));
             hist.has_prev = sh->as_bool("hasPrev", false);
-            if (const JVal* ps = sh->get("prevScore"); ps && ps->type == JVal::J_ARR && ps->arr.size() >= 2) {
-                hist.prev_score[0] = i64(ps->arr[0].num);
-                hist.prev_score[1] = i64(ps->arr[1].num);
+            if (const JVal* ps = sh->get("prevScore"); ps && ps->type == JVal::J_ARR) {
+                for (size_t t = 0; t < 3 && t < ps->arr.size(); ++t) {
+                    hist.prev_score[t] = i64(ps->arr[t].num);
+                }
             }
             if (const JVal* pl = sh->get("prevLoadouts"); pl && pl->type == JVal::J_ARR && pl->arr.size() >= 6) {
                 for (int p = 0; p < 6; ++p) {
@@ -598,28 +317,42 @@ std::string handle_cmd(const JVal& req) {
                 }
             }
             const bool sides_changed = sh->as_bool("sidesChanged", false);
-            g_sess->series_hist = series_history_for_round(hist, hist.round_idx, sides_changed);
+            g_sess->series_hist = (mode == Mode::Crown)
+                ? hist
+                : series_history_for_round(hist, hist.round_idx, sides_changed);
         }
-        return "{\"ok\":true}";
+        return "{\"ok\":true,\"mode\":" + json_escape(hexarena_proto::mode_name(mode)) +
+               ",\"activeSeats\":" + std::to_string(hexarena_proto::mode_active_seats(mode)) +
+               ",\"nTeams\":" + std::to_string(hexarena_proto::mode_team_count(mode)) +
+               ",\"steps\":" + std::to_string(cfg.steps) + "}";
     }
 
     if (!g_sess || !g_sess->game) {
         return "{\"ok\":false,\"error\":\"no_session\"}";
     }
 
+    const Mode mode = g_sess->mode;
+    Game& g = *g_sess->game;
+
     if (cmd == "init_header") {
         int slot = int(req.as_int("slot", -1));
-        if (slot < 0 || slot >= 6) return "{\"ok\":false,\"error\":\"bad_slot\"}";
-        std::string hdr = protocol_header(g_sess->game->cfg, slot < 3 ? 0 : 1, slot % 3, 50, 1000, g_sess->series_hist);
+        if (!hexarena_proto::slot_active(mode, slot)) return "{\"ok\":false,\"error\":\"bad_slot\"}";
+        std::string hdr = bot_init_header(mode, g.cfg, slot, 50, 1000, g_sess->series_hist);
         return "{\"ok\":true,\"text\":" + json_escape(hdr) + "}";
     }
 
     if (cmd == "set_init_loadout") {
         int slot = int(req.as_int("slot", -1));
-        if (slot < 0 || slot >= 6) return "{\"ok\":false,\"error\":\"bad_slot\"}";
-        Loadout lo = parse_loadout(req.as_str("line"));
-        if (lo.ok) g_sess->init_los[slot] = lo;
-        return std::string("{\"ok\":true,\"valid\":") + (lo.ok ? "true" : "false") + "}";
+        if (!hexarena_proto::slot_active(mode, slot)) return "{\"ok\":false,\"error\":\"bad_slot\"}";
+        const bool allow_turret = (mode == Mode::Payload && (slot == 3 || slot == 4));
+        bool has_turret = false;
+        Loadout lo = parse_init_loadout_with_turret(req.as_str("line"), allow_turret, has_turret);
+        if (lo.ok) {
+            g_sess->init_los[slot] = lo;
+            g_sess->has_turret[slot] = has_turret;
+        }
+        return std::string("{\"ok\":true,\"valid\":") + (lo.ok ? "true" : "false") +
+               ",\"hasTurret\":" + (has_turret ? "true" : "false") + "}";
     }
 
     if (cmd == "get_init_loadouts") {
@@ -628,19 +361,24 @@ std::string handle_cmd(const JVal& req) {
             if (p) out.push_back(',');
             out += loadout_to_json(g_sess->init_los[p]);
         }
+        out += "],\"hasTurret\":[";
+        for (int p = 0; p < 6; ++p) {
+            if (p) out.push_back(',');
+            out += g_sess->has_turret[p] ? "true" : "false";
+        }
         out += "]}";
         return out;
     }
 
     if (cmd == "draft_loadouts") {
         int slot = int(req.as_int("slot", -1));
-        if (slot < 0 || slot >= 6) return "{\"ok\":false,\"error\":\"bad_slot\"}";
-        return "{\"ok\":true,\"text\":" + json_escape(protocol_loadouts_arr(g_sess->init_los, slot)) + "}";
+        if (!hexarena_proto::slot_active(mode, slot)) return "{\"ok\":false,\"error\":\"bad_slot\"}";
+        return "{\"ok\":true,\"text\":" + json_escape(bot_draft_loadouts(mode, g_sess->init_los, slot)) + "}";
     }
 
     if (cmd == "set_draft_msg") {
         int slot = int(req.as_int("slot", -1));
-        if (slot < 0 || slot >= 6) return "{\"ok\":false,\"error\":\"bad_slot\"}";
+        if (!hexarena_proto::slot_active(mode, slot)) return "{\"ok\":false,\"error\":\"bad_slot\"}";
         i64 msg = 0;
         if (!parse_draft_msg(req.as_str("line"), msg)) msg = 0;
         g_sess->draft_msgs[slot] = msg;
@@ -649,56 +387,70 @@ std::string handle_cmd(const JVal& req) {
 
     if (cmd == "draft_msgs") {
         int slot = int(req.as_int("slot", -1));
-        if (slot < 0 || slot >= 6) return "{\"ok\":false,\"error\":\"bad_slot\"}";
-        return "{\"ok\":true,\"text\":" + json_escape(protocol_draft_msgs(g_sess->draft_msgs, slot)) + "}";
+        if (!hexarena_proto::slot_active(mode, slot)) return "{\"ok\":false,\"error\":\"bad_slot\"}";
+        return "{\"ok\":true,\"text\":" + json_escape(bot_draft_msgs(mode, g_sess->draft_msgs, slot)) + "}";
     }
 
     if (cmd == "set_req_loadout") {
         int slot = int(req.as_int("slot", -1));
-        if (slot < 0 || slot >= 6) return "{\"ok\":false,\"error\":\"bad_slot\"}";
+        if (!hexarena_proto::slot_active(mode, slot)) return "{\"ok\":false,\"error\":\"bad_slot\"}";
         Loadout lo = parse_loadout(req.as_str("line"));
         g_sess->req_los[slot] = lo;
         return std::string("{\"ok\":true,\"valid\":") + (lo.ok ? "true" : "false") + "}";
     }
 
     if (cmd == "finalize_draft") {
-        Game& g = *g_sess->game;
-        const DraftResult dr = resolve_draft_swaps(g_sess->seed, g_sess->init_los, g_sess->req_los);
+        const MultiDraftResult dr = resolve_mode_draft(mode, g_sess->seed, g_sess->init_los, g_sess->req_los);
         g.set_loadouts(dr.final_los);
         g_sess->player_lines.clear();
         for (int p = 0; p < 6; ++p) {
+            if (!hexarena_proto::slot_active(mode, p)) continue;
             const Loadout& lo = g.units[p].lo;
+            const std::string tlbl = team_label(mode, p);
             char pb[256];
             int pn = std::snprintf(
                 pb, sizeof pb, "PLAYER %d %s %d %d %d %d %d %d %d %s",
-                p, p < 3 ? "A" : "B", p % 3 + 1,
+                p, tlbl.c_str(), slot_display_index(mode, p),
                 lo.body, lo.main_w, lo.sub_w, lo.move_s, lo.def_s, lo.ult_s,
                 g_sess->names[p].c_str());
             g_sess->player_lines.emplace_back(pb, size_t(pn));
         }
-        g_sess->init_state_line = state_line(g);
+        g_sess->init_state_line = state_line(mode, g);
+        g_sess->notice_cursor_frame = 0;
+        g_sess->notice_cursor_obs = 0;
+        g_sess->init_ext_lines = ext_lines_vec(mode, g, g_sess->notice_cursor_frame);
 
-        std::string out = "{\"ok\":true,\"swappedSlot\":[";
-        out += std::to_string(dr.swapped_slot[0]) + "," + std::to_string(dr.swapped_slot[1]) + "],\"finalLoadouts\":[";
+        std::string out = "{\"ok\":true,\"mode\":" + json_escape(hexarena_proto::mode_name(mode));
+        out += ",\"swappedSlot\":[" + std::to_string(dr.swapped_slot[0]) + "," +
+               std::to_string(dr.swapped_slot[1]) + "," + std::to_string(dr.swapped_slot[2]) + "]";
+        out += ",\"finalLoadouts\":[";
         for (int p = 0; p < 6; ++p) {
             if (p) out.push_back(',');
             out += loadout_to_json(g.units[p].lo);
         }
-        out += "],\"start\":{\"ok\":true,\"map\":" + g.map_json();
+        out += "],\"hasTurret\":[";
+        for (int p = 0; p < 6; ++p) {
+            if (p) out.push_back(',');
+            out += g_sess->has_turret[p] ? "true" : "false";
+        }
+        out += "],\"start\":{\"ok\":true,\"mode\":" + json_escape(hexarena_proto::mode_name(mode));
+        out += ",\"map\":" + map_json_for_mode(mode, g);
         out += ",\"players\":" + json_str_array(g_sess->player_lines);
         out += ",\"stateLine\":" + json_escape(g_sess->init_state_line);
+        out += ",\"extLines\":" + json_str_array(g_sess->init_ext_lines);
         out += ",\"seed\":" + json_escape(std::to_string(g_sess->seed));
         out += ",\"steps\":" + std::to_string(g.cfg.steps);
         out += ",\"cfgLine\":" + json_escape(g.cfg.cfg_line());
-        out += ",\"swappedSlot\":[" + std::to_string(dr.swapped_slot[0]) + "," + std::to_string(dr.swapped_slot[1]) + "]";
+        out += ",\"swappedSlot\":[" + std::to_string(dr.swapped_slot[0]) + "," +
+               std::to_string(dr.swapped_slot[1]) + "," + std::to_string(dr.swapped_slot[2]) + "]";
         out += "}}";
         return out;
     }
 
     if (cmd == "final_loadouts") {
         int slot = int(req.as_int("slot", -1));
-        if (slot < 0 || slot >= 6) return "{\"ok\":false,\"error\":\"bad_slot\"}";
-        return "{\"ok\":true,\"text\":" + json_escape(protocol_loadouts(*g_sess->game, slot)) + "}";
+        if (!hexarena_proto::slot_active(mode, slot)) return "{\"ok\":false,\"error\":\"bad_slot\"}";
+        return "{\"ok\":true,\"text\":" + json_escape(bot_final_loadouts(mode, g, slot)) + "}";
     }
 
     if (cmd == "bot_obs") {
@@ -707,53 +459,84 @@ std::string handle_cmd(const JVal& req) {
         if (const JVal* sv = req.get("slots"); sv && sv->type == JVal::J_ARR) {
             for (const JVal& item : sv->arr) {
                 int slot = int(item.num);
-                if (slot < 0 || slot >= 6) continue;
+                if (!hexarena_proto::slot_active(mode, slot)) continue;
                 if (!first) out.push_back(',');
                 first = false;
-                out += "\"" + std::to_string(slot) + "\":" + json_escape(protocol_step(g_sess->game->observe(slot)));
+                out += "\"" + std::to_string(slot) + "\":" +
+                       json_escape(bot_step_obs(mode, g, slot, g_sess->notice_cursor_obs));
             }
         }
-        out += "}}";
+        if (mode == Mode::Payload) g_sess->notice_cursor_obs = g.notices.size();
+        out += "}";
+        if (mode == Mode::Payload) {
+            out += ",\"turrets\":[";
+            for (int id = 0; id < 2; ++id) {
+                if (id) out.push_back(',');
+                const auto& st = g.site[id];
+                const bool want = (st.hp > 0 && (st.owner == 3 || st.owner == 4) && g_sess->has_turret[size_t(st.owner)]);
+                out += "{\"id\":" + std::to_string(id) +
+                       ",\"owner\":" + std::to_string(st.owner) +
+                       ",\"generation\":" + std::to_string(st.generation) +
+                       ",\"active\":" + (want ? "true" : "false");
+                if (want) {
+                    out += ",\"header\":" + json_escape(turret_header_text(g, id));
+                    out += ",\"frame\":" + json_escape(turret_frame_text(g, id));
+                }
+                out += "}";
+            }
+            out += "]";
+        }
+        out += "}";
         return out;
     }
 
     if (cmd == "step") {
-        Game& g = *g_sess->game;
         if (g.over) {
-            return "{\"ok\":true,\"over\":true,\"t\":" + std::to_string(g.t) +
-                   ",\"scoreA\":" + std::to_string(g.score[0]) +
-                   ",\"scoreB\":" + std::to_string(g.score[1]) + "}";
+            return "{\"ok\":true,\"over\":true,\"t\":" + std::to_string(g.t) + mode_summary_fields(mode, g) + "}";
         }
 
         Action acts[6]{};
         if (const JVal* ba = req.get("botActions"); ba && ba->type == JVal::J_OBJ) {
             for (int p = 0; p < 6; ++p) {
+                if (!hexarena_proto::slot_active(mode, p)) continue;
                 if ((g_sess->human_mask >> p) & 1) continue;
                 auto it = ba->obj.find(std::to_string(p));
                 if (it != ba->obj.end() && it->second.type == JVal::J_STR) {
-                    Action a = parse_action(it->second.str);
-                    acts[p] = a.ok ? a : Action{};
+                    acts[p] = parse_bot_action(mode, it->second.str);
                 }
             }
         }
         if (const JVal* hi = req.get("humanInputs"); hi && hi->type == JVal::J_OBJ) {
             for (int p = 0; p < 6; ++p) {
+                if (!hexarena_proto::slot_active(mode, p)) continue;
                 if (!((g_sess->human_mask >> p) & 1)) continue;
                 auto it = hi->obj.find(std::to_string(p));
                 if (it != hi->obj.end() && it->second.type == JVal::J_OBJ) {
                     const JVal& d = it->second;
                     acts[p] = build_human_raw_action(
-                        g, p,
+                        mode, g, p,
                         d.as_int("k", 0), d.as_int("a0", 0), d.as_int("a1", 0), d.as_int("a2", 0),
                         int(d.as_int("mvOn", 0)), d.as_int("mvDir", 0),
                         int(d.as_int("aimOn", 0)), d.as_int("aimDir", 0));
                 }
             }
         }
+        if (mode == Mode::Payload) {
+            g.turret_order = {-2, -2};
+            if (const JVal* to = req.get("turretOrders"); to && to->type == JVal::J_OBJ) {
+                for (int id = 0; id < 2; ++id) {
+                    auto it = to->obj.find(std::to_string(id));
+                    if (it != to->obj.end() && it->second.type == JVal::J_STR) {
+                        i64 order = -2;
+                        if (parse_turret_angle(it->second.str, order)) g.turret_order[size_t(id)] = order;
+                    }
+                }
+            }
+        }
 
         g.step(acts);
 
-        std::string sl = state_line(g);
+        std::string sl = state_line(mode, g);
         std::vector<std::string> proj_lines;
         for (const Projectile& pr : g.projs) {
             if (!pr.active) continue;
@@ -770,16 +553,18 @@ std::string handle_cmd(const JVal& req) {
             if (!es.empty()) new_evs.push_back(std::move(es));
         }
 
+        std::vector<std::string> ext_lines = ext_lines_vec(mode, g, g_sess->notice_cursor_frame);
+
         std::string out = "{\"ok\":true,\"over\":";
         out += g.over ? "true" : "false";
         out += ",\"t\":" + std::to_string(g.t);
-        out += ",\"scoreA\":" + std::to_string(g.score[0]);
-        out += ",\"scoreB\":" + std::to_string(g.score[1]);
+        out += mode_summary_fields(mode, g);
         out += ",\"stateLine\":" + json_escape(sl);
         out += ",\"projLines\":" + json_str_array(proj_lines);
         out += ",\"newEvents\":" + json_str_array(new_evs);
+        out += ",\"extLines\":" + json_str_array(ext_lines);
         if (g.over) {
-            out += ",\"statLines\":" + json_str_array(stat_lines_vec(g));
+            out += ",\"statLines\":" + json_str_array(stat_lines_vec(mode, g));
             out += ",\"digest\":" + json_escape(g.digest());
         }
         out += "}";
@@ -787,10 +572,8 @@ std::string handle_cmd(const JVal& req) {
     }
 
     if (cmd == "stats") {
-        Game& g = *g_sess->game;
-        std::string out = "{\"ok\":true,\"scoreA\":" + std::to_string(g.score[0]);
-        out += ",\"scoreB\":" + std::to_string(g.score[1]);
-        out += ",\"statLines\":" + json_str_array(stat_lines_vec(g));
+        std::string out = "{\"ok\":true" + mode_summary_fields(mode, g);
+        out += ",\"statLines\":" + json_str_array(stat_lines_vec(mode, g));
         out += ",\"digest\":" + json_escape(g.digest()) + "}";
         return out;
     }

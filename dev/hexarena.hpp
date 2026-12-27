@@ -1,4 +1,4 @@
-// hexarena.hpp —— 3v3 AI 程序对抗竞技场 规则引擎（唯一权威实现）
+// hexarena.hpp —— HexArena 统一规则引擎核心（Classic 3v3 + Payload V3 + Crown Lake V3b）
 //
 // C++17，只依赖标准库，单个头文件。裁判程序 arena.exe 和选手程序都可以直接 #include 它。
 // 全部规则运算采用 64 位有符号整数定点数（无浮点状态运算），保证跨编译器/机器逐位确定性。
@@ -9,6 +9,7 @@
 //   角度单位：1 度 = 1000 毫度 (DEG = 1000)，范围 [0, 360000)，0 = +X，90000 = +Y。
 //   时间单位：1 秒 = 20 刻 (TPS = 20)，1 刻 = 50ms，单局 3000 刻 (150 秒 / 2.5 分钟)。
 //
+// 以下视角约定仅适用于原 3v3；Crown 测试使用绝对 0..5 席、3 个队伍及公开皇冠标记。
 // 视角约定（与 soccer.hpp 统一）：
 //   世界坐标中心为 (0, 0)，Team A (0..2) 出生在下方 y = -86600，Team B (3..5) 出生在上方 y = +86600。
 //   地图与障碍物关于 y = 0 严格镜像对称。
@@ -20,6 +21,8 @@
 #pragma once
 
 #include <algorithm>
+#include <limits>
+#include <tuple>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -52,6 +55,9 @@ constexpr int P2_PHANTOM_WINDUP = 16;
 constexpr int P2_LASER_HASTE_LINGER = 60;
 constexpr i64 LASER_STEER_MDEG = 200; // 准备、发射皆为每刻 0.2 度
 constexpr int PROJ_OVERLOADED_ENERGY = 4;
+constexpr int PROJ_SENTRY_HIGH_ENERGY = 5;
+constexpr i64 SENTRY_HIGH_RADIUS=8*GRID, SENTRY_HIGH_SPEED=30*GRID;
+constexpr i64 SENTRY_HIGH_DAMAGE=25*UNIT, SENTRY_HIGH_SLOW_T=40;
 constexpr int WINDUP_DOUBLE_SNIPER = 9;
 constexpr i64 SNIPER_DOUBLE_SKILL_CD = 200;
 constexpr i64 P3_DOUBLE_ABORT_REFUND = 40;
@@ -256,7 +262,33 @@ struct Rect {
     i64 x0, y0, x1, y1;
 };
 
+// Experimental Crown mode. Ordinary 3v3 configuration remains the default.
+struct CrownGate { i64 x=0,y=0,r=0; bool projectile_out=true; };
+#include "lake-config.inc"
+// Finite horizontal aperture; any actor may exit in the indicated Y direction.
+struct PayloadGate { i64 x0,x1,y; int allow_y; bool shots_out; };
+struct PayloadConfig {
+    std::vector<PayloadGate> gates;
+    std::vector<std::array<i64,5>> ledges; std::array<i64,2> mortar{};
+    bool v3=false,use_mortar=false,use_guns=false; int variant=0;
+    i64 mortar_reveal_delay = 0; // old 20-tick delay retained solely as a test control
+    bool enabled = false, mirror = false;
+    i64 body = 3700, radius = 15500, retreat = 1;
+    i64 tower_range = 21000, tower_damage = 700, tower_cd = 22, tower_windup = 8;
+    std::vector<std::array<i64,2>> track, towers;
+};
 struct Config {
+    PayloadConfig payload;
+    LakeConfig lake;
+    bool crown=false;
+    bool crown_damage=true,crown_cooldown=true,crown_sustain=true,crown_text_sp=false;
+    int crown_hold_per_second=1,crown_pickup_points=25;
+    bool crown_boost_enabled=false;
+    i64 crown_boost_x=0, crown_boost_y=0;
+    i64 crown_boost_first=900;   // 45 秒初刷
+    i64 crown_boost_respawn=600; // 30 秒再刷
+    std::vector<CrownGate> crown_gates;
+
     i64 steps = 3000;
     i64 hex_r = 100000;          // 正六边形边长/外接圆半径（1000 格）
     i64 hex_h = 86600;           // 内切圆半径 = 1000 * sqrt(3)/2 ≈ 866 格
@@ -360,8 +392,17 @@ struct Unit {
     i64 ally_shield_absorbed = 0;   // Damage absorbed by shields this unit placed on teammates.
     i64 bless_dmg_saved = 0;        // Excess lethal damage prevented by this unit's Bless 1 HP lock.
     i64 bless_lethal_saves = 0;     // Number of Bless activations that prevented at least one lethal hit.
+    // Per-mode objective stats (Payload / Crown): zero-impact counters for Rating
+    i64 mode_hold_t = 0;            // Payload: active cart push/contest ticks; Crown: ticks holding crown
+    i64 mode_pickups = 0;           // Payload: facility ops (deploy/rebuild/mortar); Crown: scoring crown pickups
+    i64 mode_target_dmg = 0;        // Payload: damage dealt to structures; Crown: damage dealt to enemy crown holder
+    i64 mode_target_kills = 0;      // Payload: mortar enemy kills; Crown: kills on enemy crown holder
+    i64 mode_escort_t = 0;          // Payload: mortar enemy damage; Crown: ticks escorting ally crown holder (<=240 grids)
+    i64 mode_extra = 0;             // Payload: structure destroys; Crown: boost pickups + lake mortar ops
 
     // 冷却
+    i64 crown_tied_kill_tick=-1; int crown_tied_kill_team=-1; // Unique team for tied same-phase lethal blades; never grants a seat the kill.
+    bool crown_main_cd=false,crown_sub_cd=false,crown_skill_cd=false,crown_def_cd=false;
     i64 cd_main = 0;
     i64 cd_sub = 0;
     i64 cd_gcd = 0;
@@ -385,6 +426,7 @@ struct Unit {
     i64 blade_slow_t = 0;
     i64 spawn_haste_t = 0;
     i64 haste_t = 0;
+    i64 boost_haste_t = 0;     // 皇冠中心加速道具：独立+50%移速且免疫减速（本人6s/队友3s）
     i64 trap_haste_t = 0;
     bool laser_haste = false;
     i64 laser_haste_until = -1;
@@ -431,7 +473,7 @@ struct Unit {
 
     i64 growth_t = 0;
     i64 last_body_dmg_t = -1000;
-    i64 last_combat_action_t = -1000;
+    i64 last_combat_action_t = -1000, grass_action_t=-10000;
 
     // 激光发射中
     i64 laser_t = 0;
@@ -464,6 +506,7 @@ struct Unit {
 };
 
 struct Projectile {
+    bool facility_shot=false; unsigned facilities_hit=0;
     int id = 0;
     int owner = 0;
     int team = 0;
@@ -489,8 +532,9 @@ struct Projectile {
     unsigned near_units = 0, contacted_units = 0, evaded_units = 0;
     bool from_windup = false;
     bool successful_hit = false;
+    bool crown_spawn_blocked = false,mortar_hit=false;
 
-    bool is_energy() const { return kind == 0 || kind == PROJ_OVERLOADED_ENERGY; }
+    bool is_energy() const { return kind == 0 || kind == PROJ_OVERLOADED_ENERGY || kind == PROJ_SENTRY_HIGH_ENERGY; }
     void overload_energy() {
         kind = PROJ_OVERLOADED_ENERGY;
         dmg = base_dmg = OVERLOADED_ENERGY_DAMAGE;
@@ -532,6 +576,7 @@ enum EventType {
     EV_WINDUP = 15,   // a=caster, b=windup_kind, c=arg0, d=arg1
     EV_CRIT = 16,     // a=attacker, b=victim, c=actual_dealt, d=0
     EV_DAMAGE = 17,   // a=attacker, b=victim, c=HP + shield lost, d=HP after damage
+    EV_MFIRE=40,EV_MWARN=41,EV_MBURST=42,EV_MHIT=43,EV_MDOWN=44,EV_MBUILD=45,EV_CROWN_PICK = 30, EV_CROWN_DROP = 31,
     EV_CONTROL = 18   // a=attacker, b=victim, c=0 stun / 1 slow, d=resulting duration
 };
 
@@ -571,6 +616,10 @@ struct ProjObs {
 };
 
 struct Obs {
+    bool crown_mode=false; int mortar_state=0,mortar_owner=-1; i64 mortar_x=0,mortar_y=0,mortar_radius=0,mortar_hp=0,mortar_cd=0;
+    int self_slot=-1,public_crown_holder=-1;
+    i64 public_crown_x=0,public_crown_y=0;
+    std::array<i64,3> crown_scores{},crown_hold_ticks{};
     i64 t = 0, left = 0, my_score = 0, opp_score = 0;
     int zone_owner = -1;  // -1 中立, 0 己方, 1 敌方
     i64 zone_prog = 0;
@@ -627,7 +676,7 @@ struct NavGrid {
                         }
                     }
                 }
-                blocked_walk[iy][ix] = blk_walk;
+                blocked_walk[iy][ix] = blk_walk || cfg.lake.wet(cx,cy,1600);
             }
         }
     }
@@ -653,6 +702,9 @@ struct NavGrid {
     static bool segment_hits_obstacle(const Config& cfg, i64 x0, i64 y0, i64 x1, i64 y1, i64 rad, bool avoid_water) {
         if (segment_hits_wall(cfg, x0, y0, x1, y1, rad)) return true;
         if (avoid_water) {
+            if(cfg.lake.on){
+             const i64 n=imax(1,(imax(iabs(x1-x0),iabs(y1-y0))+499)/500);
+             for(i64 i=0;i<=n;++i)if(cfg.lake.wet(x0+(x1-x0)*i/n,y0+(y1-y0)*i/n,rad))return true;}
             for (const Rect& w : cfg.waters) {
                 if (segment_hits_rect(x0, y0, x1, y1, w.x0 - rad, w.y0 - rad, w.x1 + rad, w.y1 + rad))
                     return true;
@@ -683,8 +735,58 @@ struct NavGrid {
         return num0 * den1 <= num1 * den0;
     }
 
+    static i64 seg_pt_dist2(i64 x0, i64 y0, i64 x1, i64 y1, i64 px, i64 py) {
+        const i64 dx = x1 - x0, dy = y1 - y0;
+        const i64 l2 = dx * dx + dy * dy;
+        if (l2 == 0) return (px - x0) * (px - x0) + (py - y0) * (py - y0);
+        const i64 dot = (px - x0) * dx + (py - y0) * dy;
+        if (dot <= 0) return (px - x0) * (px - x0) + (py - y0) * (py - y0);
+        if (dot >= l2) return (px - x1) * (px - x1) + (py - y1) * (py - y1);
+        const i64 cx = x0 + tdiv(dx * dot, l2);
+        const i64 cy = y0 + tdiv(dy * dot, l2);
+        return (px - cx) * (px - cx) + (py - cy) * (py - cy);
+    }
+
+    // Checks mode-specific projectile barriers (Payload uphill one-way ledges & Crown bullet-blocking spawn gates).
+    static bool segment_hits_proj_barrier(const Config& cfg, i64 x0, i64 y0, i64 x1, i64 y1, i64 rad) {
+        if (x0 == x1 && y0 == y1) return false;
+        if (cfg.payload.enabled && cfg.payload.v3 && !cfg.payload.ledges.empty()) {
+            auto ori = [](i64 ax, i64 ay, i64 bx, i64 by, i64 cx, i64 cy) {
+                return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            };
+            const i64 r2 = imax(1LL, rad) * imax(1LL, rad);
+            for (const auto& e : cfg.payload.ledges) {
+                const i64 lx = e[0], ly = e[1], rx = e[2], ry = e[3], side = e[4];
+                const i64 da = ori(lx, ly, rx, ry, x0, y0) * side;
+                const i64 db = ori(lx, ly, rx, ry, x1, y1) * side;
+                if (db >= da) continue; // shots may pass downhill across one-way ledges
+                const i64 d0 = seg_pt_dist2(lx, ly, rx, ry, x0, y0);
+                const i64 d1 = seg_pt_dist2(lx, ly, rx, ry, x1, y1);
+                if (d0 < r2 && d1 >= d0 && ((da == 0) || (db == 0) || ((da > 0) == (db > 0)))) continue;
+                if (da == db && d0 == d1) continue;
+                if (((da > 0 && db <= 0) || (da < 0 && db >= 0)) &&
+                    ((ori(x0, y0, x1, y1, lx, ly) <= 0 && ori(x0, y0, x1, y1, rx, ry) >= 0) ||
+                     (ori(x0, y0, x1, y1, lx, ly) >= 0 && ori(x0, y0, x1, y1, rx, ry) <= 0))) return true;
+                if (std::min({d0, d1, seg_pt_dist2(x0, y0, x1, y1, lx, ly),
+                              seg_pt_dist2(x0, y0, x1, y1, rx, ry)}) < r2) return true;
+            }
+        }
+        if (cfg.crown && !cfg.crown_gates.empty()) {
+            for (const auto& g : cfg.crown_gates) {
+                if (g.projectile_out) continue;
+                const i64 da = (x0 - g.x) * (x0 - g.x) + (y0 - g.y) * (y0 - g.y);
+                const i64 db = (x1 - g.x) * (x1 - g.x) + (y1 - g.y) * (y1 - g.y);
+                const i64 outer = g.r + rad;
+                if (da < g.r * g.r && db >= g.r * g.r) return true;
+                if (da >= g.r * g.r && seg_pt_dist2(x0, y0, x1, y1, g.x, g.y) < outer * outer) return true;
+            }
+        }
+        return false;
+    }
+
     i64 find_next_dir(const Config& cfg, i64 sx, i64 sy, i64 tx, i64 ty, i64 rad, bool avoid_water = false) const {
-        if (!segment_hits_obstacle(cfg, sx, sy, tx, ty, rad, avoid_water)) {
+        if (!segment_hits_obstacle(cfg, sx, sy, tx, ty, rad, avoid_water) &&
+            (avoid_water || !segment_hits_proj_barrier(cfg, sx, sy, tx, ty, rad))) {
             return atan2_mdeg(ty - sy, tx - sx);
         }
         const auto& grid = avoid_water ? blocked_walk : blocked;
@@ -730,6 +832,9 @@ struct NavGrid {
                 if (grid[ny][nx] && !(nx == six && ny == siy)) continue;
                 // 对角线不能擦墙角
                 if (k >= 4 && (grid[cur.y][nx] || grid[ny][cur.x])) continue;
+                // 弹道寻路需尊重单向高地（仅允许顺向，逆向绕路）与阻挡弹道的出生屏障
+                if (!avoid_water && segment_hits_proj_barrier(cfg, OX + nx * CELL, OY + ny * CELL,
+                                                              OX + cur.x * CELL, OY + cur.y * CELL, 400)) continue;
                 dist[ny][nx] = dist[cur.y][cur.x] + 1;
                 q[tail++] = {nx, ny};
             }
@@ -742,6 +847,7 @@ struct NavGrid {
                 if (k >= 4 && (grid[siy][nx] || grid[ny][six])) continue;
                 const i64 wx = OX + nx * CELL, wy = OY + ny * CELL;
                 if (segment_hits_obstacle(cfg, sx, sy, wx, wy, rad, avoid_water)) continue;
+                if (!avoid_water && segment_hits_proj_barrier(cfg, sx, sy, wx, wy, rad)) continue;
                 best_val = dist[ny][nx];
                 best_x = nx;
                 best_y = ny;
@@ -776,31 +882,78 @@ struct Game {
     bool log = false;
     bool over = false;
     i64 t = 0;
-    i64 score[2] = {0, 0};
-    i64 kill_score[2] = {0, 0};
-    i64 zone_score[2] = {0, 0};
-    i64 hp_item_picks[2] = {0, 0};
-    i64 sp_item_picks[2] = {0, 0};
+    i64 score[3] = {0, 0, 0};
+    i64 kill_score[3] = {0, 0, 0};
+    i64 zone_score[3] = {0, 0, 0};
+    i64 hp_item_picks[3] = {0, 0, 0};
+    i64 sp_item_picks[3] = {0, 0, 0};
     i64 zone_prog = 0;       // 正=A 队进度，负=B 队进度，满 ±60 得分
     int zone_owner = -1;     // -1/0/1
     int next_id = 1;
+    int crown_holder=-1,crown_last_team=-1;
+    i64 crown_x=0,crown_y=0;
+    i64 crown_hold[3]{},crown_pickups[3]{},crown_deaths[3]{},crown_holder_kills[3]{};
+    i64 crown_earned_hp[3]{},crown_protected_damage[3]{};
+    int crown_drop_guard=-1;
+#include "lake-rules.inc"
+
 
     std::array<Unit, 6> units{};
     std::array<bool, 6> no_input_delay{};
+    std::array<bool, 6> is_human{}; // Human players are exempt from mortar post-fire recovery
     std::vector<Projectile> projs;
     std::vector<Trap> traps;
     Item items[2];
+    Item crown_boost{2, 0, 0, false, 900};
+    std::array<i64, 3> boost_item_picks{};
     std::vector<Event> events;
     std::vector<CmdTrace> cmd_traces;
     std::unordered_map<int, CmdTrace> pending_entity_cmds;  // Replay-only flight/trap provenance, keyed by entity ID.
     NavGrid nav;
+    #include "mortar_common.inc"
+    // Units of progress: 1600 to finish (tracked in quarter-units 0..6400 so full speed +6/tick = +1.5/tick = 80 grids/s, matching Heavy body).
+    i64 cart_prog_q = 0, cart_q_tenths = 0, cart_slow_until = 0;
+    int cart_slow_owner = -1;
+    i64 cart_slow_remaining() const {return imax(0,cart_slow_until-t);}
+    i64 cart_progress = 0, cart_best = 0, cart_finished = -1;
+    i64 cart_x = 0, cart_y = 0;
+    i64 cart_forward_full=0,cart_forward_half=0,cart_reverse=0,cart_stalled=0,cart_body_block=0,cart_bullets=0,cart_tower_hits=0;
+    i64 cart_tower_damage=0, cart_tower_kills=0;
+    std::array<i64,6> cart_tower_lethal_tick{{-1,-1,-1,-1,-1,-1}};
+    int cart_a=0,cart_d=0;
+    struct TowerRuntime { i64 ready=0, fire=-1; int target=-1; };
+    std::vector<TowerRuntime> cart_towers;
+    i64 enhanced_hits=0, enhanced_damage=0, live_redeploys=0;
+    struct Site {i64 hp=MORTAR_MAX_HP,ready=0; int owner=-1,burst=0; i64 heading=0,generation=0;};
+    std::array<Site,3> site{}; // 0,1 sentry; 2 mortar. Undeployed pads are not attackable.
+    struct Salvo{i64 fired,x,y;int operator_slot;};
+    std::vector<Salvo> salvos;
+    struct Notice{i64 tick,phase,x,y; int who; i64 radius=0;}; // 0 fire, 1 telegraph, 2 impact
+    std::vector<Notice> notices;
+    struct Channel{int pad=-1,n=0; i64 x=0,y=0;};
+    std::array<Channel,6> channels{};
+    i64 sentry_shots=0,charged=0,custom_shots=0,sentry_kills=0,p_m_shots[2]{},m_hits[2]{},m_dealt[2]{},m_dead[2]{},m_warn=0,m_blast=0,site_deaths=0,rebuilt=0,deployed=0,interrupts=0;
+    struct AimObservation{ i64 tick,x,y; std::vector<std::array<i64,2>> enemies;};
+    // World-space, single-tick orders from independent turret processes.
+    std::array<i64,2> turret_order{{-2,-2}}; // -2 default, -1 hold
+    using AimFn=i64(*)(const AimObservation&); std::array<AimFn,6> sentry_aim{};
+    std::array<i64,6> received_damage_tick{{-1,-1,-1,-1,-1,-1}};
+    std::vector<i64> route_arc;
 
     explicit Game(const Config& c = Config(), u64 sd = 1, bool lg = false)
         : cfg(c), seed(sd), rng(sd), log(lg) {
-        cfg.zone_x += rng.range(-1500, 1500);
+        if(!cfg.crown)cfg.zone_x += rng.range(-1500, 1500);
+        if(cfg.payload.enabled) {
+            if (cfg.steps <= 0) cfg.steps = 2400;
+            route_arc.push_back(0); for(size_t j=1;j<cfg.payload.track.size();++j){auto p=cfg.payload.track[j-1],q=cfg.payload.track[j];route_arc.push_back(route_arc.back()+isqrt((q[0]-p[0])*(q[0]-p[0])+(q[1]-p[1])*(q[1]-p[1])));}
+            std::tie(cart_x,cart_y)=payload_point(0);
+            cfg.zone_x=cart_x; cfg.zone_y=cart_y; cfg.zone_r=cfg.payload.radius;
+            cart_towers.resize(cfg.payload.towers.size());
+        }
         nav.build(cfg);
         items[0] = {0, cfg.hp_item_x, cfg.hp_item_y, false, cfg.hp_item_first};
         items[1] = {1, cfg.sp_item_x, cfg.sp_item_y, false, cfg.sp_item_first};
+        crown_boost = {2, cfg.crown_boost_x, cfg.crown_boost_y, false, cfg.crown_boost_first};
         std::array<Loadout, 6> def{};
         for (int i = 0; i < 6; ++i) {
             def[i].body = i % 3;
@@ -820,7 +973,7 @@ struct Game {
             Unit& u = units[p];
             u = Unit{};
             u.slot = p;
-            u.team = p < 3 ? 0 : 1;
+            u.team = cfg.crown ? p/2 : (p < 3 ? 0 : 1);
             u.lo = los[p];
             // 合法化配置
             if (u.lo.body < 0 || u.lo.body > 2) u.lo.body = BODY_MEDIUM;
@@ -846,6 +999,10 @@ struct Game {
             u.x = init_x[idx];
             u.y = u.team == 0 ? init_y[idx] : -init_y[idx];
             u.dir = u.team == 0 ? 90000 : 270000;
+            if(cfg.crown) crown_spawn(u,p%2);
+            if(cfg.payload.enabled && p>=3) u.x=(p==3?-3300:3300);
+            if(cfg.payload.enabled && cfg.payload.mirror)u.x=-u.x;
+            if(cfg.payload.enabled && p==5) {u.alive=false; u.hp=0; u.respawn_t=cfg.steps+1;}
         }
     }
 
@@ -853,7 +1010,66 @@ struct Game {
         return x >= r.x0 - pad && x <= r.x1 + pad && y >= r.y0 - pad && y <= r.y1 + pad;
     }
 
+    void crown_spawn(Unit& u,int lane) const {
+        const auto& g=cfg.crown_gates.at(u.team);
+        // Equal edge pods use the true inward edge normal, not their hand-drawn axis.
+        const i64 dir=cfg.lake.equal_edge_spawns?(g.y<0?90000:g.x<0?330000:210000):atan2_mdeg(-g.y,-g.x);
+        // Both positions are wholly inside the gate. Try several tangent offsets on respawn.
+        for(int j=0;j<21;++j){
+            const i64 side=(lane==0?-1:1)*(j==0?3000:1500+300*((j+1)/2))*(j%2?-1:1);
+            const i64 depth=(cfg.lake.on?5500:0)+(j<8?0:(j%3==0?-4000:j%3==1?4000:7000));
+            const i64 xx=g.x+tdiv(side*cos_mdeg(dir+90000)+depth*cos_mdeg(dir),TRIG_SCALE);
+            const i64 yy=g.y+tdiv(side*sin_mdeg(dir+90000)+depth*sin_mdeg(dir),TRIG_SCALE);
+            if((xx-g.x)*(xx-g.x)+(yy-g.y)*(yy-g.y)>(g.r-u.radius)*(g.r-u.radius))continue;
+            if(!point_legal_for_unit(xx,yy,u.radius,false))continue;
+            bool overlap=false;
+            for(const auto& q:units)if(q.alive&&q.slot!=u.slot){
+                const i64 dx=xx-q.x,dy=yy-q.y,rr=u.radius+q.radius;
+                if(dx*dx+dy*dy<rr*rr){overlap=true;break;}
+            }
+            if(!overlap){u.x=xx;u.y=yy;u.dir=dir;return;}
+        }
+        // A full spawn waits rather than telefragging. At most two players can legally be inside.
+        u.alive=false;u.hp=0;u.respawn_t=1;
+    }
+
+    int kill_sp_base()const{return cfg.crown&&cfg.crown_text_sp?6:5;}
+    int ghost_sp_reward(int actor)const{return cfg.crown&&(cfg.crown_text_sp||actor==crown_holder)?25:20;}
+    bool crown_discount(const Unit& u)const{return cfg.crown&&cfg.crown_cooldown&&u.slot==crown_holder;}
+    static i64 crown_scaled(i64 d,bool discount){return discount?(d*4+2)/5:d;}
+    i64 crown_cd(const Unit& u,i64 length) const {return crown_scaled(length,crown_discount(u));}
+    i64 crown_damage(Unit& u,i64 d) {
+        if(!cfg.crown||!cfg.crown_damage||u.slot!=crown_holder)return d;
+        const i64 after=tdiv(d*4,5);
+        crown_protected_damage[u.team]+=d-after;
+        return after;
+    }
+    bool crown_blocks(i64 ax,i64 ay,i64 bx,i64 by,i64 radius,bool projectile)const{
+        if(!cfg.crown||(ax==bx&&ay==by))return false;
+        for(const auto& g:cfg.crown_gates){
+            const i64 dx=ax-g.x,dy=ay-g.y,ex=bx-g.x,ey=by-g.y;
+            const i64 a=dx*dx+dy*dy,b=ex*ex+ey*ey;
+            const i64 center2=g.r*g.r; const i64 outer=g.r+radius;
+            if(a<center2){
+                if(projectile&&!g.projectile_out){
+                    const i64 inner=imax(1LL,g.r-radius);
+                    if(b>=inner*inner&&(b>a||a<inner*inner))return true;
+                }
+                continue;
+            }
+            if(a<=outer*outer){
+                // Allow a body already in the padded rim to withdraw, without tunnelling through the disk.
+                if(dx*(bx-ax)+dy*(by-ay)<0)return true;
+            }else if(seg_circle_dist2(ax,ay,bx,by,g.x,g.y)<outer*outer)return true;
+        }
+        return false;
+    }
     bool in_own_spawn(const Unit& u) const {
+        if(cfg.crown){
+            const auto& g=cfg.crown_gates.at(u.team);
+            const i64 dx=u.x-g.x,dy=u.y-g.y;
+            return dx*dx+dy*dy<g.r*g.r;
+        }
         const i64 sy = u.team == 0 ? -cfg.hex_h : cfg.hex_h;
         const i64 dx = u.x, dy = u.y - sy;
         return dx * dx + dy * dy <= cfg.spawn_r * cfg.spawn_r;
@@ -861,10 +1077,12 @@ struct Game {
 
     bool point_legal_for_unit(i64 x, i64 y, i64 rad, bool allow_water) const {
         if (!NavGrid::inside_hex(cfg, x, y, rad)) return false;
+        if(cfg.payload.enabled && (payload_inside(x,y,rad)||sentry_crosses({x,y},{x,y},rad))) return false;
         for (const Rect& w : cfg.walls) {
             if (in_rect(x, y, w, rad - 1)) return false;
         }
         if (!allow_water) {
+            if(cfg.lake.wet(x,y,rad))return false;
             for (const Rect& wt : cfg.waters) {
                 if (in_rect(x, y, wt, rad - 1)) return false;
             }
@@ -873,6 +1091,7 @@ struct Game {
     }
 
     bool in_any_water(i64 x, i64 y, i64 rad) const {
+        if(cfg.lake.wet(x,y,rad))return true;
         for (const Rect& wt : cfg.waters) {
             if (in_rect(x, y, wt, rad - 1)) return true;
         }
@@ -981,12 +1200,22 @@ struct Game {
         Obs o;
         const Unit& self = units[slot];
         const int my_team = self.team;
+        const bool mirror=!cfg.crown&&my_team!=0;
+        o.self_slot=slot;o.crown_mode=cfg.crown;
+        if(cfg.crown){
+            if(cfg.lake.on&&cfg.lake.mortar){o.mortar_state=mortar_stage();o.mortar_owner=o.mortar_state?m_owner:-1;
+              o.mortar_hp=m_hp;o.mortar_cd=imax(0,m_next-t);
+              if(o.mortar_state==2){o.mortar_x=m_x;o.mortar_y=m_y;o.mortar_radius=25000;}}
+            o.public_crown_holder=crown_holder;
+            o.public_crown_x=crown_x;o.public_crown_y=crown_y;
+            for(int i=0;i<3;++i){o.crown_scores[i]=score[i];o.crown_hold_ticks[i]=crown_hold[i];}
+        }
         o.t = t;
         o.left = cfg.steps - t;
         o.my_score = score[my_team];
-        o.opp_score = score[1 - my_team];
+        o.opp_score = cfg.crown?score[(my_team+1)%3]:score[1-my_team];
         o.zone_owner = zone_owner < 0 ? -1 : (zone_owner == my_team ? 0 : 1);
-        o.zone_prog = my_team == 0 ? zone_prog : -zone_prog;
+        o.zone_prog = !mirror ? zone_prog : -zone_prog;
         o.hp_item_on = items[0].active ? 1 : 0;
         o.hp_item_timer = items[0].active ? 0 : items[0].timer;
         o.sp_item_on = items[1].active ? 1 : 0;
@@ -999,6 +1228,7 @@ struct Game {
             if (p != slot && units[p].team == my_team) order[k++] = p;
         for (int p = 0; p < 6; ++p)
             if (units[p].team != my_team) order[k++] = p;
+        if(cfg.crown)for(int p=0;p<6;++p)order[p]=p;
         int abs_to_vis[6]{};
         for (int i = 0; i < 6; ++i) abs_to_vis[order[i]] = i;
 
@@ -1006,7 +1236,7 @@ struct Game {
             const Unit& u = units[order[i]];
             UnitObs& uo = o.units[i];
             uo.vis_slot = i;
-            uo.team = u.team == my_team ? 0 : 1;
+            uo.team = cfg.crown ? u.team : (u.team == my_team ? 0 : 1);
             uo.body = u.lo.body;
             uo.main_w = u.lo.main_w;
             uo.sub_w = u.lo.sub_w;
@@ -1014,7 +1244,7 @@ struct Game {
             uo.def_s = u.lo.def_s;
             uo.ult_s = u.lo.ult_s;
             uo.alive = u.alive ? 1 : 0;
-            const bool hidden = (u.team != my_team && u.stealth_t > 0 && u.alive);
+            const bool hidden = hidden_for(self,u);
             uo.visible = hidden ? 0 : 1;
             if (hidden) {
                 uo.x = 0;
@@ -1043,8 +1273,8 @@ struct Game {
                 uo.grievous_t = 0;
             } else {
                 uo.x = u.x;
-                uo.y = my_team == 0 ? u.y : -u.y;
-                uo.dir = my_team == 0 ? u.dir : mirror_mdeg(u.dir);
+                uo.y = !mirror ? u.y : -u.y;
+                uo.dir = !mirror ? u.dir : mirror_mdeg(u.dir);
                 uo.hp = u.hp;
                 uo.max_hp = u.max_hp;
                 uo.shield = u.shield;
@@ -1070,7 +1300,7 @@ struct Game {
                     uo.cd_def = u.cd_def;
                     uo.msg = u.msg;
                 }
-                if (i == 0) {
+                if (u.slot == slot) {
                     uo.slow_t = imax(u.slow_t, u.blade_slow_t);
                     uo.spawn_haste_t = u.spawn_haste_t;
                     uo.overload_t = u.overload_t;
@@ -1085,17 +1315,17 @@ struct Game {
                 uo.growth_t = u.growth_t;
                 uo.grievous_t = u.grievous_t;
                 uo.bounty = u.bounty;
-                uo.deflect_dir = (u.deflect_t > 0) ? (my_team == 0 ? u.deflect_dir : mirror_mdeg(u.deflect_dir)) : 0;
+                uo.deflect_dir = (u.deflect_t > 0) ? (!mirror ? u.deflect_dir : mirror_mdeg(u.deflect_dir)) : 0;
                 if (uo.windup_t > 0) {
                     if (u.windup_kind == 5) {
                         uo.windup_arg0 = u.windup_arg0;
-                        uo.windup_arg1 = my_team == 0 ? u.windup_arg1 : -u.windup_arg1;
+                        uo.windup_arg1 = !mirror ? u.windup_arg1 : -u.windup_arg1;
                     } else if (u.windup_kind == 7 || u.windup_kind == 8) {
                         uo.windup_arg0 = (u.windup_arg0 >= 0 && u.windup_arg0 < 6) ? abs_to_vis[u.windup_arg0] : -1;
                         uo.windup_arg1 = 0;
                     } else {
                         const i64 aim = u.public_windup_dir();
-                        uo.windup_arg0 = my_team == 0 ? aim : mirror_mdeg(aim);
+                        uo.windup_arg0 = !mirror ? aim : mirror_mdeg(aim);
                         uo.windup_arg1 = 0;
                     }
                 } else {
@@ -1108,11 +1338,11 @@ struct Game {
             if (!pr.active) continue;
             ProjObs po;
             po.kind = pr.kind;
-            po.team = pr.team == my_team ? 0 : 1;
+            po.team = cfg.crown ? pr.team : (pr.team == my_team ? 0 : 1);
             po.x = pr.x;
-            po.y = my_team == 0 ? pr.y : -pr.y;
+            po.y = !mirror ? pr.y : -pr.y;
             po.vx = pr.vx;
-            po.vy = my_team == 0 ? pr.vy : -pr.vy;
+            po.vy = !mirror ? pr.vy : -pr.vy;
             po.radius = pr.radius;
             po.target_slot = (pr.kind == 3 && pr.target_slot >= 0 && pr.target_slot < 6) ? abs_to_vis[pr.target_slot] : -1;
             o.projs.push_back(po);
@@ -1141,8 +1371,10 @@ struct Game {
             return a;
         }
         if (a.msg < 0 || a.msg > 255) a.msg = 0;
+        if(cfg.crown)return a; // world coordinates and absolute target slots. No legacy 3v3 translation.
         const int my_team = units[slot].team;
         if (my_team == 1) {
+            if(cfg.payload.v3 && a.kind==9)a.arg2=-a.arg2;
             if (a.kind == ACT_MOVE || a.kind == ACT_MOVE_SKILL) {
                 a.arg0 = mirror_mdeg(a.arg0);
             } else if (a.kind == ACT_PRIMARY || a.kind == ACT_SECONDARY) {
@@ -1223,16 +1455,21 @@ struct Game {
     static PhasePoint phase_lerp(PhasePoint a,PhasePoint b,i64 k,i64 scale) {
         return {a.x+tdiv((b.x-a.x)*k,scale),a.y+tdiv((b.y-a.y)*k,scale)};
     }
-    PhasePoint phase_terrain(PhasePoint from,PhasePoint to,i64 radius,bool dash) const {
+    #include "payload.inc"
+    PhasePoint phase_terrain(PhasePoint from,PhasePoint to,i64 radius,bool dash,bool slide_cart=true) const {
         if(from.x==to.x && from.y==to.y)return from;
         auto legal=[&](PhasePoint q){return point_legal_for_unit(q.x,q.y,radius,dash);};
         if (!legal(from)) {
             // Imported/respawn state or the last stride of a dash starting inside water.
             // Use the already legal proposed exit; don't force a water exit by selecting a world axis.
-            return legal(to)?to:from;
+            return legal(to)&&!crown_blocks(from.x,from.y,to.x,to.y,radius,false)&&
+                 (!cfg.payload.enabled||(!payload_crosses(from,to,radius)
+                 &&!payload_gate_blocks(from,to,radius,false,dash)))?to:from;
         }
         auto pass=[&](PhasePoint q){return legal(q)&&
-            !NavGrid::segment_hits_obstacle(cfg,from.x,from.y,q.x,q.y,radius-1,!dash);};
+            !NavGrid::segment_hits_obstacle(cfg,from.x,from.y,q.x,q.y,radius-1,!dash)&&
+            !crown_blocks(from.x,from.y,q.x,q.y,radius,false)&&
+            (!cfg.payload.enabled||(!payload_crosses(from,q,radius)&&!sentry_crosses(from,q,radius)&&!payload_gate_blocks(from,q,radius,false,dash)));};
         if(pass(to))return to;
         auto clip=[&](PhasePoint dest){
             i64 a=0,b=1024;
@@ -1240,6 +1477,18 @@ struct Game {
             return phase_lerp(from,dest,a,1024);
         };
         const PhasePoint straight=clip(to);
+        // The cart may lie behind an earlier wall. Slide on the cart only if the
+        // straight clipped point is actually on its contact perimeter (binary-search tolerance).
+        if(cfg.payload.enabled && slide_cart && payload_crosses(from,to,radius) &&
+           isqrt(phase_sq(straight,{cart_x,cart_y}))<=cfg.payload.body+radius+3+isqrt(phase_sq(from,to))/1024) {
+            const i64 dx=straight.x-cart_x,dy=straight.y-cart_y, den=dx*dx+dy*dy;
+            if(den){
+                const i64 rx=to.x-straight.x,ry=to.y-straight.y, dot=dx*rx+dy*ry;
+                auto q=phase_terrain(straight,{straight.x+rx-tdiv(dx*dot,den),
+                    straight.y+ry-tdiv(dy*dot,den)},radius,dash,false);
+                return q;
+            }
+        }
         // Slide along a wall if one axis makes strictly better intended progress. Equal alternatives
         // retain the straight prefix instead of preferring a global axis around a symmetric corner.
         const auto side_x=clip({to.x,from.y}), side_y=clip({from.x,to.y});
@@ -1391,6 +1640,8 @@ struct Game {
             const i64 d=b.dir,ox=u.x+tdiv(u.radius*cos_mdeg(d),TRIG_SCALE),
                                oy=u.y+tdiv(u.radius*sin_mdeg(d),TRIG_SCALE);
             const i64 base=b.power?5500:3500;
+            if(cfg.payload.v3)for(int id=0;id<3;++id)if(site_target(id,u.team)){auto q=site_xy(id);if(in_blade_arc(q[0]-ox,q[1]-oy,d,1800))hurt_site(id,base,a);}
+            if(cfg.lake.on&&in_blade_arc(cfg.lake.mx-ox,cfg.lake.my-oy,d,1200))m_hurt(base);
             if(log)events.push_back({EV_SLICE,t,a,d,b.power?1:0,0});
             if(b.power)for(auto& pr:projs){
                 if(!pr.active||pr.team==u.team||pr.kind==3)continue;
@@ -1416,7 +1667,7 @@ struct Game {
                 h.crit=tg.shield<=0&&iabs(angle_diff_mdeg(tg.dir,attack))<=60000;
                 if(h.crit)v=tdiv(v*3,2);
                 if(deflect){v=tdiv(v,5);if(tg.invuln_t==0)tg.deflect_blocked=true;}
-                if(tg.invuln_t==0){h.amount=v;hit_any[a]=true;++u.proj_hits;}
+                if(tg.invuln_t==0){h.amount=crown_damage(tg,v);hit_any[a]=true;++u.proj_hits;}
                 if(deflect||tg.invuln_t>0)credit_evade(tg,base,true);
             }
         }
@@ -1429,7 +1680,7 @@ struct Game {
             const i64 after=body?imax(floor,old-body):old;
             const i64 hp=old-after;
             tg.hp=after;tg.shield-=shield;
-            if(hp>0)tg.last_body_dmg_t=t;
+            if(hp>0)tg.last_body_dmg_t=t; if(hp+shield>0)received_damage_tick[p]=t;
             if(shield>0&&tg.shield_owner>=0&&tg.shield_owner<6&&tg.shield_owner!=p&&units[tg.shield_owner].team==tg.team)
                 units[tg.shield_owner].ally_shield_absorbed+=shield;
             if(!tg.shield){tg.shield_t=0;tg.shield_owner=-1;tg.shield_from_laser=false;}
@@ -1460,7 +1711,17 @@ struct Game {
                 tg.last_attacker=last;tg.last_attack_t=t;
                 if(!tg.hp){
                     ended[p]=true;
-                    tg.kill_sp_reward=last>=0&&ghost_sp[last]?20*UNIT:5*UNIT;
+                    if(cfg.crown && last<0){
+                        // Equal decisive blades: two allied seats still earn their team's points.
+                        // A tie between different teams is neutral; never resolve it by seat ID.
+                        int who=-1;bool split=false;
+                        for(int a=0;a<6;++a)if(hits[a][p].amount>0 &&
+                            tdiv((hp+shield)*hits[a][p].amount,sum)==largest && largest>0){
+                            if(who<0)who=units[a].team;else if(who!=units[a].team)split=true;
+                        }
+                        tg.crown_tied_kill_team=split?-1:who;tg.crown_tied_kill_tick=t;
+                    }
+                    tg.kill_sp_reward=last>=0&&ghost_sp[last]?ghost_sp_reward(last)*UNIT:kill_sp_base()*UNIT;
                     if(last>=0&&in_zone(tg))++units[last].zone_suppress_kills;
                 }
             }
@@ -1504,12 +1765,21 @@ struct Game {
         for(int p=0;p<6;++p){
             const Unit& u=units[p];if(!finish[p]||u.windup_kind!=8)continue;
             const int tg=int(u.windup_arg0);
-            if(tg<0||tg>=6||!units[tg].alive||units[tg].stealth_t>0)continue;
+            if(tg<0||tg>=6||!units[tg].alive||hidden_for(u,units[tg]))continue;
             const auto& v=units[tg];const i64 back=norm_mdeg(v.dir+180000),base=u.radius+v.radius+200;
             const auto anchor=anchors[tg];
             auto candidate=[&](i64 r,i64 a){return PhasePoint{anchor.x+tdiv(r*cos_mdeg(a),TRIG_SCALE),
                                                               anchor.y+tdiv(r*sin_mdeg(a),TRIG_SCALE)};};
-            auto legal=[&](PhasePoint q){return point_legal_for_unit(q.x,q.y,u.radius,false);};
+            auto legal=[&](PhasePoint q){
+                if(!point_legal_for_unit(q.x,q.y,u.radius,false))return false;
+                if(cfg.payload.enabled&&payload_gate_blocks(anchors[p],q,u.radius,false))return false;
+                if(cfg.crown)for(const auto& g:cfg.crown_gates){
+                    const i64 reach=g.r+u.radius;
+                    if(phase_sq(anchors[p],{g.x,g.y})>=g.r*g.r&&
+                       phase_sq(q,{g.x,g.y})<reach*reach)return false;
+                }
+                return true;
+            };
             for(int r=0;r<3&&!jump[p];++r){
                 const auto d=candidate(base+r*600,back);
                 if(legal(d)){wanted[p]=d;jump[p]=true;break;}
@@ -1566,7 +1836,7 @@ struct Game {
               phase_sq({u.x,u.y},{units[tg].x,units[tg].y})>BLESS_TARGET_RANGE*BLESS_TARGET_RANGE)tg=u.slot;
         }else if(u.lo.ult_s==ULT_DEATH||u.lo.ult_s==ULT_PHANTOM){
             const i64 r=u.lo.ult_s==ULT_DEATH?80000:60000;
-            if(tg<0||tg>=6||!units[tg].alive||units[tg].team==u.team||units[tg].stealth_t>0||
+            if(tg<0||tg>=6||!units[tg].alive||units[tg].team==u.team||hidden_for(u,units[tg])||
                phase_sq({u.x,u.y},{units[tg].x,units[tg].y})>r*r)return -1;
         }else return -1;
         return units[tg].ult_target_cd[u.lo.ult_s]==0?tg:-1;
@@ -1585,7 +1855,13 @@ struct Game {
         return lose;
     }
     void phase_action(Unit& u,const Action& act,i64 submitted,PhasePoint* requested=nullptr){
+        if(cfg.lake.on && cfg.lake.mortar && (act.kind==9||act.kind==10)){
+          if(act.kind==9 && NavGrid::inside_hex(cfg,act.arg0,act.arg1,0)){m_wants[u.slot]=1;m_ax[u.slot]=act.arg0;m_ay[u.slot]=act.arg1;}
+          if(act.kind==10){m_repair_wants[u.slot]=1;m_ax[u.slot]=u.x;m_ay[u.slot]=u.y;}
+          return;
+        }
         const CmdResult res=execute_action(u,act,requested);
+        if(cfg.lake.on && res.outcome==CMD_EXECUTED && act.kind==ACT_SKILL && u.lo.main_w==WEP_STAFF)u.grass_action_t=t;
         if(res.outcome==CMD_WHIFFED)++u.skill_whiffs;
         if(log&&traceable(act))track_action(u,act,submitted,res);
         if(u.deflect_t>0)u.deflect_dir=u.dir;
@@ -1617,11 +1893,55 @@ struct Game {
         }
     }
 
+    // Post-match attribution only. Never feeds simulation, observations or tie breaks.
+    struct TacticTrace {
+        i64 damage=0, control=0, protection=0, zone=0, pressure=0;
+        i64 ally_heal=0;
+        i64 cooperation=0, escort=0, item_use=0; // thousandths of ticks / pickups
+    };
+    std::array<TacticTrace,6> tactics{};
+
+    void track_tactics(i64 previous_best) {
+        for (int i=0; i<(cfg.payload.enabled ? 5 : 6); ++i) {
+            const auto& u=units[i];
+            auto& a=tactics[i];
+            // One shared, decaying signal. Simultaneous hits/CC/shields cannot stack beyond
+            // full activity. Healing oneself, taking damage and picking items do not qualify.
+            const i64 damage=u.dmg_dealt+u.mode_target_dmg*(cfg.payload.enabled ? 1 : 0);
+            const i64 control=u.stun_dealt_t*100+u.slow_weighted_t;
+            const i64 protection=a.ally_heal+u.ally_shield_absorbed+u.bless_dmg_saved+u.death_intercept_saved;
+            const i64 impulse=imax((damage-a.damage)/4,imax((control-a.control)/2,(protection-a.protection)/3));
+            a.pressure=imin(1000,imax(0,a.pressure-8)+impulse);
+            const bool inside=u.zone_hold_t>a.zone;
+            a.damage=damage; a.control=control; a.protection=protection; a.zone=u.zone_hold_t;
+            if (!u.alive || u.hp<=0) { a.pressure=0; continue; }
+
+            if (cfg.crown) {
+                if (crown_holder<0 || crown_holder==i || units[crown_holder].team!=u.team) continue;
+                const auto& h=units[crown_holder];
+                const i64 dx=h.x-u.x, dy=h.y-u.y;
+                const i64 proximity=iclamp((32000-isqrt(dx*dx+dy*dy))/16,0,1000);
+                // 160..320 grids smoothstep. One credit per tick, including remote intervention.
+                const i64 close=proximity*proximity*(3000-2*proximity)/1000000;
+                a.escort+=close*(550+450*a.pressure/1000)/1000+(1000-close)*a.pressure/1000;
+            } else {
+                // Classic: net capture. Attack: new peak. Defence: hold/repel, with more
+                // value for denial early on the route. No free points for empty time.
+                i64 success=zone_owner==u.team ? 1000 : 0;
+                if (cfg.payload.enabled) {
+                    success=u.team==0 ? (cart_best>previous_best ? 1000 : 0)
+                        : (cart_a<=cart_d ? 1000-cart_best*500/1600 : 0);
+                }
+                a.cooperation+=success*(inside ? 1000 : a.pressure)/1000;
+            }
+        }
+    }
+
     void step(const Action raw_acts[6]) {
         if (over) return;
 
         // 1. 延迟队列推送与取出、基础倒计时更新
-        Action exec_acts[6];
+        Action exec_acts[6]; m_wants.fill(0);m_repair_wants.fill(0);
         i64 submit_ticks[6] = {-1,-1,-1,-1,-1,-1};
         // Apply only after death resolution: dying on the expiry/cancel tick is not refundable.
         bool double_abort_refund[6] = {};
@@ -1668,6 +1988,7 @@ struct Game {
             if (u.blade_slow_t > 0) --u.blade_slow_t;
             if (u.spawn_haste_t > 0) --u.spawn_haste_t;
             if (u.haste_t > 0) --u.haste_t;
+            if (u.boost_haste_t > 0) --u.boost_haste_t;
             if (u.trap_haste_t > 0) --u.trap_haste_t;
             if (u.stealth_t > 0) --u.stealth_t;
             if (u.invuln_t > 0) --u.invuln_t;
@@ -1703,6 +2024,7 @@ struct Game {
         // Phase plan: input first, self-only gating and intent. No hit or enemy control here.
         const auto motion_start=phase_positions();
         PhasePoints motion_request{};
+        std::array<bool,6> op_ready{};
         std::array<bool,6> expand_deflect{},expand_shield{},ready_def{},ready_attack{},due{},landed{};
         std::array<i64,6> second{};second.fill(-1);
         std::array<BladeRelease,6> melee{};
@@ -1738,7 +2060,7 @@ struct Game {
             if(u.deflect_delay_t>0)expand_deflect[p]=--u.deflect_delay_t==0;
             else if(u.deflect_t>0){
                 --u.deflect_t;u.deflect_dir=u.dir;
-                if(u.deflect_t==0&&u.deflect_blocked){u.cd_def=imax(0,u.cd_def-80);u.deflect_blocked=false;}
+                if(u.deflect_t==0&&u.deflect_blocked){u.cd_def=imax(0,u.cd_def-crown_scaled(80,u.crown_def_cd));u.deflect_blocked=false;}
             }
             if(u.shield_pending_t>0)expand_shield[p]=--u.shield_pending_t==0;
             // Dedicated laser preparation cancel. Invalid kind-8 input never cancels
@@ -1795,7 +2117,7 @@ struct Game {
                     } else {
                         const bool main = u.windup_kind == 3;
                         i64& cd = main ? u.cd_main : u.cd_sub;
-                        cd = imax(0LL, cd - sniper_cd_refund(main, 17 - u.windup_t));
+                        cd = imax(0LL, cd - crown_scaled(sniper_cd_refund(main, 17 - u.windup_t),main?u.crown_main_cd:u.crown_sub_cd));
                         if (main && u.windup_empowered) double_abort_refund[p] = true;
                         cancel_windup(u, act.kind == ACT_MOVE || act.kind == ACT_MOVE_SKILL ? "cancel_by_move" : "cancel_by_action");
                         u.recovery_t = SNIPER_CANCEL_RECOVERY;
@@ -1885,6 +2207,7 @@ struct Game {
                 continue;
             }
 
+            if(cfg.payload.v3 && act.kind==9){op_ready[p]=true;continue;}
             if(act.kind==ACT_MOVE||act.kind==ACT_MOVE_SKILL){
                 phase_action(u,act,submit_ticks[p],&motion_request[p]);
             }else if(act.kind!=ACT_NONE){
@@ -1938,6 +2261,8 @@ struct Game {
         step_lasers();
         step_traps();
         step_projectiles();
+        if(cfg.payload.v3){v3_tick(exec_acts,op_ready,motion_start);}else if(cfg.payload.enabled) step_payload_towers();
+        lake_resolve(false);lake_resolve(true);
 
         // 5. 死亡、复活、团灭检测
         step_deaths_and_respawns();
@@ -1946,17 +2271,20 @@ struct Game {
             // deaths has already sanitized ready state. respawn_t=1 configurations
             // can revive on the same tick; hp/alive alone would miss such a death.
             if (double_abort_refund[p] && u.alive && u.deaths == double_abort_deaths[p]) {
-                u.cd_skill = imax(0LL, u.cd_skill - P3_DOUBLE_ABORT_REFUND);
+                u.cd_skill = imax(0LL, u.cd_skill - crown_scaled(P3_DOUBLE_ABORT_REFUND,u.crown_skill_cd));
             }
         }
 
         // 6. 回复、道具、占点与计分
         step_regens();
         step_items();
-        step_zone_and_sp();
+        if(cfg.crown) step_crown_and_sp(); else step_zone_and_sp();
+        const i64 previous_best=cart_best;
+        if(cfg.payload.enabled) {step_payload();units[5].sp=0;}
+        track_tactics(previous_best);
 
         ++t;
-        if (t >= cfg.steps) {
+        if (t >= cfg.steps || (cfg.payload.enabled && cart_finished>=0)) {
             over = true;
             finish_match_tracking();
         }
@@ -2015,7 +2343,7 @@ struct Game {
     }
 
     void apply_slow(Unit& tg, i64 pct, i64 ticks, int src_slot = -1, bool from_blade = false) {
-        if (!tg.alive || tg.unstop_t > 0 || tg.dash_t > 0 || tg.dash_slow_immune_t > 0) return;
+        if (!tg.alive || tg.unstop_t > 0 || tg.dash_t > 0 || tg.dash_slow_immune_t > 0 || tg.boost_haste_t > 0) return;
         i64& timer = from_blade ? tg.blade_slow_t : tg.slow_t;
         const i64 prev_t = timer;
         const i64 prev_pct = from_blade ? (prev_t > 0 ? 30 : 0) : tg.slow_pct;
@@ -2061,6 +2389,7 @@ struct Game {
         const i64 gained = tg.hp - before;
         if (gained > 0 && healer_slot >= 0 && healer_slot < 6) {
             units[healer_slot].heal_done += gained;
+            if (healer_slot!=target_slot) tactics[healer_slot].ally_heal+=gained;
         }
         if (log && gained > 0) {
             events.push_back({EV_HEAL, t, healer_slot, target_slot, gained, 0});
@@ -2105,13 +2434,15 @@ struct Game {
 
     static i64 haste_pct(const Unit& u) {
         return (u.spawn_haste_t > 0 ? 50 : 0) + (u.haste_t > 0 ? 50 : 0) +
+               (u.boost_haste_t > 0 ? 50 : 0) +
                (u.phantom_t > 0 ? 50 : 0) + (u.empower_blade_t > 0 ? 25 : 0) +
                (u.trap_haste_t > 0 ? 30 : 0) + (u.laser_haste ? 20 : 0);
     }
 
     static i64 status_speed_pct(const Unit& u) {
         const i64 slow = (u.slow_t > 0 ? u.slow_pct : 0) + (u.blade_slow_t > 0 ? 30 : 0);
-        return iclamp(100 + haste_pct(u) - slow, 20, 240);
+        const i64 max_pct = u.boost_haste_t > 0 ? 290 : 240;
+        return iclamp(100 + haste_pct(u) - slow, 20, max_pct);
     }
 
     static i64 speed_action_divisor(const Unit& u, bool blade_windup = false) {
@@ -2160,12 +2491,13 @@ struct Game {
             if ((is_main ? u.cd_main : u.cd_sub) > 0 || u.cd_gcd > 0) return {CMD_REJECTED, "on_cd"};
             const int mult = is_main ? 1 : 2;
             u.cd_gcd = cfg.weapon_gcd;
+            (is_main?u.crown_main_cd:u.crown_sub_cd)=crown_discount(u);
 
             if (w == WEP_ENERGY) {
                 u.dir = norm_mdeg(a.arg0);
                 const bool over = (is_main && u.overload_t > 0);
                 const i64 cd = over ? ENERGY_BOLT_OVERLOAD_CD : ENERGY_BOLT_PRIMARY_CD * mult;
-                if (is_main) u.cd_main = cd; else u.cd_sub = cd;
+                if (is_main) u.cd_main = crown_cd(u,cd); else u.cd_sub = crown_cd(u,cd);
                 spawn_bullet(u, 0, u.dir, 2000, ENERGY_BOLT_DAMAGE, cfg.rad_energy, 50000, false, false);
                 if (over) projs.back().overload_energy();
                 u.last_combat_action_t = t;
@@ -2173,7 +2505,7 @@ struct Game {
                 u.recovery_t = over ? 1 : 2;
             } else if (w == WEP_SNIPER) {
                 u.dir = norm_mdeg(a.arg0);
-                if (is_main) u.cd_main = 50; else u.cd_sub = 100;
+                if (is_main) u.cd_main = crown_cd(u,50); else u.cd_sub = crown_cd(u,100);
                 u.windup_t = 16;
                 u.windup_kind = is_main ? 3 : 4;
                 u.windup_arg0 = u.dir;
@@ -2184,7 +2516,7 @@ struct Game {
                 if (log) events.push_back({EV_WINDUP, t, u.slot, u.windup_kind, u.dir, 0});
             } else if (w == WEP_BLADE) {
                 u.dir = norm_mdeg(a.arg0);
-                if (is_main) u.cd_main = 36; else u.cd_sub = 72;
+                if (is_main) u.cd_main = crown_cd(u,36); else u.cd_sub = crown_cd(u,72);
                 u.windup_t = 4;
                 u.windup_kind = is_main ? 1 : 2;
                 u.windup_arg0 = u.dir;
@@ -2194,7 +2526,7 @@ struct Game {
                 u.last_combat_action_t = t;
                 if (log) events.push_back({EV_WINDUP, t, u.slot, u.windup_kind, u.dir, 0});
             } else if (w == WEP_STAFF) {
-                if (is_main) u.cd_main = 50; else u.cd_sub = 100;
+                if (is_main) u.cd_main = crown_cd(u,50); else u.cd_sub = crown_cd(u,100);
                 u.recovery_t = 4;
                 const int tg = int(a.arg0);
                 if (tg < 0 || tg >= 6 || units[tg].team != u.team) return {CMD_REJECTED, "invalid_target"};
@@ -2211,16 +2543,17 @@ struct Game {
 
         if (a.kind == ACT_SKILL) {
             if (u.cd_skill > 0) return {CMD_REJECTED, "on_cd"};
+            u.crown_skill_cd=crown_discount(u);
             if (u.lo.main_w == WEP_ENERGY) {
-                u.cd_skill = 240;
+                u.cd_skill = crown_cd(u,240);
                 u.overload_t = ENERGY_OVERLOAD_TICKS;
                 if (log) events.push_back({EV_SKILL, t, u.slot, WEP_ENERGY, 0, 0});
             } else if (u.lo.main_w == WEP_SNIPER) {
-                u.cd_skill = SNIPER_DOUBLE_SKILL_CD;
+                u.cd_skill = crown_cd(u,SNIPER_DOUBLE_SKILL_CD);
                 u.double_ready_t = 80;
                 if (log) events.push_back({EV_SKILL, t, u.slot, WEP_SNIPER, 0, 0});
             } else if (u.lo.main_w == WEP_BLADE) {
-                u.cd_skill = 160;
+                u.cd_skill = crown_cd(u,160);
                 u.empower_blade_t = 60;
                 if (log) events.push_back({EV_SKILL, t, u.slot, WEP_BLADE, 0, 0});
             } else if (u.lo.main_w == WEP_STAFF) {
@@ -2230,7 +2563,7 @@ struct Game {
                 tx = u.x + dx;
                 ty = u.y + dy;
                 if (dx != 0 || dy != 0) u.dir = atan2_mdeg(dy, dx);
-                u.cd_skill = 200;
+                u.cd_skill = crown_cd(u,200);
                 u.windup_t = 10;
                 u.windup_kind = 5;
                 u.windup_arg0 = tx;
@@ -2247,7 +2580,7 @@ struct Game {
             if (u.lo.move_s == MOVE_DASH) {
                 const i64 d = norm_mdeg(a.arg0);
                 u.dir = d;
-                u.cd_move = 240 - tdiv(120 * imin(100, dash_haste), 100);
+                u.cd_move = crown_cd(u,240 - tdiv(120 * imin(100, dash_haste), 100));
                 u.dash_t = P2_DASH_TICKS;
                 u.dash_in_water = false;
                 u.dash_dx = tdiv(P2_DASH_SPEED * cos_mdeg(d), TRIG_SCALE);
@@ -2255,11 +2588,11 @@ struct Game {
                 step_dash_move(u,requested);
                 if (log) events.push_back({EV_MOVE_S, t, u.slot, MOVE_DASH, d, 0});
             } else if (u.lo.move_s == MOVE_STEALTH) {
-                u.cd_move = 420;
+                u.cd_move = crown_cd(u,420);
                 u.stealth_t = 80;
                 if (log) events.push_back({EV_MOVE_S, t, u.slot, MOVE_STEALTH, 0, 0});
             } else if (u.lo.move_s == MOVE_HASTE) {
-                u.cd_move = P2_HASTE_CD;
+                u.cd_move = crown_cd(u,P2_HASTE_CD);
                 u.haste_t = 100;
                 if (log) events.push_back({EV_MOVE_S, t, u.slot, MOVE_HASTE, 0, 0});
             }
@@ -2268,8 +2601,9 @@ struct Game {
 
         if (a.kind == ACT_DEF_SKILL) {
             if (u.cd_def > 0) return {CMD_REJECTED, "on_cd"};
+            u.crown_def_cd=crown_discount(u);
             if (u.lo.def_s == DEF_DEFLECT) {
-                u.cd_def = 320;
+                u.cd_def = crown_cd(u,320);
                 u.deflect_dir = norm_mdeg(a.arg0);
                 u.dir = u.deflect_dir;
                 u.deflect_delay_t = P2_DEFLECT_DELAY;
@@ -2280,12 +2614,12 @@ struct Game {
                 if (tg < 0 || tg >= 6 || units[tg].team != u.team || !units[tg].alive) tg = u.slot;
                 const i64 dx = units[tg].x - u.x, dy = units[tg].y - u.y;
                 if (dx * dx + dy * dy > 16000LL * 16000LL) tg = u.slot;
-                u.cd_def = 480;
+                u.cd_def = crown_cd(u,480);
                 u.shield_pending_target = tg;
                 u.shield_pending_t = 12;
                 if (log) events.push_back({EV_DEF_S, t, u.slot, DEF_SHIELD, tg, 0});
             } else if (u.lo.def_s == DEF_GROWTH) {
-                u.cd_def = P2_GROWTH_CD;
+                u.cd_def = crown_cd(u,P2_GROWTH_CD);
                 u.growth_t = 100;
                 if (log) events.push_back({EV_DEF_S, t, u.slot, DEF_GROWTH, u.slot, 0});
             }
@@ -2305,7 +2639,7 @@ struct Game {
                 if (log) events.push_back({EV_WINDUP, t, u.slot, 6, u.dir, 0});
             } else if (u.lo.ult_s == ULT_DEATH) {
                 const int tg = int(a.arg0);
-                if (tg < 0 || tg >= 6 || units[tg].team == u.team || !units[tg].alive || units[tg].stealth_t > 0) return {CMD_REJECTED, "invalid_target"};
+                if (tg < 0 || tg >= 6 || units[tg].team == u.team || !units[tg].alive || hidden_for(u,units[tg])) return {CMD_REJECTED, "invalid_target"};
                 const i64 dx = units[tg].x - u.x, dy = units[tg].y - u.y;
                 if (dx * dx + dy * dy > 80000LL * 80000LL) return {CMD_REJECTED, "out_of_range"};
                 if (units[tg].ult_target_cd[ULT_DEATH] > 0) return {CMD_REJECTED, "target_ult_cd"};
@@ -2319,7 +2653,7 @@ struct Game {
                 if (log) events.push_back({EV_WINDUP, t, u.slot, 7, tg, 0});
             } else if (u.lo.ult_s == ULT_PHANTOM) {
                 const int tg = int(a.arg0);
-                if (tg < 0 || tg >= 6 || units[tg].team == u.team || !units[tg].alive || units[tg].stealth_t > 0) return {CMD_REJECTED, "invalid_target"};
+                if (tg < 0 || tg >= 6 || units[tg].team == u.team || !units[tg].alive || hidden_for(u,units[tg])) return {CMD_REJECTED, "invalid_target"};
                 const i64 dx = units[tg].x - u.x, dy = units[tg].y - u.y;
                 if (dx * dx + dy * dy > 60000LL * 60000LL) return {CMD_REJECTED, "out_of_range"};
                 if (units[tg].ult_target_cd[ULT_PHANTOM] > 0) return {CMD_REJECTED, "target_ult_cd"};
@@ -2379,8 +2713,8 @@ struct Game {
             u.last_combat_action_t = t;
             const i64 k = iclamp(charge_c - 8, 0LL, 8LL);
             const i64 refund = sniper_cd_refund(wk == 3, charge_c);
-            if (wk == 3) u.cd_main = imax(0LL, u.cd_main - refund);
-            else u.cd_sub = imax(0LL, u.cd_sub - refund);
+            if (wk == 3) u.cd_main = imax(0LL, u.cd_main - crown_scaled(refund,u.crown_main_cd));
+            else u.cd_sub = imax(0LL, u.cd_sub - crown_scaled(refund,u.crown_sub_cd));
             fire_sniper(u, arg0, false, k);
             if (log) track_entity_cmd(projs.back().id, u.windup_cmd);
             if (log) events.push_back({EV_SHOT, t, u.slot, 1, arg0, wk == 3 ? 1 : 0});
@@ -2405,7 +2739,7 @@ struct Game {
             if (log) events.push_back({EV_ULT, t, u.slot, ULT_LASER, u.laser_dir, 0});
         } else if (wk == 7) {  // 死亡宣告
             const int tg = int(arg0);
-            if (tg >= 0 && tg < 6 && units[tg].alive && units[tg].stealth_t == 0) {
+            if (tg >= 0 && tg < 6 && units[tg].alive && !hidden_for(u,units[tg])) {
                 u.last_combat_action_t = t;
                 const i64 d = atan2_mdeg(units[tg].y - u.y, units[tg].x - u.x);
                 u.dir = d;
@@ -2429,6 +2763,7 @@ struct Game {
                 pr.bypass_deflect = true;
                 pr.target_slot = tg;
                 pr.from_windup = true;
+                pr.crown_spawn_blocked=crown_blocks(u.x,u.y,pr.x,pr.y,pr.radius,true);
                 if (log) track_entity_cmd(pr.id, u.windup_cmd);
                 projs.push_back(pr);
                 if (log) events.push_back({EV_ULT, t, u.slot, ULT_DEATH, tg, 0});
@@ -2444,7 +2779,7 @@ struct Game {
                 u.sp=imin(cfg.sp_max,u.sp+6000);
                 if(log)events.push_back({EV_PHANTOM,t,u.slot,tg,0,0});
                 const bool live=tg>=0&&tg<6&&units[tg].alive;
-                const bool hidden=live&&units[tg].stealth_t>0;
+                const bool hidden=live&&hidden_for(u,units[tg]);
                 if(hidden)++units[tg].windup_evaded;
                 ++u.skill_whiffs;
                 if(log)emit_cmd(u.windup_cmd,CMD_WHIFFED,hidden?"target_hidden":live?"landing_blocked":"target_dead");
@@ -2476,6 +2811,7 @@ struct Game {
         pr.dmg = dmg;
         pr.base_dmg = dmg;
         pr.radius = rad;
+        pr.crown_spawn_blocked=crown_blocks(u.x,u.y,pr.x,pr.y,pr.radius,true);
         pr.dist_left = range;
         pr.ttl = 200;
         pr.piercing = piercing;
@@ -2557,6 +2893,7 @@ struct Game {
         if (out_deflected) *out_deflected = deflected;
 
         if (tg.invuln_t > 0) return 0;
+        dmg=crown_damage(tg,dmg);
 
         const i64 hp_before = tg.hp;
         i64 actual_dealt = 0;
@@ -2618,7 +2955,7 @@ struct Game {
             }
         }
 
-        tg.dmg_taken += actual_dealt;
+        tg.dmg_taken += actual_dealt; if(actual_dealt)received_damage_tick[victim_slot]=t;
         if (attacker_slot >= 0 && attacker_slot < 6) {
             Unit& atk = units[attacker_slot];
             atk.dmg_dealt += actual_dealt;
@@ -2626,6 +2963,9 @@ struct Game {
             if (actual_dealt > 0 && atk.team != tg.team && in_zone(tg)) {
                 atk.zone_suppress_dmg += actual_dealt;
                 if (hp_before > 0 && tg.hp <= 0) ++atk.zone_suppress_kills;
+            }
+            if (cfg.crown && actual_dealt > 0 && atk.team != tg.team && victim_slot == crown_holder) {
+                atk.mode_target_dmg += actual_dealt;
             }
             if (atk.phantom_t > 0 && atk.alive) {
                 heal_unit(attacker_slot, attacker_slot, tdiv(actual_dealt, 2));  // 鬼魅：实际伤害的 50%
@@ -2644,7 +2984,7 @@ struct Game {
             if (tg.hp <= 0) {
                 tg.kill_sp_reward = attacker_slot >= 0 && attacker_slot < 6 &&
                     (units[attacker_slot].phantom_t > 0 || t <= units[attacker_slot].phantom_sp_grace_until)
-                    ? 20 * UNIT : 5 * UNIT;
+                    ? ghost_sp_reward(attacker_slot)*UNIT : kill_sp_base()*UNIT;
                 for (Unit& u : units) {
                     if (u.slot == victim_slot) {
                         u.phantom_t = 0;
@@ -2748,6 +3088,8 @@ struct Game {
             if (!u.alive || u.laser_t <= 0) continue;
             const i64 d = u.laser_dir;
             const LaserBeam beam(u, d);
+            if(cfg.payload.v3)for(int id=0;id<3;++id)if(site_target(id,u.team)){auto q=site_xy(id);if(beam.contains(q[0],q[1],1800))hurt_site(id,1000,u.slot);}
+            if(cfg.lake.on&&beam.contains(cfg.lake.mx,cfg.lake.my,1200))m_hurt(1000);
 
             // 消除敌方普通子弹
             for (Projectile& pr : projs) {
@@ -2913,11 +3255,14 @@ struct Game {
                 continue;
             }
             --pr.ttl;
+            if(pr.crown_spawn_blocked){
+                ++units[pr.owner].proj_wall_hits;end_projectile(pr,"crown_gate_spawn");continue;
+            }
 
             // 死亡宣告追踪寻路
             if (pr.kind == 3) {
                 const int tg = pr.target_slot;
-                if (tg < 0 || tg >= 6 || !units[tg].alive || units[tg].stealth_t > 0) {
+                if (tg < 0 || tg >= 6 || !units[tg].alive || hidden_for(units[pr.owner],units[tg])) {
                     const bool hidden = tg >= 0 && tg < 6 && units[tg].alive;
                     if (hidden) projectile_evaded(pr, units[tg]);
                     end_projectile(pr, hidden ? "target_hidden" : "target_dead");
@@ -2928,6 +3273,7 @@ struct Game {
                 pr.vy = tdiv(pr.speed * sin_mdeg(nd), TRIG_SCALE);
             }
 
+            const i64 flight_left_at_start=pr.dist_left;
             pr.prev_x = pr.x;
             pr.prev_y = pr.y;
             i64 step_len = isqrt(pr.vx * pr.vx + pr.vy * pr.vy);
@@ -2939,6 +3285,27 @@ struct Game {
                 pr.x += pr.vx;
                 pr.y += pr.vy;
                 pr.dist_left -= step_len;
+            }
+
+            // Clip only the ordinary projectile's own travel at the movable
+            // cover. Collisions before that contact still resolve this tick.
+            bool cart_contact = false,gate_contact=false;
+            if(cfg.payload.enabled && pr.kind!=3 && !pr.piercing &&
+                    payload_crosses({pr.prev_x,pr.prev_y},{pr.x,pr.y},pr.radius)) {
+                const auto from=PhasePoint{pr.prev_x,pr.prev_y},to=PhasePoint{pr.x,pr.y};
+                i64 lo=0,hi=4096;
+                while(lo<hi){const i64 m=(lo+hi)/2;
+                    if(payload_crosses(from,phase_lerp(from,to,m,4096),pr.radius))hi=m;else lo=m+1;}
+                const auto q=phase_lerp(from,to,imax(0,lo-1),4096);
+                pr.x=q.x; pr.y=q.y; cart_contact=true;
+            }
+
+            if(cfg.payload.enabled && payload_gate_blocks({pr.prev_x,pr.prev_y},{pr.x,pr.y},pr.radius,true)){
+                const PhasePoint from{pr.prev_x,pr.prev_y},to{pr.x,pr.y};
+                i64 lo=0,hi=4096;while(lo<hi){const auto m=(lo+hi)/2;
+                  if(payload_gate_blocks(from,phase_lerp(from,to,m,4096),pr.radius,true))hi=m;else lo=m+1;}
+                auto at=phase_lerp(from,to,imax(0,lo-1),4096);
+                pr.x=at.x;pr.y=at.y;gate_contact=cart_contact=true;
             }
 
             // 撞六边形外边界或撞墙（死亡宣告绕墙）
@@ -2953,15 +3320,37 @@ struct Game {
                 continue;
             }
 
+            bool stops_at_gate=crown_blocks(pr.prev_x,pr.prev_y,pr.x,pr.y,pr.radius,true);
+            const int entering_team=pr.team,entering_bounces=pr.bounces;
+            if(stops_at_gate){
+                // Sweep to the first gate contact, not the far end of this tick. Someone entirely
+                // outside the pod in FRONT of its gate is still hittable by a fast shot.
+                const i64 dx=pr.x-pr.prev_x,dy=pr.y-pr.prev_y;
+                i64 lo=0,hi=65536;
+                while(hi-lo>1){const i64 m=(lo+hi)/2;
+                    if(crown_blocks(pr.prev_x,pr.prev_y,pr.prev_x+tdiv(dx*m,65536),
+                                    pr.prev_y+tdiv(dy*m,65536),pr.radius,true))hi=m;else lo=m;}
+                pr.x=pr.prev_x+tdiv(dx*lo,65536);pr.y=pr.prev_y+tdiv(dy*lo,65536);
+            }
+
             // 按沿弹道先后顺序碰撞受击者
             const i64 atk_dir = atan2_mdeg(pr.vy, pr.vx);
             struct Cand { int p; i64 dist2; };
             std::vector<Cand> cands;
             unsigned grazed_this_step = 0;
+            if(cfg.payload.v3)for(int id=0;id<3;++id){
+                const bool wreck=id<2&&cfg.payload.use_guns&&site[id].hp<=0;
+                if(!wreck&&(pr.kind==3||!site_target(id,pr.team)))continue;
+                if(pr.facilities_hit&(1u<<id))continue;
+                auto q=site_xy(id);
+                if(seg_circle_hit(pr.prev_x,pr.prev_y,pr.x,pr.y,q[0],q[1],1800+pr.radius-100))
+                    cands.push_back({6+id,phase_sq({q[0],q[1]},{pr.prev_x,pr.prev_y})});
+            }
             for (int p = 0; p < 6; ++p) {
                 const Unit& tg = units[p];
                 if (!tg.alive || tg.team == pr.team || pr.hit_unit[p]) continue;
                 const i64 reach = tg.radius + pr.radius - 100;
+                if(stops_at_gate && crown_blocks(pr.prev_x,pr.prev_y,tg.x,tg.y,0,true))continue;
                 const i64 dist2 = seg_circle_dist2(pr.prev_x, pr.prev_y, pr.x, pr.y, tg.x, tg.y);
                 if (dist2 <= reach * reach) {
                     const i64 dx = tg.x - pr.prev_x, dy = tg.y - pr.prev_y;
@@ -2975,8 +3364,14 @@ struct Game {
                 }
             }
             std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.dist2 < b.dist2; });
-            overload_projectile_on_path(pr, cands.empty() ? nullptr : &units[cands.front().p]);
-            if (grazed_this_step != 0 && !pr.piercing && !cands.empty()) {
+            bool facility_hit=cfg.lake.on&&cfg.lake.mortar&&m_hp>0&&pr.kind!=3&&!pr.mortar_hit&&
+                seg_circle_hit(pr.prev_x,pr.prev_y,pr.x,pr.y,cfg.lake.mx,cfg.lake.my,1200+pr.radius);
+            i64 md=(cfg.lake.mx-pr.prev_x)*(cfg.lake.mx-pr.prev_x)+(cfg.lake.my-pr.prev_y)*(cfg.lake.my-pr.prev_y);
+            if(facility_hit&&(pr.piercing||cands.empty()||md<cands.front().dist2)){
+               m_hurt(pr.dmg);pr.mortar_hit=true;
+               if(!pr.piercing){end_projectile(pr,"mortar_hit");continue;}}
+            overload_projectile_on_path(pr, cands.empty()||cands.front().p>=6 ? nullptr : &units[cands.front().p]);
+            if (grazed_this_step != 0 && !pr.piercing && !cands.empty() && cands.front().p<6) {
                 const Unit& blocker = units[cands.front().p];
                 for (const Unit& tg : units) {
                     if ((tg.x - blocker.x) * pr.vx + (tg.y - blocker.y) * pr.vy > 0) {
@@ -2989,10 +3384,38 @@ struct Game {
             for (const Cand& c : cands) {
                 if (!pr.active) break;
                 const int p = c.p;
+                if(p>=6&&p<8&&site[p-6].hp<=0){end_projectile(pr,"facility_hit");break;}
+                if(p>=6){hurt_site(p-6,pr.dmg,pr.owner);pr.facilities_hit|=1u<<(p-6);if(!pr.piercing)end_projectile(pr,"facility_hit");else if(pr.kind!=PROJ_SENTRY_HIGH_ENERGY)pr.dmg=pr.dmg*3/5;continue;}
                 Unit& tg = units[p];
                 const DamageSource source = projectile_source(pr);
                 pr.contacted_units |= 1u << p;
                 if (tg.invuln_t > 0) projectile_evaded(pr, tg);
+
+                // Sentry penetration is independent of sniper damage decay.
+                // A guard protects its owner locally without reflecting the ray.
+                if (pr.kind==PROJ_SENTRY_HIGH_ENERGY) {
+                    pr.hit_unit[p]=true;
+                    if(tg.invuln_t>0)continue;
+                    const i64 before=tg.hp;
+                    bool blocked=false;
+                    const i64 dealt=apply_damage(pr.owner,p,source,pr.dmg,atk_dir,true,true,false,&blocked);
+                    if(blocked){
+                        ++units[pr.owner].proj_deflected;
+                        if(log)events.push_back({EV_DEFLECT,t,p,pr.kind,0,0});
+                    }
+                    if(dealt>0){
+                        ++cart_tower_hits;cart_tower_damage+=dealt;
+                        ++enhanced_hits;enhanced_damage+=dealt;
+                        if(before>0&&tg.hp<=0)++sentry_kills;
+                    }
+                    if(tg.hp>0){
+                        apply_stun(tg,1,pr.owner);
+                        apply_slow(tg,pr.slow_pct,SENTRY_HIGH_SLOW_T,pr.owner);
+                    }
+                    ++units[pr.owner].proj_hits;
+                    pr.successful_hit=true;
+                    continue;
+                }
 
                 // 双重射击第二枪：独立经过偏转力场（本体吃 20% 漏伤 + 触发衰减），再穿本体继续衰减 60%
                 if (pr.piercing) {
@@ -3041,9 +3464,11 @@ struct Game {
                     if (tg.invuln_t == 0) tg.deflect_blocked = true;
                     ++units[pr.owner].proj_deflected;
                     projectile_evaded(pr, tg);
-                    apply_damage(pr.owner, p, source, tdiv(pr.dmg, 5), atk_dir, pr.is_energy(), false, true);
+                    const int fac_src = (pr.owner >= 0 && pr.owner < 6 && units[pr.owner].team != tg.team) ? pr.owner : -1;
+                    auto hpb=tg.hp;auto reflected_leak=apply_damage(fac_src, p, source, tdiv(pr.dmg, 5), atk_dir, pr.is_energy(), false, true);
+                    if(pr.facility_shot&&reflected_leak>0){++cart_tower_hits;cart_tower_damage+=reflected_leak;if(hpb>0&&tg.hp<=0){if(fac_src<0)cart_tower_lethal_tick[p]=t;++sentry_kills;}}
                     if (log) finish_entity_cmd(pr.id, CMD_WHIFFED, "deflected");
-                    pr.owner = p;
+                    pr.facility_shot=false;pr.owner = p;
                     pr.team = tg.team;
                     if (pr.is_energy()) {
                         pr.speed = tdiv(pr.speed * 6, 5);
@@ -3054,6 +3479,20 @@ struct Game {
                         pr.vy = -pr.vy;
                     }
                     pr.bounces++;
+                    if(cart_contact){
+                        // The deflection occurred in the open prefix before cart contact.
+                        // Start the next reflected segment at the defender-side impact,
+                        // not inside the cart, and keep the unused flight distance.
+                        const PhasePoint start{pr.prev_x,pr.prev_y},end{pr.x,pr.y};
+                        const i64 reach=tg.radius+pr.radius-100;
+                        i64 lo=0,hi=4096;
+                        while(lo<hi){const i64 m=(lo+hi)/2;const auto q=phase_lerp(start,end,m,4096);
+                            if(seg_circle_dist2(start.x,start.y,q.x,q.y,tg.x,tg.y)<=reach*reach)hi=m;
+                            else lo=m+1;}
+                        const auto at=phase_lerp(start,end,lo,4096);
+                        pr.dist_left=imax(0LL,flight_left_at_start-isqrt(phase_sq(start,at)));
+                        pr.x=at.x;pr.y=at.y;cart_contact=false;
+                    }
                     pr.hit_unit.fill(false);
                     pr.hit_deflect.fill(false);
                     if (log) events.push_back({EV_DEFLECT, t, p, pr.kind, 0, 0});
@@ -3062,28 +3501,49 @@ struct Game {
                     break;
                 }
 
-                const i64 dealt = apply_damage(pr.owner, p, source, pr.dmg, atk_dir, pr.is_energy(), false, true);
-                if (pr.is_energy()) apply_slow(tg, pr.slow_pct, 24, pr.owner);
+                const int hit_src = (pr.owner >= 0 && pr.owner < 6 && units[pr.owner].team != tg.team) ? pr.owner : -1;
+                auto hpb=tg.hp;
+                const i64 dealt = apply_damage(hit_src, p, source, pr.dmg, atk_dir, pr.is_energy(), false, true);
+                if(pr.facility_shot&&dealt>0){++cart_tower_hits;cart_tower_damage+=dealt;if(hpb>0&&tg.hp<=0){if(hit_src<0)cart_tower_lethal_tick[p]=t;++sentry_kills;}}
+                if (pr.is_energy()) apply_slow(tg, pr.slow_pct, 24, hit_src);
                 if ((pr.kind == 1 || pr.kind == 2) && dealt > 0 && pr.grievous_t > 0) apply_grievous(tg, pr.grievous_t, pr.owner);
                 if (tg.invuln_t == 0) ++units[pr.owner].proj_hits;
                 end_projectile(pr, tg.invuln_t > 0 ? "target_invulnerable" : nullptr);
                 break;
+            }
+            if(cart_contact && pr.active) {
+                if(!gate_contact) ++cart_bullets; ++units[pr.owner].proj_wall_hits;
+                end_projectile(pr,gate_contact?"payload_gate":"payload_cover");
+            }
+            if(stops_at_gate&&pr.active&&pr.team==entering_team&&pr.bounces==entering_bounces){
+                ++units[pr.owner].proj_wall_hits;
+                end_projectile(pr,"crown_gate");
             }
         }
         projs.erase(std::remove_if(projs.begin(), projs.end(), [](const Projectile& x) { return !x.active; }), projs.end());
     }
 
     void step_deaths_and_respawns() {
-        bool just_died_team[2] = {false, false};
+        bool just_died_team[3] = {false, false, false};
+        const int death_crown=crown_holder;
+        crown_drop_guard=-1;
         std::array<bool,6> dying{};std::array<i64,6> old_bounty{};
         for(int p=0;p<6;++p){dying[p]=units[p].alive&&units[p].hp<=0;old_bounty[p]=units[p].bounty;}
         for (int p = 0; p < 6; ++p) {
             Unit& u = units[p];
             if (u.alive && u.hp <= 0) {
-                u.hp = 0;
+                u.hp = 0;u.grass_action_t=-10000;
                 u.alive = false;
                 u.deaths++;
-                u.respawn_t = cfg.respawn_ticks;
+                if(cfg.crown){
+                    ++crown_deaths[u.team];
+                    if(p==death_crown){
+                        crown_drop_guard=p;
+                        crown_holder=-1; crown_x=u.x; crown_y=u.y;
+                        if(log)events.push_back({EV_CROWN_DROP,t,p,u.team,0,0});
+                    }
+                }
+                u.respawn_t = cfg.payload.enabled ? (u.team==1 ? 61 : 101) : cfg.respawn_ticks;
                 if (log) {
                     for (const auto& entry : u.delay_q) {
                         if (!traceable(entry.action) || entry.submit_tick < 0) continue;
@@ -3097,6 +3557,7 @@ struct Game {
                 u.msg = 0;
                 u.spawn_haste_t = 0;
                 u.haste_t = 0;
+                u.boost_haste_t = 0;
                 u.overload_t = 0;
                 u.empower_blade_t = 0;
                 u.shield = 0;
@@ -3150,21 +3611,35 @@ struct Game {
                     if (ally.team == u.team) ally.sp = imin(cfg.sp_max, ally.sp + 6 * UNIT);
                 }
 
-                const int atk_team = 1 - u.team;
-                const i64 add_score = 10 + old_bounty[p];
-                score[atk_team] += add_score;
-                kill_score[atk_team] += add_score;
-                const i64 lost_bounty = old_bounty[p];
+                const bool tower_death = cart_tower_lethal_tick[p]==t;
+                if(tower_death) ++cart_tower_kills;
+                const int a0=u.last_attacker;
+                const bool hostile_attacker=a0>=0&&a0<6&&units[a0].team!=u.team;
+                const int atk_team=cfg.crown?(hostile_attacker?units[a0].team:(u.crown_tied_kill_tick==t?u.crown_tied_kill_team:-1)):1-u.team;
+                u.crown_tied_kill_team=-1;
+                const int killer = (!tower_death && hostile_attacker && units[a0].team == atk_team) ? a0 : -1;
+                const i64 add_score=(tower_death||atk_team<0)?0:cfg.crown?(p==death_crown?20:10):(cfg.payload.enabled?(atk_team==1?10:0):10+old_bounty[p]);
+                if(atk_team>=0){score[atk_team]+=add_score;kill_score[atk_team]+=add_score;}
+                const i64 lost_bounty=(cfg.crown||cfg.payload.enabled)?0:old_bounty[p];
                 u.bounty = 0;
-
-                const int killer = (u.last_attacker >= 0 && units[u.last_attacker].team == atk_team) ? u.last_attacker : -1;
+                if(cfg.crown&&p==death_crown&&atk_team>=0) ++crown_holder_kills[atk_team];
                 if (killer >= 0) {
                     units[killer].kills++;
-                    if(!dying[killer])units[killer].bounty=imin(15,units[killer].bounty+3);
-                    units[killer].sp = imin(cfg.sp_max, units[killer].sp + u.kill_sp_reward);
+                    if (cfg.crown && p == death_crown) ++units[killer].mode_target_kills;
+                    if(!cfg.crown&&!cfg.payload.enabled&&!dying[killer])units[killer].bounty=imin(15,units[killer].bounty+3);
+                    i64 kill_sp=u.kill_sp_reward;
+                    if(cfg.crown){
+                        kill_sp=imax(kill_sp,kill_sp_base()*UNIT);
+                        if(killer==death_crown&&cfg.crown_sustain){
+                            kill_sp=imax(kill_sp,20*UNIT);
+                            // A lethal exchange still yields SP, but never resurrects the killer.
+                            if(!dying[killer])crown_earned_hp[atk_team]+=heal_unit(killer,killer,30*UNIT);
+                        }
+                    }
+                    units[killer].sp = imin(cfg.sp_max, units[killer].sp + kill_sp);
                 }
                 for (int a = 0; a < 6; ++a) {
-                    if (a != killer && units[a].team == atk_team && (t - u.last_contrib_t[a] <= 100)) {
+                    if (!tower_death && a != killer && units[a].team == atk_team && (t - u.last_contrib_t[a] <= 100)) {
                         units[a].assists++;
                         units[a].sp = imin(cfg.sp_max, units[a].sp + 3 * UNIT);
                     }
@@ -3177,14 +3652,15 @@ struct Game {
         }
 
         // 团灭补偿（仅当该队本刻发生阵亡且 3 人全灭时触发）
-        for (int tm = 0; tm < 2; ++tm) {
+        for (int tm = 0; tm < (cfg.crown?3:2); ++tm) {
             if (!just_died_team[tm]) continue;
             bool all_dead = true;
-            for (int i = 0; i < 3; ++i)
-                if (units[tm * 3 + i].alive) all_dead = false;
+            const int width=cfg.crown?2:3;
+            for (int i = 0; i < width; ++i)
+                if (units[tm * width + i].alive) all_dead = false;
             if (all_dead) {
-                for (int i = 0; i < 3; ++i) {
-                    units[tm * 3 + i].sp = imin(cfg.sp_max, units[tm * 3 + i].sp + 15 * UNIT);
+                for (int i = 0; i < width; ++i) {
+                    units[tm * width + i].sp = imin(cfg.sp_max, units[tm * width + i].sp + 15 * UNIT);
                 }
                 if (log) events.push_back({EV_WIPED, t, tm, 0, 0, 0});
             }
@@ -3194,15 +3670,21 @@ struct Game {
         for (int p = 0; p < 6; ++p) {
             Unit& u = units[p];
             if (u.alive) continue;
+            if(cfg.payload.enabled && p==5) continue;
             if (u.respawn_t > 0) --u.respawn_t;
             if (u.respawn_t == 0) {
                 u.alive = true;
                 u.hp = u.max_hp;
                 u.spawn_haste_t = cfg.spawn_haste_ticks;
+                if(cfg.crown){
+                    crown_spawn(u,p%2);
+                    u.last_contrib_t.fill(-10000);
+                    continue;
+                }
                 const i64 sy = u.team == 0 ? -cfg.hex_h : cfg.hex_h;
                 i64 rx = 0, ry = u.team == 0 ? -cfg.hex_h + u.radius + 500 : cfg.hex_h - u.radius - 500;
                 for (int attempt = 0; attempt < 40; ++attempt) {
-                    const i64 cx = rng.range(-cfg.spawn_r + u.radius, cfg.spawn_r - u.radius);
+                    const i64 cx = (cfg.payload.enabled && cfg.payload.mirror ? -1 : 1) * rng.range(-cfg.spawn_r + u.radius, cfg.spawn_r - u.radius);
                     const i64 dy = rng.range(u.radius + 200, cfg.spawn_r - u.radius);
                     const i64 cy = u.team == 0 ? (sy + dy) : (sy - dy);
                     if (cx * cx + dy * dy > (cfg.spawn_r - u.radius) * (cfg.spawn_r - u.radius)) continue;
@@ -3289,17 +3771,23 @@ struct Game {
                 if (it.kind == 0) {  // 生命道具
                     hp_item_picks[pk.team]++;
                     ++pk.hp_item_picks;
+                    // Ally HP is already credited in heal_done. Only the picker's own
+                    // missing health affects item utility; SP uses actual party restoration.
+                    tactics[picker].item_use+=1000*(pk.max_hp-pk.hp)/imax(1,pk.max_hp);
                     pk.item_value_gained += pk.max_hp - pk.hp;
                     pk.hp = pk.max_hp;
                     pk.invuln_t = imax(pk.invuln_t, 40);
                     for (int q = 0; q < 6; ++q) {
                         if (q != picker && units[q].team == pk.team && units[q].alive) {
-                            pk.item_value_gained += heal_unit(picker, q, tdiv(units[q].max_hp * 3, 10));
+                            const i64 restored=heal_unit(picker, q, tdiv(units[q].max_hp * 3, 10));
+                            pk.item_value_gained += restored;
+                            tactics[picker].ally_heal-=restored;
                         }
                     }
                 } else {  // 充能道具
                     sp_item_picks[pk.team]++;
                     ++pk.sp_item_picks;
+                    const i64 prior_value=pk.item_value_gained;
                     const i64 before = pk.sp;
                     pk.sp = imin(cfg.sp_max, pk.sp + 3000);
                     pk.item_value_gained += pk.sp - before;
@@ -3313,12 +3801,125 @@ struct Game {
                             pk.item_value_gained += units[q].sp - before;
                         }
                     }
+                    tactics[picker].item_use+=imin(1000,(pk.item_value_gained-prior_value)/5);
                 }
                 it.active = false;
                 it.timer = cfg.item_respawn;
                 if (log) events.push_back({EV_ITEM, t, picker, it.kind, 0, 0});
             }
         }
+        // 皇冠模式中心加速道具：开局45s初刷，拾取后30s再刷；刷新拾取者技能CD，本人6s/队友3s独立+50%加速且免疫减速
+        if (cfg.crown && cfg.crown_boost_enabled) {
+            Item& it = crown_boost;
+            if (!it.active) {
+                if (it.timer > 0) --it.timer;
+                if (it.timer == 0) it.active = true;
+            } else {
+                int best_slots[6]{};
+                int best_cnt = 0;
+                i64 best_d2 = 0;
+                for (int p = 0; p < 6; ++p) {
+                    const Unit& u = units[p];
+                    if (!u.alive) continue;
+                    const i64 dx = u.x - it.x, dy = u.y - it.y;
+                    const i64 d2 = dx * dx + dy * dy;
+                    const i64 reach = u.radius + cfg.item_r - 100;
+                    if (d2 <= reach * reach) {
+                        if (best_cnt == 0 || d2 < best_d2) {
+                            best_d2 = d2;
+                            best_slots[0] = p;
+                            best_cnt = 1;
+                        } else if (d2 == best_d2) {
+                            best_slots[best_cnt++] = p;
+                        }
+                    }
+                }
+                const int picker = best_cnt == 1 ? best_slots[0] : -1;
+                if (picker >= 0) {
+                    Unit& pk = units[picker];
+                    boost_item_picks[pk.team]++;
+                    // 刷新拾取者全部技能冷却
+                    pk.cd_main = 0;
+                    pk.cd_sub = 0;
+                    pk.cd_gcd = 0;
+                    pk.cd_skill = 0;
+                    pk.cd_move = 0;
+                    pk.cd_def = 0;
+                    pk.double_fire_cd = 0;
+                    pk.crown_main_cd = pk.crown_sub_cd = pk.crown_skill_cd = pk.crown_def_cd = false;
+                    // 本人6秒(120刻)独立+50%加速并免疫减速
+                    pk.boost_haste_t = imax(pk.boost_haste_t, 120);
+                    clear_slow(pk);
+                    // 存活队友3秒(60刻)独立+50%加速并免疫减速
+                    for (int q = 0; q < 6; ++q) {
+                        if (q != picker && units[q].team == pk.team && units[q].alive) {
+                            units[q].boost_haste_t = imax(units[q].boost_haste_t, 60);
+                            clear_slow(units[q]);
+                        }
+                    }
+                    it.active = false;
+                    it.timer = cfg.crown_boost_respawn;
+                    ++units[picker].mode_extra;
+                    if (log) events.push_back({EV_ITEM, t, picker, 2, 0, 0});
+                }
+            }
+        }
+    }
+
+    void step_crown_and_sp() {
+        for(auto& u:units)u.sp=imin(cfg.sp_max,u.sp+cfg.sp_regen_per_tick);
+        if(crown_holder<0){
+            i64 distance=std::numeric_limits<i64>::max();
+            int best=-1;
+            for(const auto& u:units){
+                if(!u.alive||u.hp<=0||u.slot==crown_drop_guard||in_own_spawn(u))continue;
+                const i64 dx=u.x-crown_x,dy=u.y-crown_y,d=dx*dx+dy*dy;
+                const i64 reach=u.radius+500; // 5-grid Crown pick-up radius plus body contact.
+                if(d>reach*reach)continue;
+                if(d<distance){distance=d;best=u.slot;}
+                else if(d==distance)best=-1; // An exact distance tie does not choose a seat.
+            }
+            if(best>=0){
+                crown_holder=best;const int tm=units[best].team;
+                const i64 pts=tm!=crown_last_team?cfg.crown_pickup_points:0;
+                if(tm!=crown_last_team){++crown_pickups[tm];score[tm]+=pts;++units[best].mode_pickups;}
+                crown_last_team=tm;
+                if(log)events.push_back({EV_CROWN_PICK,t,best,tm,pts,score[tm]});
+            }
+        }
+        if(crown_holder>=0){
+            const auto& u=units[crown_holder];const int tm=u.team;
+            crown_x=u.x;crown_y=u.y;
+            const i64 prev=crown_hold[tm]++;
+            ++units[crown_holder].mode_hold_t;
+            for(int q=0;q<6;++q){
+                if(q==crown_holder||units[q].team!=tm||!units[q].alive||units[q].hp<=0)continue;
+                const i64 dx=units[q].x-u.x,dy=units[q].y-u.y;
+                if(dx*dx+dy*dy<=24000LL*24000LL) ++units[q].mode_escort_t;
+            }
+            score[tm]+=(crown_hold[tm]*cfg.crown_hold_per_second)/20-(prev*cfg.crown_hold_per_second)/20;
+        }
+    }
+    int crown_winner() const {
+        auto key=[&](int i){return std::make_tuple(score[i],crown_hold[i]);};
+        int best=0;for(int i=1;i<3;++i)if(key(i)>key(best))best=i;
+        for(int i=0;i<3;++i)if(i!=best&&key(i)==key(best))return -1;
+        return best;
+    }
+    std::array<int,3> crown_ranks() const {
+        auto key=[&](int i){return std::make_tuple(score[i],crown_hold[i]);};
+        std::array<int,3> rk{1,1,1};
+        for(int i=0;i<3;++i)for(int j=0;j<3;++j)if(key(j)>key(i))++rk[i];
+        return rk;
+    }
+    static int payload_match_winner(i64 best0,i64 fin0,i64 def_score0,i64 best1,i64 fin1,i64 def_score1) {
+        if(best0!=best1)return best0>best1?0:1;
+        if(best0>=1600){
+            if(fin0!=fin1)return fin0<fin1?0:1;
+            return -1;
+        }
+        if(def_score0!=def_score1)return def_score0>def_score1?0:1;
+        return -1;
     }
 
     void step_zone_and_sp() {
@@ -3326,6 +3927,7 @@ struct Game {
         for (int p = 0; p < 6; ++p) {
             Unit& u = units[p];
             u.sp = imin(cfg.sp_max, u.sp + cfg.sp_regen_per_tick);
+            if(cfg.payload.enabled) {u.zone_stay_t=0; continue;}
             if (!u.alive) {
                 u.zone_stay_t = 0;
                 continue;
@@ -3451,7 +4053,7 @@ inline std::string Game::digest() const { return detail::sha1_hex(state_repr()).
 struct SeriesHistory {
     i64 round_idx = 0;                 // 0 = 系列赛首局或独立单局
     bool has_prev = false;             // 是否有上一小局
-    i64 prev_score[2] = {-1, -1};      // 上一小局 [当前A队分, 当前B队分]
+    i64 prev_score[3] = {-1, -1, -1};  // 上一小局 [当前A队分, 当前B队分, 当前C队分(仅Crown)]
     std::array<Loadout, 6> prev_los{}; // 上一小局 6 人最终配装（按当前小局绝对槽位 0..5 对齐）
 };
 
@@ -3461,6 +4063,25 @@ inline SeriesHistory series_history_for_round(const SeriesHistory& previous, i64
     if (history.has_prev && sides_changed) {
         std::swap(history.prev_score[0], history.prev_score[1]);
         for (int p = 0; p < 3; ++p) std::swap(history.prev_los[p], history.prev_los[p + 3]);
+    }
+    return history;
+}
+
+inline SeriesHistory series_history_for_crown_round(const SeriesHistory& previous, i64 round_idx, int shift_teams) {
+    SeriesHistory history = previous;
+    history.round_idx = round_idx;
+    const int s = ((shift_teams % 3) + 3) % 3;
+    if (history.has_prev && s != 0) {
+        i64 ns[3]{};
+        std::array<Loadout, 6> nlos{};
+        for (int tm = 0; tm < 3; ++tm) {
+            ns[tm] = previous.prev_score[(tm - s + 3) % 3];
+        }
+        for (int p = 0; p < 6; ++p) {
+            nlos[size_t(p)] = previous.prev_los[size_t((p - 2 * s + 6) % 6)];
+        }
+        for (int tm = 0; tm < 3; ++tm) history.prev_score[tm] = ns[tm];
+        history.prev_los = nlos;
     }
     return history;
 }
@@ -3709,3 +4330,5 @@ inline Action parse_action(const std::string& line) {
 }
 
 }  // namespace hexarena
+
+#include "turret.inc"

@@ -1,4 +1,4 @@
-import { locked, teamOnly } from '../docs/stage/roster.mjs';
+import { locked, normalizeMode, roomSlotActive, teamOnly } from '../docs/stage/roster.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EngineProc } from './engine_proc.mjs';
@@ -82,9 +82,23 @@ export function parseLoadoutLine(line) {
   };
 }
 
-export function getPlayerBotLoadout(playerBot, slot = 0) {
-  const idx = ((Number(slot) || 0) % 3 + 3) % 3;
-  const raw = playerBot?.slotLoadouts?.[idx];
+export function getPlayerBotLoadout(playerBot, slot = 0, gameMode = 'classic', isDefense = false) {
+  const gm = normalizeMode(gameMode);
+  const n = Number(slot) || 0;
+  if (gm === 'crown') {
+    const idx = ((n % 2) + 2) % 2;
+    const raw = playerBot?.modeLoadouts?.crown?.[idx] ?? playerBot?.slotLoadouts?.[idx];
+    return normalizeLoadout(raw);
+  }
+  if (gm === 'payload') {
+    const arr = playerBot?.modeLoadouts?.payload;
+    if (Array.isArray(arr) && arr.length >= 5) {
+      const idx = isDefense ? (3 + (((n % 2) + 2) % 2)) : (((n % 3) + 3) % 3);
+      return normalizeLoadout(arr[idx]);
+    }
+  }
+  const idx = ((n % 3) + 3) % 3;
+  const raw = playerBot?.modeLoadouts?.classic?.[idx] ?? playerBot?.slotLoadouts?.[idx];
   return normalizeLoadout(raw);
 }
 
@@ -148,6 +162,17 @@ export function loadPlayerBots(configFile) {
         { ...DEFAULT_LOADOUT },
         { ...DEFAULT_LOADOUT },
       ],
+      modeLoadouts: {
+        classic: [{ ...DEFAULT_LOADOUT }, { ...DEFAULT_LOADOUT }, { ...DEFAULT_LOADOUT }],
+        payload: [
+          { ...DEFAULT_LOADOUT },
+          { ...DEFAULT_LOADOUT },
+          { ...DEFAULT_LOADOUT },
+          { ...DEFAULT_LOADOUT },
+          { ...DEFAULT_LOADOUT },
+        ],
+        crown: [{ ...DEFAULT_LOADOUT }, { ...DEFAULT_LOADOUT }],
+      },
       ...policy,
     };
   });
@@ -163,30 +188,51 @@ export function loadPlayerBots(configFile) {
 }
 
 /**
- * 启动时探测各玩家 Bot 在队内 1/2/3 号位实际输出的初始配装，
+ * 启动时探测各玩家 Bot 在经典 (0..2)、推车攻防 (0..2攻/3..4守) 与皇冠 (0..1) 各席位实际输出的初始配装，
  * 以便在大厅等待房中直接向队友展示真实配装。
  */
 export async function probePlayerBotLoadouts(config, engineBin, { logEvent } = {}) {
   if (!config?.players?.length || !engineBin) return;
-  const engine = new EngineProc(engineBin);
-  try {
-    await engine.request({
-      cmd: 'create',
-      seed: '1',
-      steps: 3000,
-      humanMask: 0,
-      names: ['A1', 'A2', 'A3', 'B1', 'B2', 'B3'],
-    });
-    const headers = [];
-    for (let slot = 0; slot < 3; slot++) {
-      const hdr = await engine.request({ cmd: 'init_header', slot });
-      headers.push(hdr.text);
+  const probeSpecs = [
+    { mode: 'classic', mapId: 'default', steps: 3000, slots: [0, 1, 2] },
+    { mode: 'payload', mapId: 'v3', steps: 2400, slots: [0, 1, 2, 3, 4] },
+    { mode: 'crown', mapId: 'lake-v3b', steps: 3000, slots: [0, 1] },
+  ];
+  const modeHeaders = {};
+  for (const spec of probeSpecs) {
+    const engine = new EngineProc(engineBin);
+    try {
+      await engine.request({
+        cmd: 'create',
+        mode: spec.mode,
+        mapId: spec.mapId,
+        seed: '1',
+        steps: spec.steps,
+        humanMask: 0,
+        names: ['A1', 'A2', 'A3', 'B1', 'B2', 'B3'],
+      });
+      const headers = [];
+      for (const slot of spec.slots) {
+        const hdr = await engine.request({ cmd: 'init_header', slot });
+        headers.push(hdr.text);
+      }
+      modeHeaders[spec.mode] = { slots: spec.slots, headers };
+    } catch (err) {
+      logEvent?.('player_bot_loadout_probe_failed', { mode: spec.mode, error: err?.message || String(err) });
+    } finally {
+      try { engine.close(); } catch (_) {}
     }
-    for (const profile of config.players) {
-      const probed = await Promise.all([0, 1, 2].map(async (slot) => {
+  }
+
+  for (const profile of config.players) {
+    profile.modeLoadouts = profile.modeLoadouts || {};
+    for (const spec of probeSpecs) {
+      const info = modeHeaders[spec.mode];
+      if (!info) continue;
+      const probed = await Promise.all(info.headers.map(async (headerText) => {
         const bot = new SandboxBot(profile.binaryPath, { nice: 10, maxTimeouts: 5 });
         try {
-          bot.pushInput(headers[slot]);
+          bot.pushInput(headerText);
           const line = await bot.readOutputLine(2500, '');
           return parseLoadoutLine(line) || { ...DEFAULT_LOADOUT };
         } catch (_) {
@@ -195,12 +241,11 @@ export async function probePlayerBotLoadouts(config, engineBin, { logEvent } = {
           try { bot.close(); } catch (_) {}
         }
       }));
-      profile.slotLoadouts = probed;
+      profile.modeLoadouts[spec.mode] = probed;
     }
-  } catch (err) {
-    logEvent?.('player_bot_loadout_probe_failed', { error: err?.message || String(err) });
-  } finally {
-    try { engine.close(); } catch (_) {}
+    if (Array.isArray(profile.modeLoadouts.classic) && profile.modeLoadouts.classic.length >= 3) {
+      profile.slotLoadouts = profile.modeLoadouts.classic;
+    }
   }
 }
 
@@ -223,13 +268,18 @@ function jitterMs(baseMs, spread = 0.25) {
   return Math.max(0, Math.round(base * factor));
 }
 
-function chooseOpponent(db, rule) {
-  const ranked = db.getBotLeaderboard({ includeUnplayed: true });
+function chooseOpponent(db, rule, gameMode = 'classic') {
+  const ranked = db.getBotLeaderboard({ mode: normalizeMode(gameMode), includeUnplayed: true });
   let candidates = ranked;
   if (rule.type === 'top') candidates = ranked.slice(0, rule.count);
   if (rule.type === 'bottom') candidates = ranked.slice(-rule.count);
   if (rule.type === 'ids') candidates = ranked.filter(({ id }) => rule.ids.includes(id));
   return randomItem(candidates.filter(({ id }) => db.resolveBotBinary(id)));
+}
+
+function activeSlotsForRoom(room) {
+  const gm = normalizeMode(room?.gameMode || 'classic');
+  return [0, 1, 2, 3, 4, 5].filter((i) => roomSlotActive(gm, i));
 }
 
 function isWaiting(room) {
@@ -332,15 +382,17 @@ export function startPlayerBots(
   }
 
   function joinRoom(conn, room) {
-    const emptyIdx = room.seats.findIndex((seat, i) => seat === null && !locked(room.seats, i, room.roomMode));
-    if (emptyIdx < 0) return false;
+    const gm = normalizeMode(room?.gameMode || 'classic');
+    const emptyIdx = activeSlotsForRoom(room).find((i) => room.seats[i] === null && !locked(room.seats, i, room.roomMode, gm, room.unifiedFillAi));
+    if (emptyIdx == null) return false;
     conn.dispatch({
       type: 'join_room',
       roomId: room.id,
       profile: {
         name: conn.name,
         charId: conn.charId,
-        loadout: getPlayerBotLoadout(conn.playerBot, emptyIdx),
+        loadout: getPlayerBotLoadout(conn.playerBot, emptyIdx, gm, false),
+        defLoadout: getPlayerBotLoadout(conn.playerBot, emptyIdx, gm, true),
       },
     });
     return conn.roomId === room.id;
@@ -348,8 +400,9 @@ export function startPlayerBots(
 
   function startReadyRoom(room) {
     const host = players.get(room.hostConnId);
-    if (!host?.playerBot || room.seats.some((seat) => seat === null)) return false;
-    if (!room.seats.every((seat) => seat?.ready)) return false;
+    const active = activeSlotsForRoom(room);
+    if (!host?.playerBot || active.some((i) => room.seats[i] === null)) return false;
+    if (!active.every((i) => room.seats[i]?.ready)) return false;
     if (failedStarts.has(room) && failedStarts.get(room) === room.lastActivityAt) return false;
     host.dispatch({ type: 'start_match' });
     if (isWaiting(room)) {
@@ -445,9 +498,10 @@ export function startPlayerBots(
         continue;
       }
       const host = players.get(room.hostConnId);
+      const active = activeSlotsForRoom(room);
       const canStart = Boolean(
         host?.playerBot &&
-        room.seats.every((seat) => seat !== null && seat.ready)
+        active.every((i) => room.seats[i] !== null && room.seats[i].ready)
       );
       if (!canStart) {
         startPlans.delete(room.id);
@@ -472,7 +526,8 @@ export function startPlayerBots(
     const activeJoinRoomIds = new Set();
     for (const room of rooms.values()) {
       if (!isWaiting(room) || isRoomWindingDown(room)) continue;
-      const emptySeats = room.seats.filter((seat, i) => seat === null && !locked(room.seats, i, room.roomMode)).length;
+      const gm = normalizeMode(room?.gameMode || 'classic');
+      const emptySeats = activeSlotsForRoom(room).filter((i) => room.seats[i] === null && !locked(room.seats, i, room.roomMode, gm, room.unifiedFillAi)).length;
       if (emptySeats <= 0) continue;
 
       activeJoinRoomIds.add(room.id);
@@ -482,9 +537,17 @@ export function startPlayerBots(
       const holdLastSeat = !hasReal && emptySeats === 1 && realCount > 0;
 
       let jPlan = joinPlans.get(room.id);
-      const eligible = available.filter((conn) =>
+      let eligible = available.filter((conn) =>
         !conn.roomId && !kickedRooms.get(conn.id)?.has(room.id)
       );
+      if (!eligible.length && hasReal) {
+        // 若大厅暂无空闲玩家 Bot，则允许处于纯 Bot 等待房（无真人）的玩家 Bot 转入真人房间补位
+        eligible = available.filter((conn) => {
+          if (!conn.roomId || conn.roomId === room.id || kickedRooms.get(conn.id)?.has(room.id)) return false;
+          const curRoom = rooms.get(conn.roomId);
+          return isWaiting(curRoom) && !roomHasRealPlayer(curRoom);
+        });
+      }
       if (!eligible.length) {
         joinPlans.delete(room.id);
         continue;

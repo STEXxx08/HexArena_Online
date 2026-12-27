@@ -71,6 +71,14 @@ try {
   const end = await host(null, 'match_over');
   assert.equal(end.normal, true);
   assert.equal(end.ratingDelta?.mode, 'pve');
+  const query = async ladder => (await fetch('http://127.0.0.1:' + port + '/api/player-stats?id=' + end.player.id + '&ladder=' + ladder)).json();
+  const profile = await query('pve');
+  assert.equal(profile.groups.classic.games, 1);
+  assert.equal(profile.lifetime.classic.games, 1);
+  assert.equal(profile.recent[0].eloDelta, end.ratingDelta.delta);
+  assert.equal(profile.recent[0].rating, end.ratingDelta.matchRating);
+  assert.equal((await query('pvp')).groups.all.games, 0);
+  assert.equal((await query('invalid')).ok, false);
   const postPveElo = end.ratingDelta.after;
   const postPvpElo = Math.round(end.player.pvp.elo);
 

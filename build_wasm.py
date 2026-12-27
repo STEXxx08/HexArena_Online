@@ -262,12 +262,13 @@ def build_engine(emxx: str, root: Path, engine_src: Path, out_dir: Path):
     out_js = out_dir / "hexarena_engine.js"
     exported_fns = [
         "_malloc", "_free",
-        "_ha_create", "_ha_destroy", "_ha_set_record_replay",
+        "_ha_create", "_ha_create_ex", "_ha_destroy", "_ha_set_record_replay",
         "_ha_get_init_header", "_ha_set_init_loadout",
         "_ha_get_draft_loadouts", "_ha_set_draft_msg",
         "_ha_get_draft_msgs", "_ha_set_req_loadout",
         "_ha_finalize_draft", "_ha_get_final_loadouts",
-        "_ha_get_start_json", "_ha_get_bot_obs",
+        "_ha_get_start_json", "_ha_get_bot_obs", "_ha_commit_obs_tick",
+        "_ha_get_turret_obs_json", "_ha_set_turret_order",
         "_ha_set_bot_action", "_ha_step_tick",
         "_ha_get_stats_json", "_ha_export_replay", "_ha_is_over",
     ]

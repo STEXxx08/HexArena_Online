@@ -96,6 +96,48 @@ export function updateGlicko2(entity, results) {
 }
 
 /**
+ * 基于单局综合 Rating 计算 ELO 加减分浮动倍率：
+ * - 胜利方（加分）：
+ *   [0.8, 1.3] -> 1.0×
+ *   (1.3, 2.3] -> 线性升至 2.0×（>=2.3 封顶 2.0×）
+ *   [0.3, 0.8) -> 线性降至 0.5×（<=0.3 封底 0.5×）
+ * - 失败方（扣分）：
+ *   [0.5, 1.2] -> 1.0×
+ *   [0.1, 0.5) -> 线性升至 1.8×（<=0.1 封顶 1.8×）
+ *   (1.2, 2.2] -> 线性降至 0.0×（>=2.2 封底 0.0×，不扣分）
+ */
+export function eloRatingMultiplier(matchRating, isGain) {
+  const r = Number.isFinite(matchRating) ? matchRating : 1.0;
+  if (isGain) {
+    if (r <= 0.3) return 0.5;
+    if (r < 0.8) return 0.5 + ((r - 0.3) / 0.5) * 0.5;
+    if (r <= 1.3) return 1.0;
+    if (r < 2.3) return 1.0 + ((r - 1.3) / 1.0) * 1.0;
+    return 2.0;
+  }
+  if (r <= 0.1) return 1.8;
+  if (r < 0.5) return 1.8 - ((r - 0.1) / 0.4) * 0.8;
+  if (r <= 1.2) return 1.0;
+  if (r < 2.2) return 1.0 - ((r - 1.2) / 1.0) * 1.0;
+  return 0.0;
+}
+
+/**
+ * 按局内 Rating 缩放原始 Glicko-2 ELO 变化量。
+ */
+export function scaleEloDeltaByRating(rawDelta, matchRating) {
+  if (!Number.isFinite(rawDelta) || rawDelta === 0) {
+    return { delta: 0, multiplier: 1.0 };
+  }
+  const mult = eloRatingMultiplier(matchRating, rawDelta > 0);
+  const delta = Math.round(rawDelta * mult * 10) / 10;
+  return {
+    delta: delta === 0 ? 0 : delta,
+    multiplier: Math.round(mult * 1000) / 1000,
+  };
+}
+
+/**
  * 提取目标选手在当前版本（ratingSince 之后）的按时间排序交手记录与对手频次。
  */
 export function extractBotHistory(targetBot, candidates, matches = [], playedIds = new Set()) {

@@ -3,18 +3,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { botSupportsMode, normalizeMode } from '../docs/stage/roster.mjs';
 import { DEFAULT_ELO, DEFAULT_RD, DEFAULT_VOL } from './rating.mjs';
-
-const ANCHOR_SEED_ELO = {
-  rookie: 1200,
-  baseline: 1400,
-  mid_balanced: 1500,
-  mid_extreme_top: 1540,
-  strong_balanced: 1650,
-  strong_melee: 1660,
-  strong_ranged: 1670,
-  strong_sniper: 1680,
-};
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(String(token || '')).digest('hex');
@@ -22,6 +12,11 @@ export function hashToken(token) {
 
 export function isBotEvaluating(bot) {
   return ['queued', 'compiling', 'testing', 'placing'].includes(bot.submission?.status ?? bot.status);
+}
+
+export function sourceHasTurretHint(code) {
+  const s = String(code || '');
+  return s.includes('HEXARENA_TURRET') || /\bturret\s*::\s*run\b/.test(s);
 }
 
 export class ArenaDB {
@@ -55,6 +50,13 @@ export class ArenaDB {
           if (p.tokenHash) this.tokenIndex.set(p.tokenHash, p.id);
         }
         for (const b of raw.bots || []) {
+          if (b.tier === 'user' && b.hasTurretAi === undefined && b.srcPath && fs.existsSync(b.srcPath)) {
+            try {
+              b.hasTurretAi = sourceHasTurretHint(fs.readFileSync(b.srcPath, 'utf8'));
+            } catch (_) {
+              b.hasTurretAi = false;
+            }
+          }
           this.bots.set(b.id, b);
         }
         this.botSeason = raw.botSeason || null;
@@ -92,27 +94,53 @@ export class ArenaDB {
       } catch (_) {}
     }
 
-    const wasmSet = new Set(wasmBots.map((b) => b.id));
+    const wasmById = new Map(wasmBots.map((b) => [b.id, b]));
     const mergedList = nativeBots.length > 0 ? nativeBots : wasmBots;
 
     this.lineups = new Map();
     for (const item of mergedList) {
+      const wasmMeta = wasmById.get(item.id);
+      const modes = Array.isArray(item.modes) && item.modes.length > 0
+        ? item.modes.map(normalizeMode)
+        : (Array.isArray(wasmMeta?.modes) && wasmMeta.modes.length > 0
+          ? wasmMeta.modes.map(normalizeMode)
+          : [item.id.startsWith('s2p_') ? 'payload' : (item.id.startsWith('s2c_') ? 'crown' : 'classic')]);
+      const primaryMode = modes[0];
+
       if (item.team) {
-        const ids = mergedList.filter(b => b.team === item.team).sort((a,b) => a.seat - b.seat).map(b => b.id);
-        this.lineups.set(item.id, { name: item.team, ids });
+        const ids = mergedList
+          .filter((b) => b.team === item.team && ((Array.isArray(b.modes) ? b.modes[0] : null) || (b.id.startsWith('s2c_') ? 'crown' : 'classic')) === primaryMode)
+          .sort((a, b) => a.seat - b.seat)
+          .map((b) => b.id);
+        this.lineups.set(item.id, { name: item.team, ids, mode: primaryMode });
       }
       const id = item.id;
       const binFile = path.join(this.binDir, 'bots', item.binary || `${id}${exeSuffix}`);
       const hasNative = fs.existsSync(binFile);
-      const wasmJsFile = path.join(this.wasmDir, 'bots', `${id}.js`);
-      const hasWasm = wasmSet.has(id) || fs.existsSync(wasmJsFile);
-      const tier = item.tier || (ANCHOR_SEED_ELO[id] ? 'sparring' : 'solo');
-      const seedElo = ANCHOR_SEED_ELO[id] ?? (tier === 'solo' ? 1700 : DEFAULT_ELO);
+      const wasmMod = wasmMeta?.module || `${id}.js`;
+      const wasmJsFile = path.join(this.wasmDir, 'bots', wasmMod);
+      const hasWasm = wasmById.has(id) || fs.existsSync(wasmJsFile);
+      const tier = item.tier || wasmMeta?.tier || 'solo';
+      // Only the built-in manifest can provide a starting rating.
+      const initialElo = item.initialElo ?? wasmMeta?.initialElo;
+      const hasSeed = Number.isInteger(initialElo) && initialElo > 0;
+      const seedElo = hasSeed ? initialElo : (this.botSeason ? DEFAULT_ELO :
+        (tier === 'solo' || tier === 'team' ? 1700 : DEFAULT_ELO));
+      const seedRd = this.botSeason && !hasSeed ? DEFAULT_RD : 110;
 
       const existing = this.bots.get(id);
       if (existing) {
+        if (hasSeed && existing.ownerId === 'system' && existing.games === 0) {
+          existing.elo = seedElo;
+          existing.rd = seedRd;
+        }
         existing.name = item.name || existing.name || id;
         existing.tier = tier;
+        existing.mode = primaryMode;
+        existing.modes = modes;
+        if (item.team) existing.team = item.team;
+        if (Number.isInteger(item.seat)) existing.seat = item.seat;
+        if (Array.isArray(item.args)) existing.args = item.args;
         existing.hasNative = hasNative;
         existing.hasWasm = hasWasm;
         existing.binaryPath = hasNative ? binFile : existing.binaryPath;
@@ -125,11 +153,15 @@ export class ArenaDB {
           authorName: tier === 'sparring' ? '官方陪练' : '内置选手',
           ownerId: 'system',
           tier,
+          mode: primaryMode,
+          modes,
+          ...(item.team ? { team: item.team, seat: item.seat } : {}),
+          ...(Array.isArray(item.args) ? { args: item.args } : {}),
           status: hasNative ? 'ready' : 'unavailable',
           error: hasNative ? '' : '缺少原生可执行文件',
           progress: { stage: 'ready', done: 6, total: 6 },
-          elo: this.botSeason ? DEFAULT_ELO : seedElo,
-          rd: this.botSeason ? DEFAULT_RD : 110,
+          elo: seedElo,
+          rd: seedRd,
           vol: DEFAULT_VOL,
           games: 0,
           wins: 0,
@@ -203,15 +235,18 @@ export class ArenaDB {
     if (p.pveWins == null) p.pveWins = 0;
     if (p.pveLosses == null) p.pveLosses = 0;
     if (p.pveDraws == null) p.pveDraws = 0;
+    if (typeof p.turretBotId !== 'string') p.turretBotId = 'default';
+    if (p.standaloneTurret && typeof p.standaloneTurret !== 'object') p.standaloneTurret = null;
     return p;
   }
 
   // ------------------------------------------------------------ 玩家身份与 ELO（真人PvP / 人机PvE分离）
-  createPlayer({ name = 'Player', charId = 'auto', playerBotId } = {}) {
+  createPlayer({ name = '', charId = 'auto', playerBotId } = {}) {
     const rawToken = playerBotId ? null : crypto.randomBytes(16).toString('hex');
     const tokenHash = rawToken ? hashToken(rawToken) : null;
     const id = `p_${crypto.randomBytes(4).toString('hex')}`;
-    const cleanName = String(name || 'Player').trim().slice(0, 16) || 'Player';
+    const trimmed = String(name || '').trim().slice(0, 16);
+    const cleanName = trimmed || `Player${crypto.randomInt(1000, 10000)}`;
     const player = this.ensurePlayerFields({
       id,
       tokenHash,
@@ -281,7 +316,29 @@ export class ArenaDB {
         draws: p.pveDraws || 0,
       },
       mountedBots: Array.isArray(p.mountedBots) ? p.mountedBots : [],
+      turretBotId: p.turretBotId || 'default',
+      standaloneTurret: p.standaloneTurret ? {
+        name: p.standaloneTurret.name || '自定义炮台',
+        status: p.standaloneTurret.status || 'ready',
+        error: p.standaloneTurret.error || '',
+        hasNative: Boolean(p.standaloneTurret.binaryPath && fs.existsSync(p.standaloneTurret.binaryPath)),
+        updatedAt: p.standaloneTurret.updatedAt || 0,
+      } : null,
     };
+  }
+
+  getOwnedTurretBots(ownerId) {
+    return this.getOwnedBots(ownerId)
+      .filter((b) => b.status === 'ready' && Boolean(b.hasTurretAi) && Boolean(this.resolveBotBinary(b.id)))
+      .map((b) => ({
+        id: b.id,
+        name: b.name,
+        mode: b.mode || 'classic',
+        modes: Array.isArray(b.modes) ? b.modes : [b.mode || 'classic'],
+        elo: Math.round(b.elo ?? DEFAULT_ELO),
+        hasTurretAi: true,
+        updatedAt: b.updatedAt || 0,
+      }));
   }
 
   // ------------------------------------------------------------ Bot 查询与排行榜
@@ -296,14 +353,24 @@ export class ArenaDB {
     return b.binaryPath;
   }
 
+  resolveBotSpec(botId) {
+    const binaryPath = this.resolveBotBinary(botId);
+    if (!binaryPath) return null;
+    const b = this.bots.get(botId);
+    return { binaryPath, args: Array.isArray(b?.args) ? b.args : [] };
+  }
+
   publicBot(b, { includeSubmission = true } = {}) {
     const submission = b.submission;
+    const modes = Array.isArray(b.modes) && b.modes.length > 0 ? b.modes : [normalizeMode(b.mode || 'classic')];
     return {
       id: b.id,
       name: b.name,
       authorName: b.authorName || '匿名玩家',
       ownerId: b.ownerId,
       tier: b.tier,
+      mode: modes[0],
+      modes,
       status: b.status === 'ready' ? 'ready' : submission?.status ?? b.status,
       submission: includeSubmission && submission ? {
         kind: submission.kind,
@@ -321,6 +388,7 @@ export class ArenaDB {
       losses: b.losses || 0,
       draws: b.draws || 0,
       hasWasm: Boolean(b.hasWasm),
+      hasTurretAi: Boolean(b.hasTurretAi),
       isProvisional: (b.rd ?? DEFAULT_RD) > 130 || (b.games || 0) < 4,
       createdAt: b.createdAt || 0,
       updatedAt: b.updatedAt || 0,
@@ -331,21 +399,26 @@ export class ArenaDB {
     return this.lineups?.get(id)?.ids[0] ?? id;
   }
 
-  rankedPaths(id, binary) {
+  rankedPaths(id, binary, teamSize = 3) {
     const lineup = this.lineups?.get(id);
-    if (!lineup) return [binary, binary, binary];
-    const paths = lineup.ids.map(member => this.resolveBotBinary(member));
-    if (paths.length !== 3 || paths.some(p => !p)) throw new Error('阵容不完整：' + lineup.name);
+    if (!lineup) return Array.from({ length: teamSize }, () => binary);
+    const paths = lineup.ids.map((member) => this.resolveBotBinary(member));
+    if (paths.length !== lineup.ids.length || paths.some((p) => !p)) throw new Error('阵容不完整：' + lineup.name);
     return paths;
   }
 
-  getBotLeaderboard({ includeUnplayed = false } = {}) {
+  getBotLeaderboard({ mode = 'classic', includeUnplayed = false } = {}) {
+    const gm = normalizeMode(mode);
     return Array.from(this.bots.values())
-      .filter(b => b.status === 'ready' && this.rankedId(b.id) === b.id &&
+      .filter((b) => b.status === 'ready' && this.rankedId(b.id) === b.id &&
+        botSupportsMode(b, gm) &&
         (includeUnplayed || !this.botSeason || b.games > 0))
       .sort((a, b) => (b.elo ?? 0) - (a.elo ?? 0))
-      .map((b, idx) => ({ rank: idx + 1, ...this.publicBot(b, { includeSubmission: false }),
-        name: this.lineups?.get(b.id)?.name || b.name }));
+      .map((b, idx) => ({
+        rank: idx + 1,
+        ...this.publicBot(b, { includeSubmission: false }),
+        name: this.lineups?.get(b.id)?.name || b.name,
+      }));
   }
 
   getPlayerLeaderboard(mode = 'pvp') {

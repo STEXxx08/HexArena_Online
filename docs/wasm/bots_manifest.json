@@ -4,121 +4,201 @@
       "id": "rookie",
       "name": "rookie (入门陪练)",
       "tier": "sparring",
-      "module": "./wasm/bots/rookie.js"
+      "module": "./wasm/bots/rookie.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1200
     },
     {
       "id": "baseline",
       "name": "baseline (平衡基准)",
       "tier": "sparring",
-      "module": "./wasm/bots/baseline.js"
+      "module": "./wasm/bots/baseline.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1400
     },
     {
       "id": "mid_balanced",
       "name": "mid_balanced (中档平衡)",
       "tier": "sparring",
-      "module": "./wasm/bots/mid_balanced.js"
+      "module": "./wasm/bots/mid_balanced.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "mid_extreme_top",
       "name": "mid_extreme_top (中档冲锋)",
       "tier": "sparring",
-      "module": "./wasm/bots/mid_extreme_top.js"
+      "module": "./wasm/bots/mid_extreme_top.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "strong_balanced",
       "name": "strong_balanced (强档均衡)",
       "tier": "sparring",
-      "module": "./wasm/bots/strong_balanced.js"
+      "module": "./wasm/bots/strong_balanced.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1700
     },
     {
       "id": "strong_melee",
       "name": "strong_melee (强档双刀冲阵)",
       "tier": "sparring",
-      "module": "./wasm/bots/strong_melee.js"
+      "module": "./wasm/bots/strong_melee.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1700
     },
     {
       "id": "strong_ranged",
       "name": "strong_ranged (强档远程炮台)",
       "tier": "sparring",
-      "module": "./wasm/bots/strong_ranged.js"
+      "module": "./wasm/bots/strong_ranged.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1700
     },
     {
       "id": "strong_sniper",
       "name": "strong_sniper (强档狙击压制)",
       "tier": "sparring",
-      "module": "./wasm/bots/strong_sniper.js"
+      "module": "./wasm/bots/strong_sniper.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1700
     },
     {
       "id": "6_1-Terra",
       "name": "6.1-Terra",
       "tier": "solo",
-      "module": "./wasm/bots/6_1-Terra.js"
+      "module": "./wasm/bots/6_1-Terra.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1800
     },
     {
       "id": "6_2-Astra",
       "name": "6.2-Astra",
       "tier": "solo",
-      "module": "./wasm/bots/6_2-Astra.js"
+      "module": "./wasm/bots/6_2-Astra.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1800
     },
     {
       "id": "6_2-Sol",
       "name": "6.2-Sol",
       "tier": "solo",
-      "module": "./wasm/bots/6_2-Sol.js"
+      "module": "./wasm/bots/6_2-Sol.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1800
     },
     {
       "id": "Carbon",
       "name": "Carbon",
       "tier": "solo",
-      "module": "./wasm/bots/Carbon.js"
+      "module": "./wasm/bots/Carbon.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "Deepseek",
       "name": "Deepseek",
       "tier": "solo",
-      "module": "./wasm/bots/Deepseek.js"
+      "module": "./wasm/bots/Deepseek.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1200
     },
     {
       "id": "GLM-5_3",
       "name": "GLM-5.3",
       "tier": "solo",
-      "module": "./wasm/bots/GLM-5_3.js"
+      "module": "./wasm/bots/GLM-5_3.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "Hydrogen",
       "name": "Hydrogen",
       "tier": "solo",
-      "module": "./wasm/bots/Hydrogen.js"
+      "module": "./wasm/bots/Hydrogen.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1800
     },
     {
       "id": "Neon",
       "name": "Neon",
       "tier": "solo",
-      "module": "./wasm/bots/Neon.js"
+      "module": "./wasm/bots/Neon.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1800
     },
     {
       "id": "Opus-5_5",
       "name": "Opus-5.5",
       "tier": "solo",
-      "module": "./wasm/bots/Opus-5_5.js"
+      "module": "./wasm/bots/Opus-5_5.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "Qwen-4-Max",
       "name": "Qwen-4-Max",
       "tier": "solo",
-      "module": "./wasm/bots/Qwen-4-Max.js"
+      "module": "./wasm/bots/Qwen-4-Max.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1200
     },
     {
       "id": "Step-5",
       "name": "Step-5",
       "tier": "solo",
-      "module": "./wasm/bots/Step-5.js"
+      "module": "./wasm/bots/Step-5.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "bot_0e00b819",
       "name": "豆包",
       "tier": "solo",
-      "module": "./wasm/bots/bot_0e00b819.js"
+      "module": "./wasm/bots/bot_0e00b819.js",
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1200
     },
     {
       "id": "team_panfeng_0",
@@ -126,7 +206,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_panfeng_0.js",
       "team": "磐锋",
-      "seat": 0
+      "seat": 0,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1800
     },
     {
       "id": "team_panfeng_1",
@@ -134,7 +218,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_panfeng_1.js",
       "team": "磐锋",
-      "seat": 1
+      "seat": 1,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1800
     },
     {
       "id": "team_panfeng_2",
@@ -142,7 +230,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_panfeng_2.js",
       "team": "磐锋",
-      "seat": 2
+      "seat": 2,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1800
     },
     {
       "id": "team_aegis_0",
@@ -150,7 +242,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_aegis_0.js",
       "team": "Aegis",
-      "seat": 0
+      "seat": 0,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1800
     },
     {
       "id": "team_aegis_1",
@@ -158,7 +254,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_aegis_1.js",
       "team": "Aegis",
-      "seat": 1
+      "seat": 1,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1800
     },
     {
       "id": "team_aegis_2",
@@ -166,7 +266,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_aegis_2.js",
       "team": "Aegis",
-      "seat": 2
+      "seat": 2,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1800
     },
     {
       "id": "team_hesun_0",
@@ -174,7 +278,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_hesun_0.js",
       "team": "河隼",
-      "seat": 0
+      "seat": 0,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "team_hesun_1",
@@ -182,7 +290,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_hesun_1.js",
       "team": "河隼",
-      "seat": 1
+      "seat": 1,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "team_hesun_2",
@@ -190,7 +302,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_hesun_2.js",
       "team": "河隼",
-      "seat": 2
+      "seat": 2,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "team_atlas_0",
@@ -198,7 +314,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_atlas_0.js",
       "team": "Atlas",
-      "seat": 0
+      "seat": 0,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "team_atlas_1",
@@ -206,7 +326,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_atlas_1.js",
       "team": "Atlas",
-      "seat": 1
+      "seat": 1,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "team_atlas_2",
@@ -214,7 +338,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_atlas_2.js",
       "team": "Atlas",
-      "seat": 2
+      "seat": 2,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "team_nova_0",
@@ -222,7 +350,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_nova_0.js",
       "team": "Nova",
-      "seat": 0
+      "seat": 0,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "team_nova_1",
@@ -230,7 +362,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_nova_1.js",
       "team": "Nova",
-      "seat": 1
+      "seat": 1,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "team_nova_2",
@@ -238,7 +374,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_nova_2.js",
       "team": "Nova",
-      "seat": 2
+      "seat": 2,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1500
     },
     {
       "id": "team_dragon_0",
@@ -246,7 +386,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_dragon_0.js",
       "team": "龙",
-      "seat": 0
+      "seat": 0,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1200
     },
     {
       "id": "team_dragon_1",
@@ -254,7 +398,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_dragon_1.js",
       "team": "龙",
-      "seat": 1
+      "seat": 1,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1200
     },
     {
       "id": "team_dragon_2",
@@ -262,7 +410,11 @@
       "tier": "team",
       "module": "./wasm/bots/team_dragon_2.js",
       "team": "龙",
-      "seat": 2
+      "seat": 2,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1200
     },
     {
       "id": "corona_0",
@@ -270,7 +422,11 @@
       "tier": "guest",
       "module": "./wasm/bots/corona_0.js",
       "team": "日冕",
-      "seat": 0
+      "seat": 0,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1900
     },
     {
       "id": "corona_1",
@@ -278,7 +434,11 @@
       "tier": "guest",
       "module": "./wasm/bots/corona_1.js",
       "team": "日冕",
-      "seat": 1
+      "seat": 1,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1900
     },
     {
       "id": "corona_2",
@@ -286,7 +446,11 @@
       "tier": "guest",
       "module": "./wasm/bots/corona_2.js",
       "team": "日冕",
-      "seat": 2
+      "seat": 2,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1900
     },
     {
       "id": "eclipse_0",
@@ -294,7 +458,11 @@
       "tier": "guest",
       "module": "./wasm/bots/eclipse_0.js",
       "team": "月蚀",
-      "seat": 0
+      "seat": 0,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1900
     },
     {
       "id": "eclipse_1",
@@ -302,7 +470,11 @@
       "tier": "guest",
       "module": "./wasm/bots/eclipse_1.js",
       "team": "月蚀",
-      "seat": 1
+      "seat": 1,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1900
     },
     {
       "id": "eclipse_2",
@@ -310,7 +482,600 @@
       "tier": "guest",
       "module": "./wasm/bots/eclipse_2.js",
       "team": "月蚀",
-      "seat": 2
+      "seat": 2,
+      "modes": [
+        "classic"
+      ],
+      "initialElo": 1900
+    },
+    {
+      "id": "s2c_rookie_follow",
+      "name": "rookie_follow (入门陪练)",
+      "tier": "sparring",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2_sparring_crown.js",
+      "args": [
+        "--profile=0"
+      ],
+      "initialElo": 1200
+    },
+    {
+      "id": "s2c_baseline_basic",
+      "name": "baseline_basic (平衡基准)",
+      "tier": "sparring",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2_sparring_crown.js",
+      "args": [
+        "--profile=1"
+      ],
+      "initialElo": 1400
+    },
+    {
+      "id": "s2c_mid_mixed",
+      "name": "mid_mixed (中档混编)",
+      "tier": "sparring",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2_sparring_crown.js",
+      "args": [
+        "--profile=2"
+      ],
+      "initialElo": 1500
+    },
+    {
+      "id": "s2c_mid_melee",
+      "name": "mid_melee (中档近战)",
+      "tier": "sparring",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2_sparring_crown.js",
+      "args": [
+        "--profile=3"
+      ],
+      "initialElo": 1500
+    },
+    {
+      "id": "s2c_strong_melee",
+      "name": "strong_melee (强档近战)",
+      "tier": "sparring",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2_sparring_crown.js",
+      "args": [
+        "--profile=4"
+      ],
+      "initialElo": 1700
+    },
+    {
+      "id": "s2c_strong_sniper",
+      "name": "strong_sniper (强档狙击)",
+      "tier": "sparring",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2_sparring_crown.js",
+      "args": [
+        "--profile=5"
+      ],
+      "initialElo": 1700
+    },
+    {
+      "id": "s2c_strong_energy",
+      "name": "strong_energy (强档能量)",
+      "tier": "sparring",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2_sparring_crown.js",
+      "args": [
+        "--profile=6"
+      ],
+      "initialElo": 1700
+    },
+    {
+      "id": "s2c_strong_control",
+      "name": "strong_control (强档控制)",
+      "tier": "sparring",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2_sparring_crown.js",
+      "args": [
+        "--profile=7"
+      ],
+      "initialElo": 1700
+    },
+    {
+      "id": "s2p_rookie_follow",
+      "name": "rookie_follow (入门跟车)",
+      "tier": "sparring",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2_sparring_payload.js",
+      "args": [
+        "--profile=0"
+      ],
+      "initialElo": 1200
+    },
+    {
+      "id": "s2p_baseline_stock",
+      "name": "baseline_stock (平衡基准)",
+      "tier": "sparring",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_baseline_stock.js",
+      "initialElo": 1400
+    },
+    {
+      "id": "s2p_mid_balanced",
+      "name": "mid_balanced (中档均衡)",
+      "tier": "sparring",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2_sparring_payload.js",
+      "args": [
+        "--profile=1"
+      ],
+      "initialElo": 1500
+    },
+    {
+      "id": "s2p_mid_energy",
+      "name": "mid_energy (中档双能)",
+      "tier": "sparring",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2_sparring_payload.js",
+      "args": [
+        "--profile=2"
+      ],
+      "initialElo": 1500
+    },
+    {
+      "id": "s2p_strong_balanced",
+      "name": "strong_balanced (强档均衡)",
+      "tier": "sparring",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2_sparring_payload.js",
+      "args": [
+        "--profile=3"
+      ],
+      "initialElo": 1700
+    },
+    {
+      "id": "s2p_strong_melee",
+      "name": "strong_melee (强档三刀)",
+      "tier": "sparring",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2_sparring_payload.js",
+      "args": [
+        "--profile=4"
+      ],
+      "initialElo": 1700
+    },
+    {
+      "id": "s2p_strong_ranged",
+      "name": "strong_ranged (强档远程)",
+      "tier": "sparring",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2_sparring_payload.js",
+      "args": [
+        "--profile=5"
+      ],
+      "initialElo": 1700
+    },
+    {
+      "id": "s2p_strong_sniper",
+      "name": "strong_sniper (强档狙击)",
+      "tier": "sparring",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2_sparring_payload.js",
+      "args": [
+        "--profile=6"
+      ],
+      "initialElo": 1700
+    },
+    {
+      "id": "s2p_p1",
+      "name": "Gemini Neon",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p1.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2c_p1",
+      "name": "Gemini Neon",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2c_p1.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2p_p2",
+      "name": "Gemini Helium",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p2.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2c_p2",
+      "name": "Gemini Helium",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2c_p2.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2p_p3",
+      "name": "Gemini Hydrogen",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p3.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2c_p3",
+      "name": "Gemini Hydrogen",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2c_p3.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2p_p4",
+      "name": "GPT 6.3 Astra",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p4.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2c_p4",
+      "name": "GPT 6.3 Astra",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2p_p4.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2p_p5",
+      "name": "GPT 6.2 Sol",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p5.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2c_p5",
+      "name": "GPT 6.2 Sol",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2c_p5.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2p_p6",
+      "name": "GPT 6.1 Terra",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p6.js",
+      "initialElo": 1500
+    },
+    {
+      "id": "s2c_p6",
+      "name": "GPT 6.1 Terra",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2c_p6.js",
+      "initialElo": 1500
+    },
+    {
+      "id": "s2p_p7",
+      "name": "豆包 2.2 Turbo",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p7.js",
+      "initialElo": 1200
+    },
+    {
+      "id": "s2c_p7",
+      "name": "豆包 2.2 Turbo",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2p_p7.js",
+      "initialElo": 1200
+    },
+    {
+      "id": "s2p_p8",
+      "name": "Deepseek v4.1",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p8.js",
+      "initialElo": 1500
+    },
+    {
+      "id": "s2c_p8",
+      "name": "Deepseek v4.1",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2p_p8.js",
+      "initialElo": 1500
+    },
+    {
+      "id": "s2p_p9",
+      "name": "Hy4",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p9.js",
+      "initialElo": 1200
+    },
+    {
+      "id": "s2c_p9",
+      "name": "Hy4",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2c_p9.js",
+      "initialElo": 1200
+    },
+    {
+      "id": "s2p_p10",
+      "name": "Minimax M4",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p10.js",
+      "initialElo": 1200
+    },
+    {
+      "id": "s2c_p10",
+      "name": "Minimax M4",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2c_p10.js",
+      "initialElo": 1200
+    },
+    {
+      "id": "s2p_p11",
+      "name": "Qwen4-Max",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p11.js",
+      "initialElo": 1200
+    },
+    {
+      "id": "s2c_p11",
+      "name": "Qwen4-Max",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2c_p11.js",
+      "initialElo": 1200
+    },
+    {
+      "id": "s2p_p12",
+      "name": "GLM 5.4",
+      "tier": "solo",
+      "modes": [
+        "payload"
+      ],
+      "module": "./wasm/bots/s2p_p12.js",
+      "initialElo": 1200
+    },
+    {
+      "id": "s2c_p12",
+      "name": "GLM 5.4",
+      "tier": "solo",
+      "modes": [
+        "crown"
+      ],
+      "module": "./wasm/bots/s2p_p12.js",
+      "initialElo": 1200
+    },
+    {
+      "id": "s2c_team1_0",
+      "name": "Team1·GPT 6.3 Astra",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team1",
+      "seat": 0,
+      "module": "./wasm/bots/s2c_team1_0.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2c_team1_1",
+      "name": "Team1·GLM 5.4",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team1",
+      "seat": 1,
+      "module": "./wasm/bots/s2c_team1_1.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2c_team2_0",
+      "name": "Team2·GPT 6.2 Sol",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team2",
+      "seat": 0,
+      "module": "./wasm/bots/s2c_p5.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2c_team2_1",
+      "name": "Team2·豆包 2.2 Turbo",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team2",
+      "seat": 1,
+      "module": "./wasm/bots/s2c_team2_1.js",
+      "initialElo": 1800
+    },
+    {
+      "id": "s2c_team3_0",
+      "name": "Team3·Gemini Hydrogen",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team3",
+      "seat": 0,
+      "module": "./wasm/bots/s2c_team3_0.js",
+      "initialElo": 1500
+    },
+    {
+      "id": "s2c_team3_1",
+      "name": "Team3·Hy4",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team3",
+      "seat": 1,
+      "module": "./wasm/bots/s2c_team3_1.js",
+      "initialElo": 1500
+    },
+    {
+      "id": "s2c_team4_0",
+      "name": "Team4·Gemini Neon",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team4",
+      "seat": 0,
+      "module": "./wasm/bots/s2c_team4_0.js",
+      "initialElo": 1500
+    },
+    {
+      "id": "s2c_team4_1",
+      "name": "Team4·Qwen4-Max",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team4",
+      "seat": 1,
+      "module": "./wasm/bots/s2c_team4_1.js",
+      "initialElo": 1500
+    },
+    {
+      "id": "s2c_team5_0",
+      "name": "Team5·Gemini Helium",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team5",
+      "seat": 0,
+      "module": "./wasm/bots/s2c_p2.js",
+      "initialElo": 1500
+    },
+    {
+      "id": "s2c_team5_1",
+      "name": "Team5·Minimax M4",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team5",
+      "seat": 1,
+      "module": "./wasm/bots/s2c_team5_1.js",
+      "initialElo": 1500
+    },
+    {
+      "id": "s2c_team6_0",
+      "name": "Team6·GPT 6.1 Terra",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team6",
+      "seat": 0,
+      "module": "./wasm/bots/s2c_team6_0.js",
+      "initialElo": 1200
+    },
+    {
+      "id": "s2c_team6_1",
+      "name": "Team6·Deepseek v4.1",
+      "tier": "team",
+      "modes": [
+        "crown"
+      ],
+      "team": "Team6",
+      "seat": 1,
+      "module": "./wasm/bots/s2c_team6_1.js",
+      "initialElo": 1200
     }
   ]
 }

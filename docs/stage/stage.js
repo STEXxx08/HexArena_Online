@@ -1,7 +1,17 @@
 // HexArena 3v3 · Three.js 明亮草地木箱风 3D 渲染器、双持体素武器动画与平滑多视角转播
 // 世界坐标转换：1 米 = 40 格 = 4000 毫格；wx = x / 4000，wz = y / 4000，Y 轴向上。
 
-import { individual, guest, lineupMember, lineupName, memberName, teamName } from './roster.mjs?v=20261224.1';
+import {
+  GAME_MODES, MODE_MAPS, PAYLOAD_TURRET_PRESETS, botSupportsMode, defaultBotForMode, defaultMapForMode,
+  evalPayloadTwoHalf, guest, individual, lineupMember, lineupName, mapsForMode, memberName,
+  modeActiveSeats, modeDefaultSteps, modeMaxBots, modeTeamCount, normalizeMode,
+  payloadEngineToRoom, payloadRoomToEngine, roomSlotActive, rotateCrownBo3Seats,
+  rotateCrownBo3Slot, rotatePayloadBo3Seats, rotatePayloadBo3Slot,
+  slotActive, slotInTeam, slotTeam, teamName, validMap, validMode,
+} from './roster.mjs?v=20261226.1';
+import * as classicMode from './modes/classic.js?v=20261225.1';
+import * as payloadMode from './modes/payload.js?v=20261225.1';
+import * as crownMode from './modes/crown.js?v=20261225.1';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -14,36 +24,54 @@ import { DEFAULT_VOLUME, StageAudio } from './audio.js';
 import { detectHighlights } from './highlights.mjs';
 import {
   RATING_ITEM_ROUND_TRIP_MULTIPLIER, commandLabels, computePlayerRating, contributionScores, createReplayDetails,
-  damageLabels, hitLabels, parseSeriesManifest, readReplayDetail, reasonLabels, resultLabels, scoreText,
+  damageLabels, deriveModeStatsFromReplay, hitLabels, parseSeriesManifest, parseStatBundle, readReplayDetail, reasonLabels, resultLabels, scoreText,
   seriesRunningScore, seriesSides, slotName,
-} from './replay-details.js';
+} from './replay-details.js?v=20261227.5';
 import {
   BUILTIN_CHARACTER_MAP, buildProceduralCharacter, resolveCharacterSpec,
 } from './voxel-characters.js';
 import {
   createLiveTransport, OnlineRoomClient, downloadReplayFile, readLocalBotFile,
-} from './live-transport.js?v=20261224.2';
+} from './live-transport.js?v=20261227.5';
 import {
   closeBpModal, getCharSpecById, getKeybinds, hideMatchEndOverlay, initGameUI,
   isKeyFor, isMoveKey, isRemappingKey, openBpSwap, openBpVote, setScreen,
   showMatchEndOverlay, toggleInGameRoster, updateHeroActionBar,
-} from './game-ui.js?v=20261224.5';
-import { loadAllLocalBots, loadPlayerState } from './player-store.js?v=20261207.8';
+} from './game-ui.js?v=20261227.8';
+import {
+  deleteLocalStandaloneTurret, loadAllLocalBots, loadLocalStandaloneTurret,
+  loadPlayerState, saveLocalStandaloneTurret, savePlayerState,
+} from './player-store.js?v=20261226.3';
+import { createPreview3DManager } from './preview-3d.js?v=20261226.4';
+import { initUiPickers } from './ui-pickers.js?v=20261227.3';
 import {
   DEFAULT_MOBILE_CFG, MOBILE_CAM_PRESETS, MobileControlsController, bindMultiTouchTap, detectMobileDevice,
   isFullscreenActive, loadInputModePref, saveInputModePref, loadPerfModePref, savePerfModePref,
   loadMobileCfg, saveMobileCfg, resolveTouchMode, resolveLowPerfMode, requestMobileFullscreen,
   toggleMobileFullscreen,
-} from './mobile-controls.js?v=20261224.5';
+} from './mobile-controls.js?v=20261225.1';
+import { FacilityInteractionController } from './facility-ui.js?v=20261225.1';
+
+const MODE_PLUGINS = { classic: classicMode, payload: payloadMode, crown: crownMode };
+let activeModePlugin = classicMode;
+let activeModeHandle = null;
 
 let liveTransport = null;
 let activeOnlineClient = null;
 let loadedRemoteBots = [];
 const uploadedCustomBots = new Map();
+let localStandaloneTurret = null;
 let lastReplayExport = { name: '', text: '' };
 loadAllLocalBots().then((items) => {
   for (const it of items) {
     if (it?.id && it?.customCode) uploadedCustomBots.set(it.id, it);
+  }
+  populateCustomTurretSelect();
+});
+loadLocalStandaloneTurret().then((it) => {
+  if (it?.customCode) {
+    localStandaloneTurret = it;
+    populateCustomTurretSelect();
   }
 });
 function ensureLiveTransport(options) {
@@ -68,8 +96,8 @@ const $ = (id) => document.getElementById(id);
 const BODY_NAMES = ['重装', '均衡', '轻盈'];
 const WEP_NAMES = ['能量', '狙击', '利刃', '法杖'];
 const ULT_NAMES = ['致命激光', '死亡宣告', '鬼魅一击', '神秘祝福'];
-const TEAM_COLS = ['#2563eb', '#e11d48'];
-const TEAM_GLOW = ['#38bdf8', '#fb7185'];
+const TEAM_COLS = ['#2563eb', '#e11d48', '#16a34a'];
+const TEAM_GLOW = ['#38bdf8', '#fb7185', '#4ade80'];
 
 // ------------------------------------------------------------ WebGL 与明亮日间后期处理
 const IS_RENDER_URL = new URLSearchParams(window.location.search).get('render') === '1';
@@ -479,44 +507,50 @@ function buildArena(map) {
     arenaGrp.add(post);
   }
 
-  // 出生点半圆（A 在 -H 朝地图中心 +Z 伸入，B 在 +H 朝地图中心 -Z 伸入）
-  const sr = wx(map.spawn_r || 18000);
-  for (const [side, zPos, cHex] of [[0, -H, 0x2563eb], [1, H, 0xe11d48]]) {
-    const thetaStart = side === 0 ? Math.PI : 0;
-    const semi = new THREE.CircleGeometry(sr, 48, thetaStart, Math.PI);
-    const sm = new THREE.Mesh(semi, new THREE.MeshBasicMaterial({ color: cHex, transparent: true, opacity: 0.24, side: THREE.DoubleSide, depthWrite: false }));
-    sm.rotation.x = -Math.PI / 2;
-    sm.position.set(0, 0.015, zPos);
-    arenaGrp.add(sm);
-    const ring = new THREE.Mesh(new THREE.RingGeometry(sr - 0.14, sr, 48, 1, thetaStart, Math.PI),
-      new THREE.MeshBasicMaterial({ color: cHex, transparent: true, opacity: 0.9, side: THREE.DoubleSide }));
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set(0, 0.022, zPos);
-    arenaGrp.add(ring);
+  // 出生点半圆（仅 Classic / Payload 使用；Crown 使用 3 处圆形出生屏障）
+  const modeId = map.mode || 'classic';
+  if (modeId !== 'crown') {
+    const sr = wx(map.spawn_r || 18000);
+    for (const [side, zPos, cHex] of [[0, -H, 0x2563eb], [1, H, 0xe11d48]]) {
+      const thetaStart = side === 0 ? Math.PI : 0;
+      const semi = new THREE.CircleGeometry(sr, 48, thetaStart, Math.PI);
+      const sm = new THREE.Mesh(semi, new THREE.MeshBasicMaterial({ color: cHex, transparent: true, opacity: 0.24, side: THREE.DoubleSide, depthWrite: false }));
+      sm.rotation.x = -Math.PI / 2;
+      sm.position.set(0, 0.015, zPos);
+      arenaGrp.add(sm);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(sr - 0.14, sr, 48, 1, thetaStart, Math.PI),
+        new THREE.MeshBasicMaterial({ color: cHex, transparent: true, opacity: 0.9, side: THREE.DoubleSide }));
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(0, 0.022, zPos);
+      arenaGrp.add(ring);
+    }
   }
 
-  // 占领区（正中央）+ 旋转扫描环
-  const zx = wx(map.zone.x), zz = wz(map.zone.y), zr = wx(map.zone.r);
+  // 占领区（正中央）+ 旋转扫描环（Payload/Crown 隐藏）
+  const zx = wx(map.zone?.x || 0), zz = wz(map.zone?.y || 0), zr = wx(map.zone?.r || 0);
   zoneFillMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.14, depthWrite: false });
-  const zfill = new THREE.Mesh(new THREE.CircleGeometry(zr, 64), zoneFillMat);
+  const zfill = new THREE.Mesh(new THREE.CircleGeometry(Math.max(0.01, zr), 64), zoneFillMat);
   zfill.rotation.x = -Math.PI / 2;
   zfill.position.set(zx, 0.014, zz);
+  zfill.visible = modeId === 'classic';
   arenaGrp.add(zfill);
 
   zoneRingMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x94a3b8, emissiveIntensity: 0.85 });
-  const zring = new THREE.Mesh(new THREE.RingGeometry(zr - 0.18, zr, 64), zoneRingMat);
+  const zring = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.01, zr - 0.18), Math.max(0.02, zr), 64), zoneRingMat);
   zring.rotation.x = -Math.PI / 2;
   zring.position.set(zx, 0.024, zz);
+  zring.visible = modeId === 'classic';
   arenaGrp.add(zring);
 
   zoneScanRing = new THREE.Group();
   zoneScanRing.position.set(zx, 0.028, zz);
   for (let a = 0; a < 4; a++) {
-    const arc = new THREE.Mesh(new THREE.RingGeometry(zr - 0.52, zr - 0.34, 20, 1, a * Math.PI / 2, Math.PI / 4),
+    const arc = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.01, zr - 0.52), Math.max(0.02, zr - 0.34), 20, 1, a * Math.PI / 2, Math.PI / 4),
       new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, side: THREE.DoubleSide }));
     arc.rotation.x = -Math.PI / 2;
     zoneScanRing.add(arc);
   }
+  zoneScanRing.visible = modeId === 'classic';
   arenaGrp.add(zoneScanRing);
 
   // 木箱子风格墙体（按矩形长宽自动切分为紧贴排列的立体木箱，使用 InstancedMesh 合批减少 Draw Call）
@@ -635,6 +669,9 @@ function buildArena(map) {
     arenaGrp.add(gem);
     itemMeshes.push({ kind: it.kind, gem, baseRing });
   }
+
+  activeModePlugin = MODE_PLUGINS[modeId] || classicMode;
+  activeModeHandle = activeModePlugin.buildModeLayer(THREE, arenaGrp, map, wx, wz);
 }
 
 // ------------------------------------------------------------ 体素武器工厂（沿局部 -Y 为枪口/刃尖，法杖向上，支持主技能红光强化）
@@ -931,7 +968,7 @@ for (let i = 0; i < 256; i++) {
 let portraitRT = null, portraitScene = null, portraitCam = null, portraitPixels = null, portraitCanvas = null, portraitCtx = null;
 
 function portraitFallbackSvg(team) {
-  const col = team === 0 ? '#38bdf8' : '#fb7185';
+  const col = TEAM_GLOW[team] || '#38bdf8';
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="24" r="13" fill="${col}"/><path d="M14 54c0-10 8-17 18-17s18 7 18 17" fill="${col}" opacity="0.85"/></svg>`;
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
@@ -979,9 +1016,11 @@ async function renderCharPortrait(specInput, body, team) {
       if (n.name === 'face_open') { n.position.set(0, 0, 0); n.visible = true; }
     });
     const baseGeo = new THREE.CylinderGeometry(0.55 * sc, 0.60 * sc, 0.06, 24);
+    const baseCols = [0x38bdf8, 0xfb7185, 0x4ade80];
+    const baseEm = [0x0ea5e9, 0xf43f5e, 0x22c55e];
     const baseMat = new THREE.MeshStandardMaterial({
-      color: team === 0 ? 0x38bdf8 : 0xfb7185,
-      emissive: team === 0 ? 0x0ea5e9 : 0xf43f5e,
+      color: baseCols[team] ?? 0x38bdf8,
+      emissive: baseEm[team] ?? 0x0ea5e9,
       emissiveIntensity: 0.25,
       roughness: 0.42,
       metalness: 0.05,
@@ -1201,7 +1240,8 @@ async function buildUnits(players) {
     grp.add(aimLine);
 
     // 致命激光前摇预警虚线（中轴 + 80 格宽边缘双线）
-    const warnCol = p < 3 ? 0x38bdf8 : 0xf43f5e;
+    const warnCols = [0x38bdf8, 0xf43f5e, 0x4ade80];
+    const warnCol = warnCols[pl.team] ?? 0x38bdf8;
     const texCenter = makeDashedTex();
     const texEdge = makeDashedTex();
     const laserWarnCenterMat = new THREE.MeshBasicMaterial({
@@ -1260,10 +1300,12 @@ async function buildUnits(players) {
 
   for (const m of laserMeshes) scene.remove(m);
   laserMeshes.length = 0;
+  const laserOuterCols = [0x2563eb, 0xe11d48, 0x16a34a];
   for (let p = 0; p < 6; p++) {
     const lgrp = new THREE.Group();
+    const tm = players[p]?.team ?? (p < 3 ? 0 : 1);
     const outer = new THREE.Mesh(new THREE.PlaneGeometry(35, 2.0),
-      new THREE.MeshBasicMaterial({ color: p < 3 ? 0x2563eb : 0xe11d48, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false }));
+      new THREE.MeshBasicMaterial({ color: laserOuterCols[tm] ?? 0x2563eb, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false }));
     outer.rotation.x = -Math.PI / 2;
     outer.position.set(17.5, 0.28, 0);
     const core = new THREE.Mesh(new THREE.PlaneGeometry(35, 0.72),
@@ -1413,11 +1455,69 @@ const DEF_NAMES = ['偏转力场', '应急护盾', '野蛮生长'];
 const ULT_TAGS = ['致命激光', '死亡宣告', '鬼魅一击', '神秘祝福'];
 const BODY_BASE_SPEEDS = [400, 500, 750];
 const TRAP_PALETTE = [
-  // 蓝方魔能陷阱：偏蓝紫，清晰区别于红方
+  // 蓝方魔能陷阱：偏蓝紫，清晰区别于红方/绿方
   { outer: 0x3b82f6, inner: 0x818cf8, sparkA: 0x38bdf8, sparkB: 0x6366f1, ring: 0x60a5fa, pillar: 0x4f46e5, pillarHit: 0x60a5fa, castLight: 0xbfdbfe },
-  // 红方魔能陷阱：偏紫红，清晰区别于蓝方
+  // 红方魔能陷阱：偏紫红
   { outer: 0xf43f5e, inner: 0xf472b6, sparkA: 0xfb7185, sparkB: 0xd946ef, ring: 0xfb7185, pillar: 0xe11d48, pillarHit: 0xf472b6, castLight: 0xfecdd3 },
+  // 绿方魔能陷阱：偏翠绿
+  { outer: 0x22c55e, inner: 0x4ade80, sparkA: 0x34d399, sparkB: 0x10b981, ring: 0x4ade80, pillar: 0x16a34a, pillarHit: 0x86efac, castLight: 0xbbf7d0 },
 ];
+
+const BUSH_REVEAL_EVENTS = new Set(['shot', 'slice', 'skill', 'ult', 'trap', 'heal', 'mfire']);
+function crownGrassPatch(map, x, y) {
+  const list = map?.crown?.grass;
+  if (!Array.isArray(list)) return -1;
+  for (let i = 0; i < list.length; i++) {
+    const [gx, gy, rx, ry] = list[i];
+    const dx = (x - gx) / Math.max(1, rx);
+    const dy = (y - gy) / Math.max(1, ry);
+    if (dx * dx + dy * dy <= 1) return i;
+  }
+  return -1;
+}
+
+function getBushStealthInfo(rep, st, rawSt, slot, ti) {
+  if (!rep || rep.map?.mode !== 'crown') return { inBush: false, bushHidden: false, patch: -1 };
+  const u = st?.units?.[slot];
+  if (!u || !u.alive) return { inBush: false, bushHidden: false, patch: -1 };
+  const patch = crownGrassPatch(rep.map, u.x, u.y);
+  if (patch < 0) return { inBush: false, bushHidden: false, patch: -1 };
+  const crownHolder = rawSt?.crown?.holder ?? -1;
+  if (crownHolder === slot) return { inBush: true, bushHidden: false, patch };
+  if ((u.flags & 131072) !== 0) return { inBush: true, bushHidden: true, patch };
+  // 兼容旧回放（无 bit 17）：回溯最近 40 刻内是否有攻击/施法/开炮行为
+  const tCur = Math.max(0, Math.floor(ti ?? st.t ?? 0));
+  const tStart = Math.max(0, tCur - 39);
+  for (let k = tCur; k >= tStart; k--) {
+    const evs = rep.evByT?.get(k);
+    if (evs) {
+      for (const ev of evs) {
+        if (ev.a === slot && BUSH_REVEAL_EVENTS.has(ev.kind)) {
+          return { inBush: true, bushHidden: false, patch };
+        }
+      }
+    }
+    const uk = rep.states?.[k]?.units?.[slot];
+    if (uk && uk.alive && (uk.windup_t > 0 || uk.laser_t > 0)) {
+      return { inBush: true, bushHidden: false, patch };
+    }
+  }
+  return { inBush: true, bushHidden: true, patch };
+}
+
+function isUnitHiddenFromSlot(rep, st, rawSt, slot, viewSlot, ti) {
+  if (viewSlot < 0 || !rep || !st) return false;
+  const u = st.units?.[slot];
+  const pl = rep.players?.[slot];
+  const vpl = rep.players?.[viewSlot];
+  const vu = st.units?.[viewSlot];
+  if (!u || !u.alive || !pl || !vpl || pl.team === vpl.team) return false;
+  if ((u.flags & 32) !== 0) return true;
+  const bs = getBushStealthInfo(rep, st, rawSt, slot, ti);
+  if (!bs.bushHidden) return false;
+  const vPatch = (vu && vu.alive) ? crownGrassPatch(rep.map, vu.x, vu.y) : -1;
+  return vPatch !== bs.patch;
+}
 
 function renderEffects(tau, st) {
   for (const m of fxRingPool) m.visible = false;
@@ -1476,7 +1576,7 @@ function renderEffects(tau, st) {
     if (e.kind === 'windup' && e.b === 5 && age <= 10) {
       // 魔能陷阱 0.5s 收缩符文预警圈 + 上浮粒子（蓝方偏蓝，红方偏红）
       const k = age / 10;
-      const pal = TRAP_PALETTE[e.a >= 0 && e.a < 3 ? 0 : 1];
+      const pal = TRAP_PALETTE[R?.players?.[e.a]?.team ?? (e.a >= 0 && e.a < 3 ? 0 : 1)] || TRAP_PALETTE[0];
       const tx = wx(e.c), tz = wz(e.d);
       const m = ensureRing(ri++);
       m.visible = true;
@@ -1499,7 +1599,7 @@ function renderEffects(tau, st) {
     } else if (e.kind === 'trap' && age <= 18) {
       // 魔能陷阱触发：阵营色冲击环 + 光柱 + 14 颗向上爆发粒子（命中目标带金色火花）
       const k = age / 18;
-      const pal = TRAP_PALETTE[e.a >= 0 && e.a < 3 ? 0 : 1];
+      const pal = TRAP_PALETTE[R?.players?.[e.a]?.team ?? (e.a >= 0 && e.a < 3 ? 0 : 1)] || TRAP_PALETTE[0];
       const tx = wx(e.b), tz = wz(e.c);
       const hitAny = e.d > 0;
       const m = ensureRing(ri++);
@@ -1680,11 +1780,13 @@ function renderEffects(tau, st) {
 
   // 持续状态特效：野蛮生长(绿)、神秘祝福(金)、重伤(向下红粒子)、魔能陷阱举杖(向上紫光)、大招蓄力特效、鬼魅前摇连线、加减速足迹、死亡宣告拖尾
   const fxViewSlot = currentViewSlot();
+  const fxTi = clamp(Math.floor(tau), 0, R.n);
+  const fxRawSt = R.states[fxTi];
   for (let p = 0; p < 6; p++) {
     const u = st.units[p];
     if (!u.alive) continue;
-    // 主视角下敌方隐匿单位完全不可见：其状态特效也一并隐藏，避免穿帮
-    if ((u.flags & 32) !== 0 && fxViewSlot >= 0 && (p < 3) !== (fxViewSlot < 3)) continue;
+    // 主视角下敌方隐匿/草丛隐身单位完全不可见：其状态特效也一并隐藏，避免穿帮
+    if (isUnitHiddenFromSlot(R, st, fxRawSt, p, fxViewSlot, fxTi)) continue;
     const ux = wx(u.x), uz = wz(u.y);
     const uRad = unitObjs[p]?.rad || 0.3;
     const topY = unitObjs[p]?.voxTopY || 1.3;
@@ -1736,7 +1838,7 @@ function renderEffects(tau, st) {
     // 魔能陷阱准备期（windup_kind === 5）：法杖高举朝天，发出阵营色上升粒子流（蓝方偏蓝，红方偏红）
     if (u.windup_kind === 5 && u.windup_t > 0) {
       const k = clamp(1 - u.windup_t / 10, 0, 1);
-      const pal = TRAP_PALETTE[p < 3 ? 0 : 1];
+      const pal = TRAP_PALETTE[R?.players?.[p]?.team ?? (p < 3 ? 0 : 1)] || TRAP_PALETTE[0];
       const urad = mdegToRad(u.dir);
       const sx = ux + Math.cos(urad) * (uRad * 0.28);
       const sz = uz + Math.sin(urad) * (uRad * 0.28);
@@ -1949,7 +2051,7 @@ function renderEffects(tau, st) {
     if (age > 8) { projVanish.splice(i, 1); continue; }
     if (age < 0) continue;
     const k = age / 8;
-    const col = v.kind === 3 ? 0xc084fc : (v.kind === 2 ? 0xfcd34d : (v.team === 0 ? 0x7dd3fc : 0xfda4af));
+    const col = v.kind === 3 ? 0xc084fc : (v.kind === 2 ? 0xfcd34d : ([0x7dd3fc, 0xfda4af, 0x86efac][v.team] ?? 0x7dd3fc));
     const ring = ensureRing(ri++);
     ring.visible = true;
     ring.position.set(v.x, 0.3, v.z);
@@ -1965,17 +2067,28 @@ function renderEffects(tau, st) {
 }
 
 // ------------------------------------------------------------ 悬浮 HUD 与子弹
-function drawUnitHud(uo, pl, st) {
-  const key = `${st.alive}|${Math.round(st.hp / 100)}|${Math.round(st.shield / 100)}|${Math.round(st.sp / 100)}|${st.flags}|${Math.ceil(st.respawn_t / 2)}|${st.bounty}`;
+function drawUnitHud(uo, pl, st, bushHidden = false) {
+  const key = `${st.alive}|${Math.round(st.hp / 100)}|${Math.round(st.shield / 100)}|${Math.round(st.sp / 100)}|${st.flags}|${bushHidden ? 1 : 0}|${Math.ceil(st.respawn_t / 2)}|${st.bounty}`;
   if (uo.lastDrawKey === key) return;
   uo.lastDrawKey = key;
   const g = uo.ctx;
   g.clearRect(0, 0, 256, 96);
 
-  g.font = '800 24px "Microsoft YaHei", sans-serif';
+  g.font = '800 22px "Microsoft YaHei", sans-serif';
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  const label = pl.label + (st.bounty > 0 ? ` ★${st.bounty}` : '');
+  const bountySuffix = st.bounty > 0 ? ` ★${st.bounty}` : '';
+  let label = pl.label + bountySuffix;
+  if (g.measureText(label).width > 196) {
+    g.font = '800 19px "Microsoft YaHei", sans-serif';
+  }
+  if (g.measureText(label).width > 198) {
+    let base = pl.label;
+    while (base.length > 3 && g.measureText(`${base}…${bountySuffix}`).width > 198) {
+      base = base.slice(0, -1);
+    }
+    label = `${base}…${bountySuffix}`;
+  }
   const highBounty = st.alive && st.bounty >= 15;
   g.fillStyle = highBounty ? 'rgba(30, 24, 8, 0.88)' : 'rgba(15, 23, 42, 0.85)';
   g.fillRect(24, 6, 208, 30);
@@ -2007,7 +2120,7 @@ function drawUnitHud(uo, pl, st) {
   g.fillStyle = 'rgba(15,23,42,0.85)';
   g.fillRect(28, 42, 200, 16);
   const hpRatio = clamp(st.hp / Math.max(1, st.max_hp), 0, 1);
-  g.fillStyle = pl.team === 0 ? '#38bdf8' : '#fb7185';
+  g.fillStyle = TEAM_GLOW[pl.team] || '#38bdf8';
   g.fillRect(30, 44, 196 * hpRatio, 12);
   if (st.shield > 0) {
     const shRatio = clamp(st.shield / Math.max(1, st.max_hp), 0, 1);
@@ -2027,6 +2140,7 @@ function drawUnitHud(uo, pl, st) {
   if (st.flags & 256) tags.push('不死');
   if (st.flags & 65536) tags.push('重伤');
   if (st.flags & 32) tags.push('隐');
+  else if (bushHidden) tags.push('草隐');
   if (tags.length) {
     g.font = '800 18px sans-serif';
     g.fillStyle = '#fef08a';
@@ -2052,6 +2166,22 @@ const SNIPER_WAKE_GEO = new THREE.SphereGeometry(0.052, 12, 10);
 SNIPER_WAKE_GEO.scale(2.4, 0.85, 0.85);
 
 const OVERLOAD_RING_GEO = new THREE.TorusGeometry(PROJ_MESH_RADIUS * 1.24, 0.017, 8, 28);
+
+const highWakeGeometry = new THREE.ConeGeometry(1, 1, 24, 1, true);
+highWakeGeometry.rotateZ(Math.PI / 2);
+highWakeGeometry.translate(-0.5, 0, 0);
+function buildHighWake() {
+  const group = new THREE.Group();
+  const light = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false };
+  for (const [length, radius, color, opacity] of [[2.1, 0.155, 0x057aff, 0.45], [1.38, 0.075, 0x65e5ff, 0.87]]) {
+    const wake = new THREE.Mesh(highWakeGeometry, new THREE.MeshBasicMaterial({
+      ...light, color, opacity, side: THREE.DoubleSide
+    }));
+    wake.scale.set(length, radius, radius);
+    group.add(wake);
+  }
+  return group;
+}
 
 // 风格化分层弹体：圆球采用饱满同色高亮内芯；狙击弹采用圆润胶囊弹头与平滑尾辉，强化弹保持同尺寸并通过变色与流光环区分
 function buildProjGroup() {
@@ -2094,8 +2224,16 @@ function buildProjGroup() {
   sniperGrp.add(sniperTip, sniperShaft, sniperCollar, sniperEmpGrp, sniperWake);
   sniperGrp.visible = false;
 
-  g.add(orbGrp, sniperGrp);
-  g.userData = { orbGrp, orbInner, orbBody, orbRim, sniperGrp, sniperTip, sniperShaft, sniperCollar, sniperEmpGrp, sniperWake };
+  const highWake = buildHighWake();
+  const highGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: sparkTex, color: 0x118aff, opacity: 0.95, transparent: true,
+    blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false
+  }));
+  highGlow.scale.setScalar(1.25);
+  highWake.visible = false;
+  highGlow.visible = false;
+  g.add(orbGrp, sniperGrp, highWake, highGlow);
+  g.userData = { highWake, highGlow, orbGrp, orbInner, orbBody, orbRim, sniperGrp, sniperTip, sniperShaft, sniperCollar, sniperEmpGrp, sniperWake };
   scene.add(g);
   return g;
 }
@@ -2122,9 +2260,10 @@ function getProjMesh(idx, { kind, team, rad }, overloaded = false) {
   const m = projMeshes[idx];
   const { orbGrp, orbInner, orbBody, orbRim, sniperGrp, sniperTip, sniperShaft, sniperCollar, sniperEmpGrp, sniperWake } = m.userData;
   m.visible = true;
-  const teamCore = team === 0 ? 0x2563eb : 0xe11d48;
-  const teamBright = team === 0 ? 0x38bdf8 : 0xfb7185;
-  const teamLight = team === 0 ? 0xbae6fd : 0xfecdd3;
+  m.userData.highWake.visible = m.userData.highGlow.visible = kind === 5;
+  const teamCore = team === 0 ? 0x2563eb : (team === 1 ? 0xe11d48 : 0x16a34a);
+  const teamBright = team === 0 ? 0x38bdf8 : (team === 1 ? 0xfb7185 : 0x4ade80);
+  const teamLight = team === 0 ? 0xbae6fd : (team === 1 ? 0xfecdd3 : 0xbbf7d0);
 
   if (kind === 1 || kind === 2) {
     orbGrp.visible = false;
@@ -2142,7 +2281,7 @@ function getProjMesh(idx, { kind, team, rad }, overloaded = false) {
       sniperWake.material.color.setHex(0xfef08a);
       sniperWake.material.opacity = 0.52;
     } else {
-      const tipCol = team === 0 ? 0x0ea5e9 : 0xe11d48;
+      const tipCol = team === 0 ? 0x0ea5e9 : (team === 1 ? 0xe11d48 : 0x22c55e);
       sniperTip.material.color.setHex(tipCol);
       sniperTip.material.emissive.setHex(teamBright);
       sniperTip.material.emissiveIntensity = 0.78;
@@ -2159,11 +2298,26 @@ function getProjMesh(idx, { kind, team, rad }, overloaded = false) {
 
   orbGrp.visible = true;
   sniperGrp.visible = false;
-  if (kind === 0 || kind === 4) {
+  if (kind === 5) {
+    const red = team === 1;
+    const blend = red ? THREE.NormalBlending : THREE.AdditiveBlending;
+    m.userData.highGlow.material.blending = blend;
+    m.userData.highGlow.material.color.setHex(red ? 0xff1039 : 0x118aff);
+    for (const wake of m.userData.highWake.children) wake.material.blending = blend;
+    m.userData.highWake.children[0].material.color.setHex(red ? 0xff0416 : 0x057aff);
+    m.userData.highWake.children[1].material.color.setHex(red ? 0xff8a94 : 0x65e5ff);
+    orbInner.material.color.setHex(red ? 0xff9eaa : 0xd9f9ff);
+    orbBody.material.color.setHex(red ? 0xd00525 : 0x0075ff);
+    orbBody.material.emissive.setHex(red ? 0xff0224 : 0x009bff);
+    orbBody.material.emissiveIntensity = 1.45;
+    orbRim.material.color.setHex(red ? 0xff405b : 0x5edbff);
+    orbRim.material.opacity = 0.88;
+    m.scale.setScalar(wx(rad || 800) / PROJ_MESH_RADIUS);
+  } else if (kind === 0 || kind === 4) {
     orbBody.material.color.setHex(teamCore);
     orbBody.material.emissive.setHex(teamBright);
     orbBody.material.emissiveIntensity = overloaded ? 0.72 : 0.55;
-    orbInner.material.color.setHex(team === 0 ? 0x7dd3fc : 0xfda4af);
+    orbInner.material.color.setHex(team === 0 ? 0x7dd3fc : (team === 1 ? 0xfda4af : 0x86efac));
     orbRim.material.color.setHex(overloaded ? 0xfef08a : teamLight);
     orbRim.material.opacity = overloaded ? 0.72 : 0.38;
     const visualScale = rad > 0 ? wx(rad) / PROJ_MESH_RADIUS : 1.0;
@@ -2238,24 +2392,131 @@ function boardNames(players, tm) {
   };
 }
 
+function applyExtLineToReplay(Robj, raw) {
+  if (!raw) return false;
+  if (raw.startsWith('CART ')) {
+    const v = raw.split(/\s+/).slice(1).map(Number);
+    const st = Robj.states[v[0]];
+    if (st) {
+      st.cart = {
+        x: v[1], y: v[2], progress: v[3], best: v[4], atk: v[5], def: v[6], finished: v[7],
+        atkTeam: v[8] ?? 0, half: v[9] ?? 0, slowT: v[10] ?? 0
+      };
+    }
+    return true;
+  }
+  if (raw.startsWith('REPAIR ')) {
+    const [tick, actor, pad, elapsed, total] = raw.split(/\s+/).slice(1).map(Number);
+    const frame = Robj.states[tick];
+    if (frame && actor >= 0 && actor < 6 && pad >= 0 && pad <= 2 && elapsed > 0 && total > 0) {
+      (frame.repairs ||= []).push({ actor, pad, elapsed, total });
+    }
+    return true;
+  }
+  if (raw.startsWith('SITE ')) {
+    const v = raw.split(/\s+/).slice(1).map(Number);
+    const st = Robj.states[v[0]];
+    if (st) {
+      if (!st.sites) st.sites = {};
+      st.sites[v[1]] = { hp: v[2], ready: v[3], owner: v[4], defTeam: v[5], heading: v[6], generation: v[7] };
+    }
+    return true;
+  }
+  if (raw.startsWith('CROWN ')) {
+    const v = raw.split(/\s+/).slice(1).map(Number);
+    const st = Robj.states[v[0]];
+    if (st) {
+      st.crown = { x: v[1], y: v[2], holder: v[3], scores: [v[4], v[5], v[6]], hold: [v[7], v[8], v[9]] };
+      st.scoreA = v[4];
+      st.scoreB = v[5];
+      st.scoreC = v[6];
+    }
+    return true;
+  }
+  if (raw.startsWith('MORTAR ')) {
+    const v = raw.split(/\s+/).slice(1).map(Number);
+    const st = Robj.states[v[0]];
+    if (st) st.mortar = { state: v[1], hp: v[2], cdLeft: v[3], owner: v[4], x: v[5], y: v[6], radius: v[7] };
+    return true;
+  }
+  if (raw.startsWith('BOOST ')) {
+    const v = raw.split(/\s+/).slice(1).map(Number);
+    const st = Robj.states[v[0]];
+    if (st) st.boost = { on: v[1], timer: v[2], x: v[3], y: v[4] };
+    return true;
+  }
+  if (raw.startsWith('NOTICE ')) {
+    const v = raw.split(/\s+/).slice(1).map(Number);
+    const nt = { tick: v[0], phase: v[1], x: v[2], y: v[3], radius: v[4], who: v[5] };
+    if (nt.phase === 1) {
+      Robj.mortarSalvos.push({ fireTick: nt.tick, x: nt.x, y: nt.y, radius: nt.radius || 25000, who: nt.who });
+      for (let dt = 0; dt <= 60; dt++) {
+        const tk = nt.tick + dt;
+        if (!Robj.noticesByT.has(tk)) Robj.noticesByT.set(tk, []);
+        Robj.noticesByT.get(tk).push(nt);
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
 function parseReplayText(text) {
   const lines = text.split(/\r?\n/);
   let steps = 3600, seed = '1', map = null;
+  let halfTick = 0;
+  let halfSwapMeta = null;
+  let payloadResult = null;
+  let crownResult = null;
+  const halfPlayers = [{}, {}];
   const players = [];
   const states = [];
   const projsByT = new Map();
+  const noticesByT = new Map();
+  const mortarSalvos = [];
   const events = [];
   const killEvents = [];
   const evByT = new Map();
   const statLines = [];
   const teamStatLines = [];
   const details = createReplayDetails();
+  const tmpR = { states, noticesByT, mortarSalvos };
 
   for (const raw of lines) {
     if (!raw) continue;
     if (raw.startsWith('STEPS ')) steps = parseInt(raw.slice(6), 10) || 3600;
-    else if (raw.startsWith('SEED ')) seed = raw.slice(5).trim();
-    else if (raw.startsWith('MAP_JSON ')) map = JSON.parse(raw.slice(9));
+    else if (raw.startsWith('HALF_SWAP ')) {
+      const v = raw.split(/\s+/).slice(1).map(Number);
+      halfTick = v[0] || 0;
+      halfSwapMeta = { tick: v[0] || 0, bestA: v[1] || 0, finA: v[2] ?? -1, scoreB: v[3] || 0 };
+    } else if (raw.startsWith('HALF_PLAYER ')) {
+      const v = raw.split(/\s+/).slice(1).map(Number);
+      const h = v[0], slot = v[1];
+      if ((h === 0 || h === 1) && slot >= 0 && slot < 6) {
+        halfPlayers[h][slot] = { body: v[2], main: v[3], sub: v[4], move: v[5], def: v[6], ult: v[7] };
+      }
+    } else if (raw.startsWith('PAYLOAD_RESULT ')) {
+      const v = raw.split(/\s+/).slice(1).map(Number);
+      payloadResult = {
+        winner: v[0], bestA: v[1], finA: v[2], scoreA: v[3],
+        bestB: v[4], finB: v[5], scoreB: v[6], halfTick: v[7] || halfTick
+      };
+      if (v[7]) halfTick = v[7];
+    } else if (raw.startsWith('CROWN_RESULT ')) {
+      const v = raw.split(/\s+/).slice(1).map(Number);
+      crownResult = { winner: v[0], ranks: [v[1], v[2], v[3]] };
+    } else if (applyExtLineToReplay(tmpR, raw)) {
+      continue;
+    } else if (raw.startsWith('SEED ')) seed = raw.slice(5).trim();
+    else if (raw.startsWith('MAP_JSON ')) {
+      map = JSON.parse(raw.slice(9));
+      if (map && map.items && !Array.isArray(map.items)) {
+        map.items = map.mode === 'crown' ? [] : [
+          { kind: 0, x: map.items.hp[0], y: map.items.hp[1], r: map.items.r },
+          { kind: 1, x: map.items.sp[0], y: map.items.sp[1], r: map.items.r },
+        ];
+      }
+    }
     else if (raw.startsWith('TEAM_NAMES ')) {
       const names = JSON.parse(raw.slice(11));
       if (Array.isArray(names)) players.teamNames = names.map(teamName);
@@ -2263,13 +2524,13 @@ function parseReplayText(text) {
     else if (raw.startsWith('PLAYER ')) {
       const p = raw.split(/\s+/);
       const idx = parseInt(p[1], 10);
-      const team = p[2] === 'A' ? 0 : 1;
+      const team = p[2] === 'A' ? 0 : (p[2] === 'B' ? 1 : 2);
       const name = p.slice(10).join(' ') || `${p[2]}${p[3]}`;
       players[idx] = {
         idx, team, seat: parseInt(p[3], 10),
         body: parseInt(p[4], 10), main: parseInt(p[5], 10), sub: parseInt(p[6], 10),
         move: parseInt(p[7], 10), def: parseInt(p[8], 10), ult: parseInt(p[9], 10),
-        name, label: `${p[2]}${p[3]} ${name.slice(0, 7)}`
+        name, label: `${p[2]}${p[3]} ${name.length > 10 ? name.slice(0, 9) + '…' : name}`
       };
     } else if (raw.startsWith('S ')) {
       const parts = raw.split(' | ');
@@ -2289,7 +2550,7 @@ function parseReplayText(text) {
         });
       }
       states[t] = {
-        t, scoreA: hdr[1], scoreB: hdr[2], zoneOwner: hdr[3], zoneProg: hdr[4],
+        t, scoreA: hdr[1], scoreB: hdr[2], scoreC: 0, zoneOwner: hdr[3], zoneProg: hdr[4],
         hpOn: hdr[5], hpTmr: hdr[6], spOn: hdr[7], spTmr: hdr[8], units
       };
     } else if (raw.startsWith('P ')) {
@@ -2302,6 +2563,9 @@ function parseReplayText(text) {
       const ev = { t: parseInt(p[1], 10), kind: p[2], a: Number(p[3]), b: Number(p[4]), c: Number(p[5]), d: Number(p[6]) };
       events.push(ev);
       if (ev.kind === 'kill') killEvents.push(ev);
+      if (ev.kind === 'mwarn') {
+        mortarSalvos.push({ fireTick: ev.t, x: ev.b, y: ev.c, radius: ev.d || 25000, who: ev.a });
+      }
       if (!evByT.has(ev.t)) evByT.set(ev.t, []);
       evByT.get(ev.t).push(ev);
     } else if (raw.startsWith('STAT ')) {
@@ -2313,11 +2577,19 @@ function parseReplayText(text) {
     }
   }
   const n = states.length - 1;
+  if (map && map.mode === 'payload' && !players[5]) {
+    players[5] = { idx: 5, team: 1, seat: 3, disabled: true, body: 1, main: 0, sub: 0, move: 0, def: 0, ult: 0, name: '禁用席位', label: '禁用' };
+  }
   const highlights = detectHighlights(events, states, n);
   const stats = parseStatLines(statLines);
   const teamStats = parseTeamStatLines(teamStatLines);
   details.commands.sort((a, b) => a.submit - b.submit || a.execute - b.execute || a.slot - b.slot);
-  return { steps, seed, map, players, states, n, projsByT, events, killEvents, evByT, highlights, stats, teamStats, ...details };
+  return {
+    mode: map?.mode || 'classic',
+    steps, seed, map, players, states, n, projsByT, noticesByT, mortarSalvos,
+    halfTick, halfSwapMeta, halfPlayers, payloadResult, crownResult,
+    events, killEvents, evByT, highlights, stats, teamStats, ...details
+  };
 }
 
 function distToSeg2D(px, pz, x0, z0, x1, z1) {
@@ -2960,7 +3232,12 @@ function updateCamera(st, tau, dtReal, camOverride) {
   const desiredPos = _desiredPos;
   const desiredTarget = _desiredTarget;
 
-  if (activeReplayMeta) {
+  if (payloadCinematic.active && payloadCinematic.kind === 'cake_smash' && activeModeHandle?.goalCake && mode !== 'free' && (payloadCinematic.liveEnd || !mode.startsWith('follow'))) {
+    const gk = activeModeHandle.goalCake;
+    const sweep = payloadCinematic.elapsed * 0.25;
+    desiredTarget.set(gk.x, 0.85, gk.z);
+    desiredPos.set(gk.x + Math.sin(sweep) * 5.2, 8.8, gk.z + 11.2);
+  } else if (activeReplayMeta) {
     const rc = computeReplayCamera(st, tau, activeReplayMeta);
     desiredTarget.set(rc.tx, rc.ty, rc.tz);
     desiredPos.set(rc.px, rc.py, rc.pz);
@@ -3039,24 +3316,69 @@ const DEF_SLOT_CDS = [320, 480, 600];
 
 const cards = [[], []];
 function buildRosterUI() {
-  for (const tm of [0, 1]) {
-    $(tm ? 'nameB' : 'nameA').textContent = (tm ? '红方 ' : '蓝方 ') + boardNames(R.players, tm).team;
-    const root = $(tm === 0 ? 'rosterA' : 'rosterB');
+  const mode = (R?.map?.mode) || 'classic';
+  const isCrown = mode === 'crown';
+  const isPayload = mode === 'payload';
+  const topbar = $('topbar');
+  if (topbar) {
+    topbar.classList.toggle('mode-crown', isCrown);
+    topbar.classList.toggle('mode-payload', isPayload);
+  }
+  const killbar = $('killbar');
+  if (killbar) {
+    killbar.classList.toggle('mode-crown', isCrown);
+    killbar.classList.toggle('mode-payload', isPayload);
+  }
+  if (isCrown) {
+    $('nameA').textContent = '蓝队 ' + (R.teamNames?.[0] || R.players.teamNames?.[0] || 'A');
+    $('nameB').textContent = '红队 ' + (R.teamNames?.[1] || R.players.teamNames?.[1] || 'B');
+    if ($('nameC')) $('nameC').textContent = '绿队 ' + (R.teamNames?.[2] || R.players.teamNames?.[2] || 'C');
+  } else if (isPayload) {
+    const blueName = R.payloadHalf === 1
+      ? (R.teamNames?.[1] || boardNames(R.players, 1).team)
+      : (R.teamNames?.[0] || boardNames(R.players, 0).team);
+    const redName = R.payloadHalf === 1
+      ? (R.teamNames?.[0] || boardNames(R.players, 0).team)
+      : (R.teamNames?.[1] || boardNames(R.players, 1).team);
+    $('nameA').textContent = '蓝方 ' + blueName;
+    $('nameB').textContent = '红方 ' + redName;
+  } else {
+    $('nameA').textContent = '蓝方 ' + (R.teamNames?.[0] || boardNames(R.players, 0).team);
+    $('nameB').textContent = '红方 ' + (R.teamNames?.[1] || boardNames(R.players, 1).team);
+  }
+  const zsEl = $('zoneScoreRow');
+  if (zsEl) {
+    zsEl.style.display = isCrown ? 'none' : '';
+    if (mode === 'classic') {
+      zsEl.innerHTML = '占点 <b id="zoneScoreA">0</b> : <b id="zoneScoreB">0</b>';
+    } else if (isPayload) {
+      zsEl.textContent = '防守击杀分';
+    }
+  }
+  const tTags = ['A', 'B', 'C'];
+  for (const sideIdx of [0, 1]) {
+    const root = $(sideIdx === 0 ? 'rosterA' : 'rosterB');
     root.innerHTML = '';
-    cards[tm] = [];
+    cards[sideIdx] = [];
     for (let k = 0; k < 3; k++) {
-      const p = tm * 3 + k;
+      const p = sideIdx * 3 + k;
       const pl = R.players[p];
+      if (!pl || pl.disabled) {
+        cards[sideIdx].push(null);
+        continue;
+      }
+      const tm = pl.team ?? (p < 3 ? 0 : 1);
+      const seatLabel = `${tTags[tm] || 'A'}${pl.seat || (k + 1)}`;
       const div = document.createElement('div');
       div.className = 'ucard';
       div.innerHTML = `
         <div class="row1">
-          <span class="nm"><span style="color:${TEAM_GLOW[tm]}">${tm === 0 ? 'A' : 'B'}${k + 1}</span> ${escHtml(pl.name)}</span>
+          <span class="nm"><span style="color:${TEAM_GLOW[tm] || TEAM_GLOW[0]}">${seatLabel}</span> ${escHtml(pl.name)}</span>
           <span class="kda">0/0/0</span>
           <span class="tag">${BODY_NAMES[pl.body]}·${WEP_NAMES[pl.main]}</span>
         </div>
         <div class="bars">
-          <div class="bwrap"><div class="hp" style="width:100%"></div><div class="sh" style="width:0%"></div></div>
+          <div class="bwrap"><div class="hp" style="width:100%;background:${TEAM_GLOW[tm] || TEAM_GLOW[0]}"></div><div class="sh" style="width:0%"></div></div>
           <div class="bwrap"><div class="sp" style="width:0%"></div></div>
         </div>
         <div class="meta"><span class="hpTxt">100/100</span><span class="spTxt">SP 0 · ${ULT_NAMES[pl.ult]}</span></div>
@@ -3073,7 +3395,7 @@ function buildRosterUI() {
       const cdEls = Array.from(div.querySelectorAll('.cdslot')).map((el) => ({
         el, mask: el.querySelector('.cdmask'), val: el.querySelector('.cdval')
       }));
-      cards[tm].push({
+      cards[sideIdx].push({
         div, hp: div.querySelector('.hp'), sh: div.querySelector('.sh'), sp: div.querySelector('.sp'),
         hpTxt: div.querySelector('.hpTxt'), spTxt: div.querySelector('.spTxt'), kda: div.querySelector('.kda'), cdEls
       });
@@ -3094,52 +3416,157 @@ function updateUI(st, tau) {
     mobileCtrl?.updateHud(isSpec ? null : R.players[liveState.humanSlot], isSpec ? null : st.units[liveState.humanSlot], isSpec);
   }
 
-  $('scoreA').textContent = st.scoreA;
-  $('scoreB').textContent = st.scoreB;
-  let kScoreA = 0, kScoreB = 0;
-  for (const ev of (R.killEvents || R.events)) {
-    if (ev.t > ti) { if (R.killEvents) break; continue; }
-    if (ev.kind !== 'kill') continue;
-    const tm = ev.a >= 0 ? (ev.a < 3 ? 0 : 1) : (ev.b < 3 ? 1 : 0);
-    if (tm === 0) kScoreA += ev.d || 0;
-    else kScoreB += ev.d || 0;
+  const mode = (R.map?.mode) || 'classic';
+  const rawSt = R.states[ti] || st;
+  if (mode === 'crown') {
+    const sc = rawSt?.crown?.scores || [st.scoreA, st.scoreB, st.scoreC || 0];
+    $('scoreA').textContent = sc[0];
+    $('scoreB').textContent = sc[1];
+    if ($('scoreC')) $('scoreC').textContent = sc[2];
+    const hold = rawSt?.crown?.hold || [0, 0, 0];
+    if ($('crownHolds')) {
+      $('crownHolds').innerHTML = `<span class="ka">蓝持冠 ${(hold[0] / 20).toFixed(1)}s</span><span>·</span><span class="kb">红持冠 ${(hold[1] / 20).toFixed(1)}s</span><span>·</span><span class="kc">绿持冠 ${(hold[2] / 20).toFixed(1)}s</span>`;
+    }
+    const holder = rawSt?.crown?.holder ?? -1;
+    if (holder >= 0 && R.players[holder]) {
+      const htm = R.players[holder].team ?? 0;
+      $('zoneDot').style.background = TEAM_GLOW[htm] || '#facc15';
+      $('zoneTxt').textContent = `👑 ${R.players[holder].name.slice(0, 8)} 持冠`;
+    } else {
+      $('zoneDot').style.background = '#facc15';
+      $('zoneTxt').textContent = '👑 皇冠无主';
+    }
+  } else if (mode === 'payload') {
+    const cart = rawSt?.cart;
+    const isH2 = (R.payloadHalf === 1) || (cart?.half === 1) || (R.halfTick > 0 && ti >= R.halfTick);
+    const atkTm = isH2 ? 1 : 0;
+    let defScoreA = 0, defScoreB = 0, bestA = 0, finA = -1, bestB = 0, finB = -1;
+    if (R.payloadHalf === 0) {
+      defScoreA = 0;
+      defScoreB = rawSt?.scoreB ?? st.scoreB ?? 0;
+      bestA = cart ? Math.max(cart.best || 0, cart.progress || 0) : 0;
+      finA = cart?.finished ?? -1;
+      bestB = 0;
+      finB = -1;
+    } else if (R.payloadHalf === 1) {
+      defScoreA = rawSt?.scoreB ?? st.scoreB ?? 0;
+      defScoreB = R.half0Meta?.defScore ?? 0;
+      bestA = R.half0Meta?.best ?? 0;
+      finA = R.half0Meta?.finished ?? -1;
+      bestB = cart ? Math.max(cart.best || 0, cart.progress || 0) : 0;
+      finB = cart?.finished ?? -1;
+    } else {
+      defScoreA = rawSt?.scoreA ?? st.scoreA ?? 0;
+      defScoreB = isH2 ? (R.halfSwapMeta?.scoreB ?? rawSt?.scoreB ?? st.scoreB ?? 0) : (rawSt?.scoreB ?? st.scoreB ?? 0);
+      bestA = isH2 ? (R.halfSwapMeta?.bestA ?? R.payloadResult?.bestA ?? 0) : (cart ? Math.max(cart.best || 0, cart.progress || 0) : 0);
+      finA = isH2 ? (R.halfSwapMeta?.finA ?? R.payloadResult?.finA ?? -1) : (cart?.finished ?? -1);
+      bestB = isH2 ? (cart ? Math.max(cart.best || 0, cart.progress || 0) : 0) : 0;
+      finB = isH2 ? (cart?.finished ?? -1) : -1;
+    }
+    // 顶部大计分板显示两队防守击杀分（与 S2 计分板一致）
+    $('scoreA').textContent = defScoreA;
+    $('scoreB').textContent = defScoreB;
+    const subEl = $('zoneScoreRow');
+    if (subEl) subEl.textContent = '防守击杀分';
+    const rA = $('roleA'), rB = $('roleB');
+    if (rA && rB) {
+      rA.textContent = atkTm === 0 ? '攻' : '守';
+      rA.className = `role-tag ${atkTm === 0 ? 'atk' : 'def'}`;
+      rB.textContent = atkTm === 1 ? '攻' : '守';
+      rB.className = `role-tag ${atkTm === 1 ? 'atk' : 'def'}`;
+    }
+    // 下方两条独立栏分别显示蓝方与红方的推车峰值进度
+    const pctA = clamp((bestA / 1600) * 100, 0, 100);
+    const pctB = clamp((bestB / 1600) * 100, 0, 100);
+    if ($('pcolA')) $('pcolA').classList.toggle('active-a', atkTm === 0);
+    if ($('pcolB')) $('pcolB').classList.toggle('active-b', atkTm === 1);
+    if ($('cartFillA')) $('cartFillA').style.width = `${pctA.toFixed(2)}%`;
+    if ($('cartFillB')) $('cartFillB').style.width = `${pctB.toFixed(2)}%`;
+    if ($('cartValA')) {
+      $('cartValA').textContent = bestA >= 1600 && finA >= 0
+        ? `1600 (${(finA / 20).toFixed(2)}s)`
+        : `${bestA} / 1600 (${Math.floor(pctA)}%)`;
+    }
+    if ($('cartValB')) {
+      $('cartValB').textContent = bestB >= 1600 && finB >= 0
+        ? `1600 (${(finB / 20).toFixed(2)}s)`
+        : `${bestB} / 1600 (${Math.floor(pctB)}%)`;
+    }
+    const diff = cart ? ((cart.atk || 0) - (cart.def || 0)) : 0;
+    const stTxt = (cart && cart.finished >= 0) ? '已到站!' : (diff >= 2 ? '全速推进' : diff === 1 ? '推进中' : diff < 0 ? '回退中' : '停滞');
+    if ($('payloadHalfLbl')) $('payloadHalfLbl').textContent = isH2 ? '下半场 红攻' : '上半场 蓝攻';
+    if ($('cartState')) {
+      $('cartState').textContent = (cart && cart.slowT > 0 && cart.finished < 0)
+        ? `${diff >= 2 ? '推进' : stTxt} · 减速30% ${(cart.slowT / 20).toFixed(1)}s`
+        : stTxt;
+    }
+    if (cart && cart.finished >= 0) {
+      $('zoneDot').style.background = '#facc15';
+      $('zoneTxt').textContent = '运载车已到站！';
+    } else if (diff >= 2) {
+      $('zoneDot').style.background = '#fde047';
+      $('zoneTxt').textContent = `全速推进 (${cart.atk}攻 vs ${cart.def}守)`;
+    } else if (diff === 1) {
+      $('zoneDot').style.background = TEAM_GLOW[atkTm];
+      $('zoneTxt').textContent = `推进中 (${cart.atk}攻 vs ${cart.def}守)`;
+    } else if (diff < 0) {
+      $('zoneDot').style.background = TEAM_GLOW[1 - atkTm];
+      $('zoneTxt').textContent = `缓慢回退 (${cart.atk}攻 vs ${cart.def}守)`;
+    } else {
+      $('zoneDot').style.background = '#94a3b8';
+      $('zoneTxt').textContent = cart?.slowT > 0 ? '停滞 · 炮击减速' : '运载车停滞';
+    }
+  } else {
+    $('scoreA').textContent = st.scoreA;
+    $('scoreB').textContent = st.scoreB;
+    let kScoreA = 0, kScoreB = 0;
+    for (const ev of (R.killEvents || R.events)) {
+      if (ev.t > ti) { if (R.killEvents) break; continue; }
+      if (ev.kind !== 'kill') continue;
+      const tm = ev.a >= 0 ? (ev.a < 3 ? 0 : 1) : (ev.b < 3 ? 1 : 0);
+      if (tm === 0) kScoreA += ev.d || 0;
+      else kScoreB += ev.d || 0;
+    }
+    if ($('zoneScoreRow')) {
+      $('zoneScoreRow').innerHTML = `占点 <b id="zoneScoreA">${Math.max(0, st.scoreA - kScoreA)}</b> : <b id="zoneScoreB">${Math.max(0, st.scoreB - kScoreB)}</b>`;
+    }
+    $('killScoreA').textContent = kScoreA;
+    $('killScoreB').textContent = kScoreB;
+    if (st.zoneOwner === 0) {
+      $('zoneDot').style.background = TEAM_GLOW[0];
+      $('zoneTxt').textContent = '蓝方占领中';
+      zoneRingMat.emissive.set(TEAM_GLOW[0]);
+      zoneFillMat.color.set(TEAM_GLOW[0]);
+    } else if (st.zoneOwner === 1) {
+      $('zoneDot').style.background = TEAM_GLOW[1];
+      $('zoneTxt').textContent = '红方占领中';
+      zoneRingMat.emissive.set(TEAM_GLOW[1]);
+      zoneFillMat.color.set(TEAM_GLOW[1]);
+    } else {
+      $('zoneDot').style.background = '#94a3b8';
+      $('zoneTxt').textContent = '占点中立';
+      zoneRingMat.emissive.set('#94a3b8');
+      zoneFillMat.color.set('#ffffff');
+    }
   }
-  $('zoneScoreA').textContent = Math.max(0, st.scoreA - kScoreA);
-  $('zoneScoreB').textContent = Math.max(0, st.scoreB - kScoreB);
-  $('killScoreA').textContent = kScoreA;
-  $('killScoreB').textContent = kScoreB;
   let ka = 0, kb = 0;
   for (let p = 0; p < 3; p++) ka += st.units[p].kills || 0;
   for (let p = 3; p < 6; p++) kb += st.units[p].kills || 0;
   $('killsA').textContent = ka;
   $('killsB').textContent = kb;
+  const isLiveClock = liveState.active || document.body.dataset.screen === 'live';
+  const clkTotal = (isLiveClock && R.steps > 0) ? Math.max(R.steps, R.n) : R.n;
   $('clkTick').textContent = ti;
-  $('clkMax').textContent = R.n;
-  $('clkBar').style.width = `${(100 * ti / Math.max(1, R.n)).toFixed(2)}%`;
+  $('clkMax').textContent = clkTotal;
+  $('clkBar').style.width = `${(100 * ti / Math.max(1, clkTotal)).toFixed(2)}%`;
   $('steplbl').textContent = `${ti} / ${R.n}`;
   if (document.activeElement !== $('seek')) $('seek').value = String(ti);
-
-  if (st.zoneOwner === 0) {
-    $('zoneDot').style.background = TEAM_GLOW[0];
-    $('zoneTxt').textContent = '蓝方占领中';
-    zoneRingMat.emissive.set(TEAM_GLOW[0]);
-    zoneFillMat.color.set(TEAM_GLOW[0]);
-  } else if (st.zoneOwner === 1) {
-    $('zoneDot').style.background = TEAM_GLOW[1];
-    $('zoneTxt').textContent = '红方占领中';
-    zoneRingMat.emissive.set(TEAM_GLOW[1]);
-    zoneFillMat.color.set(TEAM_GLOW[1]);
-  } else {
-    $('zoneDot').style.background = '#94a3b8';
-    $('zoneTxt').textContent = '占点中立';
-    zoneRingMat.emissive.set('#94a3b8');
-    zoneFillMat.color.set('#ffffff');
-  }
 
   for (let p = 0; p < 6; p++) {
     const u = st.units[p];
     const pl = R.players[p];
     const c = cards[p < 3 ? 0 : 1][p % 3];
+    if (!pl || pl.disabled || !c) continue;
     c.div.classList.toggle('dead', !u.alive);
     c.div.classList.toggle('focus', $('camSel').value === 'follow' + p || (liveState.active && liveState.humanSlot === p));
     const hpPct = u.alive ? clamp((u.hp / Math.max(1, u.max_hp)) * 100, 0, 100) : 0;
@@ -3205,25 +3632,33 @@ function updateUI(st, tau) {
     lastFeedKey = feedKey;
     const feed = $('feed');
     feed.innerHTML = '';
+    const feedPlayerHtml = (slot) => {
+      if (slot < 0 || !R.players[slot]) return '<span class="fn sys">系统</span>';
+      const pl = R.players[slot];
+      const tm = pl.team ?? (slot < 3 ? 0 : 1);
+      return `<span class="fn t${tm}">${escHtml(pl.label)}</span>`;
+    };
     for (const e of recent) {
       const div = document.createElement('div');
-      let cls = '', txt = '';
+      let cls = '', html = '';
       if (e.kind === 'kill') {
         cls = 'kill';
-        const kn = e.a >= 0 ? R.players[e.a].label : '系统';
-        txt = `[${e.t}] ${kn} 击杀 ${R.players[e.b].label} (+${e.d}分)`;
+        const pts = e.d > 0 ? `<span class="fpts">+${e.d}</span>` : '';
+        html = `${feedPlayerHtml(e.a)} <span class="fop">⚔</span> ${feedPlayerHtml(e.b)}${pts}`;
       } else if (e.kind === 'wiped') {
         cls = 'kill';
-        txt = `[${e.t}] ${e.a === 0 ? '蓝方' : '红方'} 团灭！全队 +15 SP`;
+        const tCls = e.a === 0 ? 't0' : (e.a === 1 ? 't1' : 't2');
+        const tLbl = e.a === 0 ? '蓝方' : (e.a === 1 ? '红方' : '绿方');
+        html = `<span class="fn ${tCls}">${tLbl}</span> 团灭 <span class="fpts">+15 SP</span>`;
       } else if (e.kind === 'item') {
         cls = 'item';
-        txt = `[${e.t}] ${R.players[e.a].label} 拾取 ${e.b === 0 ? '生命道具' : '充能道具'}`;
+        html = `${feedPlayerHtml(e.a)} <span class="fop">${e.b === 0 ? '♥ 生命' : '⚡ 充能'}</span>`;
       } else if (e.kind === 'ult') {
         cls = 'ult';
-        txt = `[${e.t}] ${R.players[e.a].label} 释放大招【${ULT_NAMES[e.b]}】`;
+        html = `${feedPlayerHtml(e.a)} <span class="fop">★</span> <span class="fult">${escHtml(ULT_NAMES[e.b] || '大招')}</span>`;
       }
       div.className = 'fitem ' + cls;
-      div.textContent = txt;
+      div.innerHTML = html;
       feed.appendChild(div);
     }
   }
@@ -3305,6 +3740,19 @@ function renderAt(tau, camOverride = null, dtReal = 0.016, audioRate = 0) {
   const st = interpState(tau);
   const ti = clamp(Math.floor(tau), 0, R.n);
   const frac = tau - ti;
+  const viewSlotPre = currentViewSlot();
+  const rawStPre = R.states[ti];
+  const hiddenMaskPre = [false, false, false, false, false, false];
+  for (let p = 0; p < 6; p++) {
+    hiddenMaskPre[p] = isUnitHiddenFromSlot(R, st, rawStPre, p, viewSlotPre, ti);
+  }
+  if (activeModeHandle && R && R.states) {
+    const notices = (R.noticesByT && R.noticesByT.get(ti)) || [];
+    const cakeSmashAge = (payloadCinematic.active && payloadCinematic.kind === 'cake_smash')
+      ? payloadCinematic.elapsed
+      : (payloadCinematic.liveEndDone ? 2.1 : undefined);
+    activeModePlugin.updateModeLayer(activeModeHandle, st, notices, { tau, ti, R, rawState: rawStPre, cakeSmashAge, hiddenSlots: hiddenMaskPre });
+  }
 
   if (waterTex1 && waterTex1._clones) {
     for (const t of waterTex1._clones) { t.offset.x = (tau * 0.008) % 1; t.offset.y = (tau * 0.005) % 1; }
@@ -3368,17 +3816,30 @@ function renderAt(tau, camOverride = null, dtReal = 0.016, audioRate = 0) {
   }
 
   const viewSlot = currentViewSlot();
+  const renderMode = (R.map?.mode) || 'classic';
+  const rawStNow = R.states[ti];
+  const hiddenMask = [false, false, false, false, false, false];
   for (let p = 0; p < 6; p++) {
     const u = st.units[p], uo = unitObjs[p];
     const pl = R.players[p];
+    if (!pl || pl.disabled || (renderMode === 'payload' && p === 5)) {
+      uo.grp.visible = false;
+      uo.sp.visible = false;
+      laserMeshes[p].visible = false;
+      continue;
+    }
     const x = wx(u.x), z = wz(u.y);
     uo.grp.position.set(x, 0, z);
     uo.grp.rotation.y = -mdegToRad(u.dir);
 
     const isStun = (u.flags & 1) !== 0;
-    const isStealth = (u.flags & 32) !== 0;
-    // 单角色主视角：完全隐藏敌方隐匿单位（模型/血条/名称/标记），友方隐匿保持半透明
-    const hideStealth = isStealth && !!u.alive && viewSlot >= 0 && (p < 3) !== (viewSlot < 3);
+    const isSkillStealth = (u.flags & 32) !== 0;
+    const bushInfo = getBushStealthInfo(R, st, rawStNow, p, ti);
+    const isBushStealth = bushInfo.bushHidden;
+    const isStealth = isSkillStealth || isBushStealth;
+    // 单角色主视角：完全隐藏敌方隐匿/草丛隐身单位（同草丛或持冠可见），观战/友方视角保持半透明
+    const hideStealth = isUnitHiddenFromSlot(R, st, rawStNow, p, viewSlot, ti);
+    hiddenMask[p] = hideStealth;
     uo.grp.visible = !hideStealth;
     uo.sp.visible = !hideStealth && !demoHideUnitHud;
     const isInvuln = (u.flags & 64) !== 0;
@@ -3394,10 +3855,10 @@ function renderAt(tau, camOverride = null, dtReal = 0.016, audioRate = 0) {
     uo.voxHolder.visible = !!u.alive;
     uo.arrow.visible = !!u.alive && !isStealth;
     uo.deadPillar.visible = !u.alive;
-    uo.bodyMat.opacity = isStealth ? 0.15 : 0.92;
+    uo.bodyMat.opacity = isSkillStealth ? 0.15 : (isBushStealth ? 0.24 : 0.92);
     for (const m of uo.voxMats) {
       m.transparent = isStealth;
-      m.opacity = isStealth ? 0.16 : 1.0;
+      m.opacity = isSkillStealth ? 0.16 : (isBushStealth ? 0.26 : 1.0);
     }
 
     // 除法杖外的主武器小技能强化状态统一冒红光
@@ -3556,7 +4017,7 @@ function renderAt(tau, camOverride = null, dtReal = 0.016, audioRate = 0) {
       lm.visible = false;
     }
 
-    drawUnitHud(uo, R.players[p], u);
+    drawUnitHud(uo, R.players[p], u, isBushStealth);
     uo.sp.position.set(x, u.alive ? uo.voxTopY + 0.35 : 1.85, z);
     uo.sp.scale.set(2.3, 0.86, 1);
   }
@@ -3733,11 +4194,35 @@ function playFrameAudio(tick, listener) {
         break;
       }
       case 'wiped': play('wiped', audioPoint(R.map.zone, null, 1 - a)); break;
-      case 'item': play(b === 0 ? 'itemHp' : 'itemSp', atUnit(a)); break;
+      case 'item':
+        if (b === 2) { play('itemSp', atUnit(a)); play('haste', atUnit(a)); }
+        else play(b === 0 ? 'itemHp' : 'itemSp', atUnit(a));
+        break;
       case 'score':
         scored = true;
         zone(a);
         break;
+      case 'mfire': {
+        const mp = R.map?.crown?.mortar;
+        play('mortarFire', mp ? audioPoint({ x: mp[0], y: mp[1] }, a) : atUnit(a));
+        break;
+      }
+      case 'mburst':
+        play('mortarBlast', audioPoint({ x: b, y: c }, a));
+        break;
+    }
+  }
+
+  if ((R.map?.mode || 'classic') === 'payload' && R.mortarSalvos?.length) {
+    const flight = R.map?.payload?.mortar_spec?.flight || 60;
+    const mp = R.map?.payload?.mortar;
+    for (const sv of R.mortarSalvos) {
+      if (sv.fireTick === tick - 1) {
+        play('mortarFire', mp ? audioPoint({ x: mp[0], y: mp[1] }, sv.who) : audioPoint({ x: sv.x, y: sv.y }, sv.who));
+      }
+      if (sv.fireTick + flight === tick - 1) {
+        play('mortarBlast', audioPoint({ x: sv.x, y: sv.y }, sv.who));
+      }
     }
   }
 
@@ -3901,7 +4386,8 @@ const liveState = {
   comfortTurnCount: 0,
   snapCamOnce: false,
   targetHudEnabled: true,
-  pcSniperMode: 'hold',
+  pcSniperMode: 'toggle',
+  pcMortarMode: 'toggle',
   pcSniperHold: null,
   pcPendingSniperEarly: null,
   lastUnlockWall: 0,
@@ -4108,8 +4594,10 @@ async function loadReplayText(text, autoPlay = true, round = null) {
   }
   cancelRoundEndAutoNext();
   closeStatsModal();
+  clearActiveStatsContext();
   endDraftIntro();
   stopReplayClip(false);
+  resetPayloadCinematic(true);
   replayClip.triggered.clear();
   applyLiveRenderQuality(false);
   lastUiKey = '';
@@ -4266,6 +4754,7 @@ $('draftSkip').addEventListener('click', (event) => {
 
 const camFwdVec = new THREE.Vector3();
 function getMoveFromKeys() {
+  if (facilityCtrl?.isHoldingRebuild()) return { moving: false, moveDir: 0 };
   if (liveState.touchMode && mobileCtrl) {
     const tm = mobileCtrl.getMoveInput();
     if (tm.moving) return tm;
@@ -4367,6 +4856,7 @@ function syncLiveAim(force = false) {
 
 function isActionObviouslyOnCooldown(action) {
   if (!R || !R.states.length || !action || action.kind < 2) return false;
+  if (action.kind === 9 || action.kind === 10) return false;
   const st = R.states[R.n];
   const me = st?.units[liveState.humanSlot];
   const pl = R.players[liveState.humanSlot];
@@ -4421,11 +4911,12 @@ function computeAimMdeg() {
 function pickAllyNearestAim(maxDist) {
   const st = R.states[R.n];
   const me = st.units[liveState.humanSlot];
-  const myTeam = liveState.humanSlot < 3 ? 0 : 1;
+  const myTeam = R.players[liveState.humanSlot]?.team ?? (liveState.humanSlot < 3 ? 0 : 1);
   let best = liveState.humanSlot, bestD2 = Infinity;
-  for (let p = myTeam * 3; p < myTeam * 3 + 3; p++) {
+  for (let p = 0; p < 6; p++) {
+    const pl = R.players[p];
     const u = st.units[p];
-    if (!u || !u.alive) continue;
+    if (!pl || pl.disabled || pl.team !== myTeam || !u || !u.alive) continue;
     const dxu = u.x - me.x, dyu = u.y - me.y;
     if (dxu * dxu + dyu * dyu > maxDist * maxDist) continue;
     const d2a = (u.x - liveState.aimX) ** 2 + (u.y - liveState.aimY) ** 2;
@@ -4437,27 +4928,31 @@ function pickAllyNearestAim(maxDist) {
 function pickEnemyNearestAim(maxDist) {
   const st = R.states[R.n];
   const me = st.units[liveState.humanSlot];
-  const oppTeam = liveState.humanSlot < 3 ? 1 : 0;
-  let best = -1, bestD2 = Infinity;
-  for (let p = oppTeam * 3; p < oppTeam * 3 + 3; p++) {
+  const myTeam = R.players[liveState.humanSlot]?.team ?? (liveState.humanSlot < 3 ? 0 : 1);
+  let best = -1, fallback = -1, bestD2 = Infinity;
+  for (let p = 0; p < 6; p++) {
+    const pl = R.players[p];
     const u = st.units[p];
-    if (!u || !u.alive || (u.flags & 32) !== 0) continue;
+    if (!pl || pl.disabled || pl.team === myTeam) continue;
+    if (fallback < 0) fallback = p;
+    if (!u || !u.alive || isUnitHiddenFromSlot(R, st, st, p, liveState.humanSlot, R.n)) continue;
     const dxu = u.x - me.x, dyu = u.y - me.y;
     if (dxu * dxu + dyu * dyu > maxDist * maxDist) continue;
     const d2a = (u.x - liveState.aimX) ** 2 + (u.y - liveState.aimY) ** 2;
     if (d2a < bestD2) { bestD2 = d2a; best = p; }
   }
-  return best >= 0 ? best : (oppTeam * 3);
+  return best >= 0 ? best : (fallback >= 0 ? fallback : 0);
 }
 
 function pickEnemyNearestAimStrict(maxDist) {
   const st = R.states[R.n];
   const me = st.units[liveState.humanSlot];
-  const oppTeam = liveState.humanSlot < 3 ? 1 : 0;
+  const myTeam = R.players[liveState.humanSlot]?.team ?? (liveState.humanSlot < 3 ? 0 : 1);
   let best = -1, bestD2 = Infinity;
-  for (let p = oppTeam * 3; p < oppTeam * 3 + 3; p++) {
+  for (let p = 0; p < 6; p++) {
+    const pl = R.players[p];
     const u = st.units[p];
-    if (!u || !u.alive || (u.flags & 32) !== 0) continue;
+    if (!pl || pl.disabled || pl.team === myTeam || !u || !u.alive || isUnitHiddenFromSlot(R, st, st, p, liveState.humanSlot, R.n)) continue;
     const dxu = u.x - me.x, dyu = u.y - me.y;
     if (dxu * dxu + dyu * dyu > maxDist * maxDist) continue;
     const d2a = (u.x - liveState.aimX) ** 2 + (u.y - liveState.aimY) ** 2;
@@ -4499,7 +4994,7 @@ function getUnitTargetStatus(st, cfg, slot) {
   const u = st?.units?.[slot];
   if (!me || !u) return { ok: false, reason: '无效', distM: 0 };
   if (!u.alive) return { ok: false, reason: '已阵亡', distM: 0 };
-  if (cfg.mode === 'enemy' && (u.flags & 32) !== 0) return { ok: false, reason: '隐匿中', distM: 0 };
+  if (cfg.mode === 'enemy' && isUnitHiddenFromSlot(R, st, st, slot, liveState.humanSlot, R.n)) return { ok: false, reason: '隐匿中', distM: 0 };
   const distM = Math.hypot(u.x - me.x, u.y - me.y) / SCALE;
   if ((u.x - me.x) ** 2 + (u.y - me.y) ** 2 > cfg.maxDist * cfg.maxDist) {
     return { ok: false, reason: `${distM.toFixed(1)}m 超距`, distM };
@@ -4508,9 +5003,14 @@ function getUnitTargetStatus(st, cfg, slot) {
 }
 
 function getTargetCandidateSlots(cfg) {
-  const myTeam = liveState.humanSlot < 3 ? 0 : 1;
-  const start = (cfg.mode === 'enemy' ? (1 - myTeam) : myTeam) * 3;
-  return [start, start + 1, start + 2];
+  const myTeam = R.players[liveState.humanSlot]?.team ?? (liveState.humanSlot < 3 ? 0 : 1);
+  const out = [];
+  for (let p = 0; p < 6; p++) {
+    const pl = R.players[p];
+    if (!pl || pl.disabled) continue;
+    if (cfg.mode === 'enemy' ? pl.team !== myTeam : pl.team === myTeam) out.push(p);
+  }
+  return out;
 }
 
 function cancelTargetPreview() {
@@ -4631,7 +5131,9 @@ function renderTargetPickerBar(st, cfg, activeSlot) {
     const hpEl = hd.children[1];
     const sub = card.children[1];
     const tag = `${slot < 3 ? 'A' : 'B'}${(slot % 3) + 1}`;
-    nm.textContent = `[${idx + 1}] ${tag} ${(pl?.name || '').slice(0, 7)}`;
+    const rawNm = pl?.name || '';
+    const shortNm = rawNm.length > 10 ? rawNm.slice(0, 9) + '…' : rawNm;
+    nm.textContent = `[${idx + 1}] ${tag} ${shortNm}`;
     hpEl.textContent = u?.alive ? `${hpPct}%` : '阵亡';
     sub.textContent = stInfo.ok ? `可释放 · ${stInfo.reason}` : `不可用 (${stInfo.reason})`;
   });
@@ -4863,7 +5365,7 @@ function releaseTargetPreview(code) {
     if (slot < 0 || !st?.units?.[slot]) return false;
     const u = st.units[slot];
     if (!u.alive) return false;
-    if (cfg.mode === 'enemy' && (u.flags & 32) !== 0) return false;
+    if (cfg.mode === 'enemy' && isUnitHiddenFromSlot(R, st, st, slot, liveState.humanSlot, R.n)) return false;
     return true;
   };
   if (cfg.mode === 'enemy') {
@@ -4908,6 +5410,7 @@ function ingestLivePayload(d, now) {
         advanced = true;
       }
       R.projsByT.set(st.t, parseProjLines(fr.projLines));
+      for (const ex of (fr.extLines || [])) applyExtLineToReplay(R, ex);
     }
   } else if (d.stateLine) {
     const st = parseSingleState(d.stateLine);
@@ -4917,11 +5420,19 @@ function ingestLivePayload(d, now) {
       advanced = true;
     }
     R.projsByT.set(st.t, parseProjLines(d.projLines));
+    for (const ex of (d.extLines || [])) applyExtLineToReplay(R, ex);
   }
   if (advanced) {
     $('seek').max = String(R.n);
     liveState.serverTick = Math.max(liveState.serverTick, R.n);
     liveState.lastTickWall = now;
+    const latestSt = R.states[R.n];
+    if (normalizeMode(R.mode || R.map?.mode || 'classic') === 'payload' && latestSt?.cart &&
+        (latestSt.cart.progress >= 1600 || latestSt.cart.finished >= 0) &&
+        !payloadCinematic.triggered.has('live_cake')) {
+      payloadCinematic.triggered.add('live_cake');
+      startLivePayloadCakeSmash(R.n, R.payloadHalf === 1 ? 1 : 0);
+    }
   } else if (typeof d.t === 'number' && d.t > liveState.serverTick) {
     liveState.serverTick = d.t;
     liveState.lastTickWall = now;
@@ -4931,6 +5442,9 @@ function ingestLivePayload(d, now) {
     const ev = { t: parseInt(p[1], 10), kind: p[2], a: Number(p[3]), b: Number(p[4]), c: Number(p[5]), d: Number(p[6]) };
     R.events.push(ev);
     if (ev.kind === 'kill') (R.killEvents ||= []).push(ev);
+    if (ev.kind === 'mwarn') {
+      (R.mortarSalvos ||= []).push({ fireTick: ev.t, x: ev.b, y: ev.c, radius: ev.d || 25000, who: ev.a });
+    }
     if (!R.evByT.has(ev.t)) R.evByT.set(ev.t, []);
     R.evByT.get(ev.t).push(ev);
     if (!liveState.touchMode && ev.kind === 'phantom' && ev.c === 1 && ev.a === liveState.humanSlot && liveState.humanSlot >= 0) {
@@ -4958,7 +5472,7 @@ function ingestLivePayload(d, now) {
   } else if (advanced) {
     // Use confirmed server ticks for live warnings. The picture deliberately
     // follows behind the server and can miss a short charge at low frame rates.
-    advanceStageAudio(R.n, 1);
+    if (liveState.active) advanceStageAudio(R.n, 1);
     if (liveState.active && !liveState.touchMode) tickPcPendingSniperEarly(R.states[R.n]);
   }
 }
@@ -5012,16 +5526,43 @@ async function pollLiveState(now) {
 }
 
 let localSeries = null;
+let localPayloadMatch = null;
 function cancelLocalSeries() {
   if (localSeries?.timer) {
     clearTimeout(localSeries.timer);
     localSeries.timer = null;
   }
   localSeries = null;
+  if (localPayloadMatch?.timer) {
+    clearTimeout(localPayloadMatch.timer);
+    localPayloadMatch.timer = null;
+  }
+  localPayloadMatch = null;
+}
+
+function formatPayloadTwoHalfTitle(summary, myRoomTeam = -1) {
+  const pctA = Math.min(100, Math.round((summary.bestA * 1000) / 1600) / 10).toFixed(1);
+  const pctB = Math.min(100, Math.round((summary.bestB * 1000) / 1600) / 10).toFixed(1);
+  const detail = (summary.bestA >= 1600 && summary.bestB >= 1600)
+    ? `均完赛 ${(summary.finA / 20).toFixed(1)}s vs ${(summary.finB / 20).toFixed(1)}s`
+    : `蓝 ${pctA}% (${summary.bestA}) : 红 ${pctB}% (${summary.bestB})`;
+  if (myRoomTeam === 0 || myRoomTeam === 1) {
+    if (summary.winner === -1) return `势均力敌 · 平局 (${detail})`;
+    return summary.winner === myRoomTeam ? `🏆 胜利！(${detail})` : `战败 (${detail})`;
+  }
+  if (summary.winner === 0) return `蓝方获胜 · ${detail}`;
+  if (summary.winner === 1) return `红方获胜 · ${detail}`;
+  return `本局平局 · ${detail}`;
 }
 
 async function stopLiveMatch(notifyServer = true, opts = {}) {
-  if (!liveState.active) return;
+  if (!liveState.active) {
+    resetStageAudio();
+    if (!activeOnlineClient && liveTransport?.mode === 'wasm' && notifyServer) {
+      try { liveTransport.terminate(); } catch (_) {}
+    }
+    return;
+  }
   liveState.active = false;
   resetStageAudio();
   liveState.streamOk = false;
@@ -5070,14 +5611,175 @@ async function stopLiveMatch(notifyServer = true, opts = {}) {
   playing = false;
   $('btnPlay').textContent = '▶ 播放';
   if (R && !document.body.classList.contains('render-mode')) {
+    const mode = normalizeMode(R.mode || R.map?.mode || 'classic');
     const st = R.states[R.n] || R.states[0];
-    const sA = st?.scoreA ?? 0, sB = st?.scoreB ?? 0;
+    const sA = st?.scoreA ?? 0, sB = st?.scoreB ?? 0, sC = st?.scoreC ?? 0;
     const hs = liveState.humanSlot;
     let title = `对局结束 · 蓝 ${sA} : ${sB} 红`;
-    if (hs >= 0) {
-      const myWin = (hs < 3 && sA > sB) || (hs >= 3 && sB > sA);
+    if (mode === 'crown') {
+      title = `对局结束 · 蓝 ${sA} : 红 ${sB} : 绿 ${sC}`;
+      if (hs >= 0) {
+        const scores = [sA, sB, sC];
+        const myTm = slotTeam('crown', hs);
+        const maxSc = Math.max(sA, sB, sC);
+        const topCnt = scores.filter((v) => v === maxSc).length;
+        const myWin = scores[myTm] === maxSc && topCnt === 1;
+        const myTie = scores[myTm] === maxSc && topCnt > 1;
+        title = myWin ? `🏆 皇冠夺魁！(${sA} : ${sB} : ${sC})` : (myTie ? `并列第一 (${sA} : ${sB} : ${sC})` : `本局结束 (${sA} : ${sB} : ${sC})`);
+      }
+    } else if (mode === 'payload') {
+      const pct = Math.min(100, Math.round(((st?.cart?.best ?? st?.cart?.progress ?? 0) * 1000) / 1600) / 10).toFixed(1);
+      const fin = (st?.cart?.finished ?? -1) >= 0;
+      title = fin ? `攻方推车完赛！进度 100%` : `守方防线守住 · 进度 ${pct}%`;
+      if (hs >= 0) {
+        const myWin = (hs < 3 && fin) || (hs >= 3 && !fin);
+        title = myWin ? `🏆 胜利！(${fin ? '完赛 100%' : `防守成功 ${pct}%`})` : `战败 (${fin ? '攻方完赛' : `进度 ${pct}%`})`;
+      }
+    } else if (hs >= 0) {
+      const myWin = (hs < 3 && sA > sB) || (hs < 3 ? false : sB > sA);
       const draw = sA === sB;
       title = draw ? `势均力敌 · 平局 (${sA} : ${sB})` : (myWin ? `🏆 胜利！(${sA} : ${sB})` : `战败 (${sA} : ${sB})`);
+    }
+
+    if (!activeOnlineClient && localPayloadMatch?.active) {
+      const completedNormally = !notifyServer && opts.normal !== false;
+      if (!completedNormally) {
+        cancelLocalSeries();
+        showMatchEndOverlay({
+          title,
+          subtitle: '已手动提前结束本场攻防对局',
+          hasReplayText: Boolean(lastReplayExport.text),
+          hideRematch: false,
+          rematchLabel: '🔁 再来一局',
+        });
+        openStatsModal();
+        return;
+      }
+      const cartNow = st?.cart || {};
+      const halfOut = {
+        best: Math.max(cartNow.best || 0, cartNow.progress || 0),
+        progress: cartNow.progress || 0,
+        finished: (cartNow.finished != null && cartNow.finished >= 0) ? cartNow.finished : -1,
+        defScore: st?.scoreB || 0,
+      };
+      if (localPayloadMatch.half === 0) {
+        const half0Snap = buildLocalHalfSnapshot(R, 0, localPayloadMatch.roomSlots, 'payload', [localPayloadMatch.teamNames[0] || '蓝方', localPayloadMatch.teamNames[1] || '红方']);
+        localPayloadMatch.half0 = halfOut;
+        localPayloadMatch.half0Snap = half0Snap;
+        localPayloadMatch.half = 1;
+        const pctA = Math.min(100, Math.round((halfOut.best * 1000) / 1600) / 10).toFixed(1);
+        closeStatsModal({ keepScreen: true });
+        hideMatchEndOverlay();
+        const showSwapBanner = () => showPayloadBanner(
+          `🔄 上半场结束 · 蓝方推进 ${pctA}% (${halfOut.best}/1600)`,
+          '攻防互换！即将进入下半场（红攻蓝守）...',
+          false,
+        );
+        const reachedGoal = halfOut.finished >= 0 || halfOut.best >= 1600;
+        if (reachedGoal) {
+          if (!payloadCinematic.triggered.has('live_cake')) {
+            payloadCinematic.triggered.add('live_cake');
+            startLivePayloadCakeSmash(R.n, 0, showSwapBanner);
+          } else if (payloadCinematic.active && payloadCinematic.kind === 'cake_smash') {
+            payloadCinematic.onDone = showSwapBanner;
+          } else {
+            showSwapBanner();
+          }
+        } else {
+          showSwapBanner();
+        }
+        if (localPayloadMatch.timer) clearTimeout(localPayloadMatch.timer);
+        localPayloadMatch.timer = setTimeout(() => launchNextLocalPayloadHalf(), reachedGoal ? 3600 : 2800);
+        return;
+      }
+      const half1Snap = buildLocalHalfSnapshot(R, 1, localPayloadMatch.roomSlots, 'payload', [localPayloadMatch.teamNames[1] || '红方', localPayloadMatch.teamNames[0] || '蓝方']);
+      const summary = evalPayloadTwoHalf(localPayloadMatch.half0, halfOut);
+      const gameSnap = buildLocalPayloadGameSnapshot(
+        localPayloadMatch.bo3 ? localPayloadMatch.bo3.gameIndex : 1,
+        localPayloadMatch.roomSlots,
+        localPayloadMatch.teamNames,
+        localPayloadMatch.half0Snap,
+        half1Snap,
+        summary,
+      );
+      if ((halfOut.finished >= 0 || halfOut.best >= 1600) && !payloadCinematic.triggered.has('live_cake')) {
+        payloadCinematic.triggered.add('live_cake');
+        startLivePayloadCakeSmash(R.n, 1);
+      }
+      const myRoomTeam = localPayloadMatch.roomHumanSlot >= 0 ? (localPayloadMatch.roomHumanSlot < 3 ? 0 : 1) : -1;
+      const fullTitle = formatPayloadTwoHalfTitle(summary, myRoomTeam);
+      const subTxt = `上半场蓝方 ${summary.bestA}/1600 · 下半场红方 ${summary.bestB}/1600 · 防守击杀分 ${summary.scoreA}:${summary.scoreB}`;
+      if (localPayloadMatch.bo3) {
+        const bo3 = localPayloadMatch.bo3;
+        (bo3.games ||= []).push(gameSnap);
+        setActiveStatsGames(bo3.games.slice());
+        const playedGame = bo3.gameIndex;
+        const team0IsX = (playedGame % 2) === 1;
+        if (summary.winner === 0) {
+          if (team0IsX) bo3.winsX += 1;
+          else bo3.winsY += 1;
+        } else if (summary.winner === 1) {
+          if (team0IsX) bo3.winsY += 1;
+          else bo3.winsX += 1;
+        }
+        const seriesOver = bo3.winsX >= 2 || bo3.winsY >= 2 || playedGame >= 3;
+        if (!seriesOver) {
+          localPayloadMatch.roomSlots = rotatePayloadBo3Seats(localPayloadMatch.roomSlots);
+          localPayloadMatch.roomHumanSlot = rotatePayloadBo3Slot(localPayloadMatch.roomHumanSlot);
+          localPayloadMatch.teamNames.reverse();
+          localPayloadMatch.half = 0;
+          localPayloadMatch.half0 = null;
+          localPayloadMatch.half0Snap = null;
+          localPayloadMatch.baseSeed += 2;
+          bo3.gameIndex += 1;
+          if (localPayloadMatch.timer) clearTimeout(localPayloadMatch.timer);
+          localPayloadMatch.timer = setTimeout(() => launchNextLocalPayloadHalf(), 10000);
+          showMatchEndOverlay({
+            title: `${fullTitle} · BO3 第 ${playedGame}/3 局`,
+            subtitle: `系列赛比分 ${bo3.winsX} : ${bo3.winsY} · 最多停留 10 秒后互换先攻并轮换守方席位开第 ${bo3.gameIndex}/3 局（点击立刻开始）`,
+            hasReplayText: Boolean(lastReplayExport.text),
+            hideRematch: false,
+            bo3Intermission: {
+              nextGameInMs: 10000,
+              readyCount: 0,
+              totalHumans: 1,
+              onReadyNext: () => launchNextLocalPayloadHalf(),
+            },
+          });
+          openStatsAfterCakeSmash();
+          return;
+        }
+        const finalScore = `${bo3.winsX} : ${bo3.winsY}`;
+        let seriesTitle = `推车 BO3 系列赛结束 · 比分 ${finalScore}`;
+        if (bo3.humanTeamTag) {
+          const myWins = bo3.humanTeamTag === 'X' ? bo3.winsX : bo3.winsY;
+          const oppWins = bo3.humanTeamTag === 'X' ? bo3.winsY : bo3.winsX;
+          seriesTitle = myWins > oppWins
+            ? `🏆 推车 BO3 夺冠！(${finalScore})`
+            : (myWins < oppWins ? `推车 BO3 落败 (${finalScore})` : `推车 BO3 战平 (${finalScore})`);
+        }
+        cancelLocalSeries();
+        showMatchEndOverlay({
+          title: seriesTitle,
+          subtitle: `末局 ${subTxt}`,
+          hasReplayText: Boolean(lastReplayExport.text),
+          hideRematch: false,
+          rematchLabel: '🔁 再来一轮 BO3',
+        });
+        openStatsAfterCakeSmash();
+        return;
+      }
+      setActiveStatsGames([gameSnap]);
+      cancelLocalSeries();
+      showMatchEndOverlay({
+        title: fullTitle,
+        subtitle: subTxt,
+        hasReplayText: Boolean(lastReplayExport.text),
+        hideRematch: false,
+        rematchLabel: '🔁 再来一局',
+      });
+      openStatsAfterCakeSmash();
+      return;
     }
 
     if (!activeOnlineClient && localSeries?.active) {
@@ -5096,6 +5798,112 @@ async function stopLiveMatch(notifyServer = true, opts = {}) {
       }
 
       const playedGame = localSeries.gameIndex;
+      const localHalfSnap = buildLocalHalfSnapshot(R, null, localSeries.currentSlots, localSeries.mode || 'classic', localSeries.teamNames);
+      const localWinner = localSeries.mode === 'crown'
+        ? (() => {
+          const sc = [sA, sB, sC];
+          const hd = st?.crown?.hold || [0, 0, 0];
+          let best = 0;
+          for (let i = 1; i < 3; i++) {
+            if (sc[i] > sc[best] || (sc[i] === sc[best] && (hd[i] || 0) > (hd[best] || 0))) best = i;
+          }
+          const tied = [0, 1, 2].some((i) => i !== best && sc[i] === sc[best] && (hd[i] || 0) === (hd[best] || 0));
+          return tied ? 'draw' : ['A', 'B', 'C'][best];
+        })()
+        : (sA > sB ? 'A' : (sB > sA ? 'B' : 'draw'));
+      (localSeries.games ||= []).push({
+        gameIndex: playedGame,
+        mode: localSeries.mode || 'classic',
+        scoreA: sA,
+        scoreB: sB,
+        scoreC: sC,
+        crownHold: Array.isArray(st?.crown?.hold) ? st.crown.hold.slice(0, 3) : [0, 0, 0],
+        payloadSummary: null,
+        winnerTeam: localWinner,
+        teamNames: localSeries.teamNames.slice(),
+        roomSeats: localSeries.currentSlots.map((sl, rp) => ({
+          slot: rp,
+          memberId: sl?._memberId || `local_slot_${rp}`,
+          playerId: null,
+          name: R.players?.[rp]?.name || sl?.name || `P${rp + 1}`,
+          type: rp === localSeries.currentHumanSlot ? 'human' : 'bot',
+          teamTag: sl?._teamTag || (localSeries.mode === 'crown' ? ['X', 'Y', 'Z'][slotTeam('crown', rp)] : (rp < 3 ? 'X' : 'Y')),
+          team: slotTeam(localSeries.mode || 'classic', rp),
+        })),
+        halves: [localHalfSnap],
+      });
+      setActiveStatsGames(localSeries.games.slice());
+      if (localSeries.mode === 'crown') {
+        const sc = [sA, sB, sC];
+        const hd = st?.crown?.hold || [0, 0, 0];
+        const order = localSeries.teamOrder || ['X', 'Y', 'Z'];
+        for (let tm = 0; tm < 3; tm++) {
+          const tag = order[tm];
+          if (tag === 'X') localSeries.totalX += sc[tm];
+          else if (tag === 'Y') localSeries.totalY += sc[tm];
+          else localSeries.totalZ += sc[tm];
+        }
+        let best = 0;
+        for (let i = 1; i < 3; i++) {
+          if (sc[i] > sc[best] || (sc[i] === sc[best] && (hd[i] || 0) > (hd[best] || 0))) best = i;
+        }
+        const tied = [0, 1, 2].some((i) => i !== best && sc[i] === sc[best] && (hd[i] || 0) === (hd[best] || 0));
+        if (!tied) {
+          const winTag = order[best];
+          if (winTag === 'X') localSeries.winsX += 1;
+          else if (winTag === 'Y') localSeries.winsY += 1;
+          else localSeries.winsZ += 1;
+        }
+        const seriesOver = localSeries.winsX >= 2 || localSeries.winsY >= 2 || localSeries.winsZ >= 2 || playedGame >= 3;
+        if (!seriesOver) {
+          localSeries.teamNames = [localSeries.teamNames[2] || '', localSeries.teamNames[0] || '', localSeries.teamNames[1] || ''];
+          localSeries.teamOrder = [order[2], order[0], order[1]];
+          localSeries.currentSlots = rotateCrownBo3Seats(localSeries.currentSlots);
+          localSeries.currentHumanSlot = rotateCrownBo3Slot(localSeries.currentHumanSlot);
+          localSeries.gameIndex += 1;
+          if (localSeries.timer) clearTimeout(localSeries.timer);
+          localSeries.timer = setTimeout(() => launchNextLocalSeriesGame(), 10000);
+          showMatchEndOverlay({
+            title: `${title} · BO3 第 ${playedGame}/3 局`,
+            subtitle: `胜场 ${localSeries.winsX}:${localSeries.winsY}:${localSeries.winsZ} · 总分 ${localSeries.totalX}:${localSeries.totalY}:${localSeries.totalZ} · 最多停留 10 秒后三队轮换点位开第 ${localSeries.gameIndex}/3 局`,
+            hasReplayText: Boolean(lastReplayExport.text),
+            hideRematch: false,
+            bo3Intermission: {
+              nextGameInMs: 10000,
+              readyCount: 0,
+              totalHumans: 1,
+              onReadyNext: () => launchNextLocalSeriesGame(),
+            },
+          });
+          openStatsModal();
+          return;
+        }
+        const entries = [
+          { tag: 'X', wins: localSeries.winsX, total: localSeries.totalX },
+          { tag: 'Y', wins: localSeries.winsY, total: localSeries.totalY },
+          { tag: 'Z', wins: localSeries.winsZ, total: localSeries.totalZ },
+        ].sort((a, b) => (b.wins - a.wins) || (b.total - a.total));
+        const winTag = (entries[0].wins === entries[1].wins && entries[0].total === entries[1].total) ? 'draw' : entries[0].tag;
+        const winStr = `${localSeries.winsX}:${localSeries.winsY}:${localSeries.winsZ}`;
+        const totStr = `${localSeries.totalX}:${localSeries.totalY}:${localSeries.totalZ}`;
+        let seriesTitle = `皇冠 BO3 结束 · 胜场 ${winStr}`;
+        if (localSeries.humanTeamTag) {
+          seriesTitle = winTag === 'draw'
+            ? `皇冠 BO3 战平 (${winStr})`
+            : (winTag === localSeries.humanTeamTag ? `🏆 皇冠 BO3 夺冠！(${winStr})` : `皇冠 BO3 结束 (${winStr})`);
+        }
+        cancelLocalSeries();
+        showMatchEndOverlay({
+          title: seriesTitle,
+          subtitle: `三局总积分 ${totStr} · 末局 ${sA}:${sB}:${sC}`,
+          hasReplayText: Boolean(lastReplayExport.text),
+          hideRematch: false,
+          rematchLabel: '🔁 再来一轮 BO3',
+        });
+        openStatsModal();
+        return;
+      }
+
       const teamAIsX = (playedGame % 2) === 1;
       if (sA > sB) {
         if (teamAIsX) localSeries.winsX += 1;
@@ -5152,6 +5960,8 @@ async function stopLiveMatch(notifyServer = true, opts = {}) {
       return;
     }
 
+    if (opts.deferStats) return;
+    clearActiveStatsContext();
     showMatchEndOverlay({
       title,
       subtitle: activeOnlineClient ? '正在汇总本局战绩与 ELO 变化...' : '可查看下方战绩，或选择下一步操作',
@@ -5160,18 +5970,19 @@ async function stopLiveMatch(notifyServer = true, opts = {}) {
       hideRematch: Boolean(activeOnlineClient),
       rematchLabel: '🔁 再来一局',
     });
-    openStatsModal();
+    openStatsAfterCakeSmash();
   }
 }
 
 const LIVE_INTERP_BUFFER = 1.15;
 const LIVE_COMFORT_STORAGE_KEY = 'hexarena_live_comfort';
 const LIVE_TARGET_HUD_STORAGE_KEY = 'hexarena_target_hud';
-const LIVE_PC_SNIPER_MODE_KEY = 'hexarena_pc_sniper_mode_v1';
+const LIVE_PC_SNIPER_MODE_KEY = 'hexarena_pc_sniper_mode_v2';
+const LIVE_PC_MORTAR_MODE_KEY = 'hexarena_pc_mortar_mode_v1';
 const aimNdc = new THREE.Vector2();
 
 function setPcSniperMode(mode, persist = true) {
-  const m = mode === 'toggle' ? 'toggle' : 'hold';
+  const m = mode === 'hold' ? 'hold' : 'toggle';
   liveState.pcSniperMode = m;
   liveState.pcSniperHold = null;
   liveState.pcPendingSniperEarly = null;
@@ -5184,10 +5995,47 @@ function setPcSniperMode(mode, persist = true) {
 }
 try {
   const savedSniperMode = localStorage.getItem(LIVE_PC_SNIPER_MODE_KEY);
-  setPcSniperMode(savedSniperMode === 'toggle' ? 'toggle' : 'hold', false);
+  setPcSniperMode(savedSniperMode === 'hold' ? 'hold' : 'toggle', false);
 } catch (_) {
-  setPcSniperMode('hold', false);
+  setPcSniperMode('toggle', false);
 }
+
+function setPcMortarMode(mode, persist = true) {
+  const m = mode === 'hold' ? 'hold' : 'toggle';
+  liveState.pcMortarMode = m;
+  const sel = $('setPcMortarMode');
+  if (sel) sel.value = m;
+  if (persist) {
+    try { localStorage.setItem(LIVE_PC_MORTAR_MODE_KEY, m); } catch (_) {}
+  }
+  return m;
+}
+try {
+  const savedMortarMode = localStorage.getItem(LIVE_PC_MORTAR_MODE_KEY);
+  setPcMortarMode(savedMortarMode === 'hold' ? 'hold' : 'toggle', false);
+} catch (_) {
+  setPcMortarMode('toggle', false);
+}
+
+function formatInteractKeyShort(code) {
+  if (!code) return 'F';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  return code;
+}
+
+const facilityCtrl = new FacilityInteractionController({
+  getContext: () => ({
+    R,
+    st: R?.states?.[R.n] || null,
+    rawSt: R?.states?.[R.n] || null,
+    humanSlot: liveState.humanSlot,
+  }),
+  sendAction: (act) => sendLiveInput(act),
+  getKeyLabel: () => formatInteractKeyShort(getKeybinds().interact),
+  getMortarMode: () => liveState.pcMortarMode || 'toggle',
+  isTouchMode: () => Boolean(liveState.touchMode),
+});
 
 function isPcSniperShootable(me, kind) {
   if (!me || !me.alive) return false;
@@ -5454,6 +6302,152 @@ function renderHomeArenaBackground(now) {
 
 if (!IS_RENDER_URL) buildArena(HOME_ARENA_MAP);
 
+const payloadCinematic = {
+  active: false,
+  kind: '',
+  elapsed: 0,
+  dur: 0,
+  holdTau: 0,
+  resumeTau: 0,
+  finishAfter: false,
+  liveEnd: false,
+  liveEndDone: false,
+  subBase: '',
+  onDone: null,
+  triggered: new Set(),
+};
+
+function hidePayloadBanner() {
+  const el = $('payloadBanner');
+  if (el) el.classList.remove('on', 'cake');
+}
+
+function showPayloadBanner(title, sub, isCake = false) {
+  const el = $('payloadBanner');
+  if (!el) return;
+  const tEl = $('payloadBannerTitle');
+  const sEl = $('payloadBannerSub');
+  if (tEl) tEl.textContent = title;
+  if (sEl) sEl.textContent = sub;
+  el.classList.toggle('cake', !!isCake);
+  el.classList.add('on');
+}
+
+function resetPayloadCinematic(clearTriggered = false) {
+  payloadCinematic.active = false;
+  payloadCinematic.kind = '';
+  payloadCinematic.elapsed = 0;
+  payloadCinematic.dur = 0;
+  payloadCinematic.finishAfter = false;
+  payloadCinematic.liveEnd = false;
+  payloadCinematic.onDone = null;
+  if (clearTriggered) {
+    payloadCinematic.liveEndDone = false;
+    payloadCinematic.triggered.clear();
+  }
+  hidePayloadBanner();
+}
+
+function payloadHalfReachedGoal(halfIdx) {
+  if (!R || normalizeMode(R.mode || R.map?.mode || 'classic') !== 'payload') return false;
+  if (halfIdx === 0 && R.halfTick > 0) {
+    const stEnd = R.states[Math.max(0, R.halfTick - 1)];
+    return (R.halfSwapMeta && R.halfSwapMeta.finA >= 0) ||
+      (stEnd?.cart?.progress >= 1600) || (stEnd?.cart?.finished >= 0);
+  }
+  const stLast = R.states[R.n];
+  return (stLast?.cart?.progress >= 1600) || (stLast?.cart?.finished >= 0);
+}
+
+function startPayloadCakeSmash(holdTau, atkTeam, finishAfter) {
+  payloadCinematic.active = true;
+  payloadCinematic.kind = 'cake_smash';
+  payloadCinematic.elapsed = 0.01;
+  payloadCinematic.dur = 2.1;
+  payloadCinematic.holdTau = holdTau;
+  payloadCinematic.resumeTau = holdTau;
+  payloadCinematic.finishAfter = finishAfter;
+  payloadCinematic.liveEnd = false;
+  payloadCinematic.onDone = null;
+  curTau = holdTau;
+  const atkLabel = atkTeam === 0 ? '蓝方' : '红方';
+  showPayloadBanner('🎂 终点突破 · 蛋糕撞碎！', `${atkLabel}将战车推抵终点 · 慢动作回放`, true);
+  if (stageAudio && stageAudio.play) {
+    const gPt = R?.map?.payload?.track?.slice(-1)?.[0];
+    const pt = gPt ? { x: gPt[0], y: gPt[1] } : null;
+    stageAudio.play('cakeSmash', pt ? audioPoint(pt, null, 0) : undefined);
+  }
+}
+
+function startLivePayloadCakeSmash(holdTau, atkTeam, onDone = null) {
+  payloadCinematic.active = true;
+  payloadCinematic.kind = 'cake_smash';
+  payloadCinematic.elapsed = 0.01;
+  payloadCinematic.dur = 2.1;
+  payloadCinematic.holdTau = holdTau;
+  payloadCinematic.resumeTau = holdTau;
+  payloadCinematic.finishAfter = false;
+  payloadCinematic.liveEnd = true;
+  payloadCinematic.liveEndDone = false;
+  payloadCinematic.onDone = onDone;
+  curTau = holdTau;
+  const atkLabel = atkTeam === 0 ? '蓝方' : '红方';
+  showPayloadBanner('🎂 终点突破 · 蛋糕撞碎！', `${atkLabel}将战车推抵终点！`, true);
+  if (stageAudio && stageAudio.play) {
+    const gPt = R?.map?.payload?.track?.slice(-1)?.[0];
+    const pt = gPt ? { x: gPt[0], y: gPt[1] } : null;
+    stageAudio.play('cakeSmash', pt ? audioPoint(pt, null, 0) : undefined);
+  }
+}
+
+function openStatsAfterCakeSmash(view = 'basic', opts = {}) {
+  if (payloadCinematic.active && payloadCinematic.kind === 'cake_smash' && payloadCinematic.liveEnd) {
+    payloadCinematic.onDone = () => {
+      if (R && !liveState.active && !document.body.classList.contains('render-mode')) {
+        openStatsModal(view, opts);
+      }
+    };
+    return;
+  }
+  openStatsModal(view, opts);
+}
+
+function crossedPayloadTransition(prev, next) {
+  if (!R || normalizeMode(R.mode || R.map?.mode || 'classic') !== 'payload' || !R.halfTick || payloadCinematic.triggered.has('h1_swap')) return false;
+  const goal = R.halfTick - 1;
+  return (prev < R.halfTick && next >= R.halfTick) ||
+    (prev < goal && next >= goal && payloadHalfReachedGoal(0));
+}
+
+function startPayloadTransition() {
+  if (!payloadCinematic.triggered.has('h1_cake') && payloadHalfReachedGoal(0)) {
+    payloadCinematic.triggered.add('h1_cake');
+    startPayloadCakeSmash(R.halfTick - 1, 0, false);
+  } else {
+    payloadCinematic.triggered.add('h1_swap');
+    startPayloadHalfSwapPause();
+  }
+}
+
+function startPayloadHalfSwapPause() {
+  if (!R || R.halfTick <= 0) return;
+  payloadCinematic.active = true;
+  payloadCinematic.kind = 'half_swap';
+  payloadCinematic.elapsed = 0;
+  payloadCinematic.dur = 1.0;
+  payloadCinematic.holdTau = R.halfTick;
+  payloadCinematic.resumeTau = R.halfTick;
+  payloadCinematic.finishAfter = false;
+  payloadCinematic.liveEnd = false;
+  payloadCinematic.onDone = null;
+  curTau = R.halfTick;
+  const bestA = R.halfSwapMeta?.bestA ?? R.payloadResult?.bestA ?? 0;
+  const pctA = (Math.floor(bestA * 1000 / 1600) / 10).toFixed(1);
+  payloadCinematic.subBase = `上半场蓝方推进 ${pctA}% · 红方转为进攻方`;
+  showPayloadBanner('🔄 攻防转换 · 下半场开始', `${payloadCinematic.subBase}（1.0s）`, false);
+  if (stageAudio && stageAudio.play) stageAudio.play('zone');
+}
+
 function tickLoop(now) {
   requestAnimationFrame(tickLoop);
   if (document.body.classList.contains('render-mode')) return;
@@ -5467,6 +6461,7 @@ function tickLoop(now) {
   if (replayLoading) return;
   if (liveState.active) {
     setHomeSceneClean(false);
+    facilityCtrl.update(R, R?.states?.[R.n], R?.states?.[R.n], liveState.humanSlot, liveState.active);
     syncLiveMovement(false);
     if (!liveState.streamOk) pollLiveState(now);
     if (R && liveState.serverTick > 0) {
@@ -5482,6 +6477,9 @@ function tickLoop(now) {
       }
     }
     if (R) {
+      if (payloadCinematic.active && payloadCinematic.liveEnd) {
+        payloadCinematic.elapsed += dt;
+      }
       updateLiveComfortCamera(dt);
       renderAt(curTau, null, dt);
       if (!liveState.touchMode && !liveState.pointerLocked && liveState.mouseX >= 0 && hitTestTargetPickerSlot() < 0) {
@@ -5534,10 +6532,59 @@ function tickLoop(now) {
         return;
       }
     }
+    if (payloadCinematic.active) {
+      if (playing || payloadCinematic.liveEnd) {
+        payloadCinematic.elapsed += dt;
+        if (payloadCinematic.kind === 'half_swap') {
+          const left = Math.max(0, payloadCinematic.dur - payloadCinematic.elapsed).toFixed(1);
+          const sEl = $('payloadBannerSub');
+          if (sEl && payloadCinematic.subBase) sEl.textContent = `${payloadCinematic.subBase}（${left}s）`;
+        }
+        if (payloadCinematic.elapsed >= payloadCinematic.dur) {
+          const prevKind = payloadCinematic.kind;
+          const finishAfter = payloadCinematic.finishAfter;
+          const resumeTau = payloadCinematic.resumeTau;
+          const wasLiveEnd = payloadCinematic.liveEnd;
+          const doneCb = payloadCinematic.onDone;
+          resetPayloadCinematic(false);
+          if (wasLiveEnd) {
+            payloadCinematic.liveEndDone = true;
+            renderAt(resumeTau, null, dt, 0);
+            if (typeof doneCb === 'function') doneCb();
+            return;
+          }
+          if (prevKind === 'cake_smash' && !finishAfter && R.halfTick > 0) {
+            payloadCinematic.triggered.add('h1_swap');
+            startPayloadHalfSwapPause();
+            renderAt(payloadCinematic.holdTau, null, dt, 0);
+            return;
+          }
+          if (finishAfter) {
+            curTau = R.n;
+            playing = false;
+            $('btnPlay').textContent = '▶ 播放';
+            renderAt(curTau, null, dt, 0);
+            stageAudio.stopLoops();
+            handleRoundPlaybackFinished();
+            return;
+          }
+          curTau = resumeTau;
+        }
+      }
+      if (payloadCinematic.active) {
+        renderAt(payloadCinematic.holdTau, null, dt, 0);
+        return;
+      }
+    }
     const spd = playing ? parseFloat($('speedSel').value) || 1 : 0;
     if (playing) {
       const prevTau = curTau;
       curTau += dt * 20 * spd;
+      if (crossedPayloadTransition(prevTau, curTau)) {
+        startPayloadTransition();
+        renderAt(payloadCinematic.holdTau, null, dt, 0);
+        return;
+      }
       if ($('camSel').value === 'smart_replay' && R.highlights) {
         for (const hl of R.highlights) {
           if (!replayClip.triggered.has(hl.triggerT) && prevTau < hl.triggerT && curTau >= hl.triggerT) {
@@ -5549,6 +6596,13 @@ function tickLoop(now) {
         }
       }
       if (curTau >= R.n) {
+        if (normalizeMode(R.mode || R.map?.mode || 'classic') === 'payload' && !payloadCinematic.triggered.has('h2_cake') && payloadHalfReachedGoal(1)) {
+          payloadCinematic.triggered.add('h2_cake');
+          const atkTm = R.halfTick > 0 ? 1 : (R.payloadHalf === 1 ? 1 : 0);
+          startPayloadCakeSmash(R.n, atkTm, true);
+          renderAt(payloadCinematic.holdTau, null, dt, 0);
+          return;
+        }
         curTau = R.n;
         playing = false;
         $('btnPlay').textContent = '▶ 播放';
@@ -5571,6 +6625,7 @@ $('btnPlay').addEventListener('click', (event) => {
     closeStatsModal();
     curTau = 0;
     replayClip.triggered.clear();
+    resetPayloadCinematic(true);
   }
   playing = !playing;
   resetStageAudio();
@@ -5581,6 +6636,7 @@ $('btnPrev').addEventListener('click', () => {
   cancelRoundEndAutoNext();
   endDraftIntro();
   stopReplayClip(false);
+  resetPayloadCinematic(false);
   playing = false; $('btnPlay').textContent = '▶ 播放';
   curTau = Math.max(0, Math.floor(curTau) - 1);
   resetStageAudio();
@@ -5591,6 +6647,7 @@ $('btnNext').addEventListener('click', () => {
   cancelRoundEndAutoNext();
   endDraftIntro();
   stopReplayClip(false);
+  resetPayloadCinematic(false);
   playing = false; $('btnPlay').textContent = '▶ 播放';
   curTau = Math.min(R.n, Math.floor(curTau) + 1);
   resetStageAudio();
@@ -5619,6 +6676,14 @@ $('seek').addEventListener('input', (e) => {
   endDraftIntro();
   stopReplayClip(false);
   curTau = parseFloat(e.target.value) || 0;
+  resetPayloadCinematic(curTau <= 1);
+  if (R.halfTick > 0 && curTau < R.halfTick - 2) {
+    payloadCinematic.triggered.delete('h1_cake');
+    payloadCinematic.triggered.delete('h1_swap');
+    payloadCinematic.triggered.delete('h2_cake');
+  } else if (curTau < R.n - 2) {
+    payloadCinematic.triggered.delete('h2_cake');
+  }
   if (wasRoundEnd && curTau < R.n) closeStatsModal();
   resetStageAudio();
   renderAt(curTau, null, 0.05);
@@ -5654,6 +6719,7 @@ $('volume').addEventListener('input', (event) => {
 
 document.addEventListener('mousemove', (e) => {
   if (!liveState.active || liveState.touchMode) return;
+  if (facilityCtrl.handlePcMouseMove(e, liveState.pointerLocked)) return;
   if (liveState.pointerLocked) {
     const me = R?.states[R.n]?.units[liveState.humanSlot];
     if (me && !me.alive) return;
@@ -5690,6 +6756,7 @@ canvas.addEventListener('contextmenu', (e) => {
 
 canvas.addEventListener('mousedown', (e) => {
   if (!liveState.active || liveState.touchMode || !R) return;
+  if (facilityCtrl.handlePcMouseDown(e)) return;
   if (!liveState.pointerLocked) requestLivePointerLock();
   const pl = R.players[liveState.humanSlot];
   const me = R.states[R.n]?.units[liveState.humanSlot];
@@ -5794,7 +6861,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if ($('customModal').classList.contains('on')) {
-    if (e.code === 'Escape') $('customModal').classList.remove('on');
+    if (e.code === 'Escape') closeCustomModal();
     return;
   }
   if (liveState.active && R) {
@@ -5828,8 +6895,19 @@ window.addEventListener('keydown', (e) => {
       liveState.pcPendingSniperEarly = null;
       syncLiveMovement(true);
     }
-    if (e.repeat && (isKeyFor('skill', e.code) || isKeyFor('moveSkill', e.code) || isKeyFor('defSkill', e.code) || isKeyFor('ult', e.code))) {
+    if (e.repeat && (isKeyFor('skill', e.code) || isKeyFor('moveSkill', e.code) || isKeyFor('defSkill', e.code) || isKeyFor('ult', e.code) || isKeyFor('interact', e.code))) {
       e.preventDefault();
+      return;
+    }
+    if (isKeyFor('interact', e.code)) {
+      e.preventDefault();
+      facilityCtrl.handlePcKeyDown({
+        locked: liveState.pointerLocked,
+        clientX: liveState.mouseX,
+        clientY: liveState.mouseY,
+        worldX: liveState.aimX,
+        worldY: liveState.aimY,
+      });
       return;
     }
     const pl = R.players[liveState.humanSlot];
@@ -5855,6 +6933,7 @@ window.addEventListener('keydown', (e) => {
       const cancelLaser = R.states[R.n]?.units[liveState.humanSlot]?.windup_kind === 6;
       sendLiveInput({ kind: cancelLaser ? 8 : 7, arg0: cancelLaser ? 0 : computeAimMdeg(), arg1: 0, arg2: 0 });
     } else if (e.code === 'Escape') {
+      if (facilityCtrl.aiming) facilityCtrl.cancelAim();
       if (targetPreview.active) cancelTargetPreview();
     }
     return;
@@ -5870,6 +6949,9 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => {
   if (!liveState.active) return;
   liveState.keys.delete(e.code);
+  if (isKeyFor('interact', e.code)) {
+    facilityCtrl.handlePcKeyUp();
+  }
   if (isMoveKey(e.code)) {
     syncLiveMovement(true);
   }
@@ -5884,6 +6966,7 @@ window.addEventListener('blur', () => {
   liveState.keys.clear();
   liveState.pcSniperHold = null;
   liveState.pcPendingSniperEarly = null;
+  facilityCtrl.reset();
   cancelTargetPreview();
   syncLiveMovement(true);
 });
@@ -5949,9 +7032,15 @@ bindMultiTouchTap($('topbarRestore'), () => {
   if (liveState.active) document.body.classList.remove('hide-live-topbar');
 });
 
+function getCustomGameMode() {
+  return normalizeMode($('cmGameMode')?.value || 'classic');
+}
+
 function populateCustomBots(bots) {
-  const list = (bots && bots.length) ? bots : FALLBACK_BOTS;
-  const defSlots = ['baseline', 'baseline', 'baseline', 'baseline', 'baseline', 'baseline'];
+  const mode = getCustomGameMode();
+  const baseList = (bots && bots.length) ? bots : FALLBACK_BOTS;
+  const list = baseList.filter((b) => uploadedCustomBots.has(b.id) || botSupportsMode(b, mode));
+  const fallbackId = defaultBotForMode(mode);
   document.querySelectorAll('.cmBot').forEach((sel) => {
     const sl = parseInt(sel.dataset.slot, 10);
     const prev = sel.dataset.previous || sel.value;
@@ -5962,72 +7051,211 @@ function populateCustomBots(bots) {
       op.value = b.id; op.textContent = guest(b.id) ? '日冕（仅对手）' : b.name || b.id;
       sel.appendChild(op);
     }
-    const pref = (prev && list.some((b) => b.id === prev)) ? prev : (defSlots[sl] || list[0].id);
-    if (list.some((b) => b.id === pref)) sel.value = pref;
-    else if (list.some((b) => b.id === 'baseline')) sel.value = 'baseline';
+    const pref = (prev && [...sel.options].some((o) => o.value === prev)) ? prev : fallbackId;
+    if ([...sel.options].some((o) => o.value === pref)) sel.value = pref;
+    else if (sel.options.length > 0) sel.value = sel.options[0].value;
   });
 }
 
 function mergedCustomBotList(baseList) {
   const base = (baseList && baseList.length) ? baseList : FALLBACK_BOTS;
   const custom = Array.from(uploadedCustomBots.values()).map((b) => ({
-    id: b.id, name: `[本地] ${b.name}`,
+    id: b.id, name: `[本地] ${b.name}`, modes: ['classic', 'payload', 'crown'],
   }));
   return [...custom, ...base];
 }
 const localBotSelects = Array.from(document.querySelectorAll('.cmBot'));
+let cmPreviewSide = 'atk';
+const preview3D = createPreview3DManager({
+  THREE,
+  createVoxelCharacter,
+  buildVoxelWeapon,
+  pickCharSpec,
+  getCharSpecById,
+  TEAM_COLS,
+  TEAM_GLOW,
+  makeWoodCrateTextures,
+});
+
+function syncCustomModeUI(resetMapAndSteps = true) {
+  const mode = getCustomGameMode();
+  const mapSel = $('cmMap');
+  if (mapSel) {
+    const mapEntries = Object.entries(mapsForMode(mode));
+    const prevMap = mapSel.value;
+    mapSel.replaceChildren();
+    for (const [id, label] of mapEntries) {
+      mapSel.add(new Option(label, id));
+    }
+    mapSel.value = (!resetMapAndSteps && validMap(prevMap, mode)) ? prevMap : defaultMapForMode(mode);
+  }
+  const stepsSel = $('cmSteps');
+  if (stepsSel) {
+    const defSteps = modeDefaultSteps(mode);
+    const stepLabels = {
+      3000: defSteps === 3000 ? '3000 刻 (默认 · 150s)' : '3000 刻 (150s)',
+      2400: defSteps === 2400 ? '2400 刻 (默认 · 120s)' : '2400 刻 (120s)',
+      1800: '1800 刻 (快速 · 90s)',
+    };
+    for (const opt of stepsSel.options) {
+      const v = Number(opt.value);
+      if (stepLabels[v]) opt.textContent = stepLabels[v];
+    }
+    if (resetMapAndSteps) stepsSel.value = String(defSteps);
+  }
+  const serSel = $('cmSeriesMode');
+  if (serSel) {
+    const bo3Opt = serSel.querySelector('option[value="bo3"]');
+    if (bo3Opt) {
+      bo3Opt.disabled = false;
+      bo3Opt.textContent = mode === 'payload'
+        ? '系列赛 (BO3 · 换先攻 & 守方轮换)'
+        : (mode === 'crown' ? '系列赛 (BO3 · 三队轮换点位)' : '系列赛 (BO3 · 换边)');
+    }
+  }
+  const seatSel = $('cmSeat');
+  if (seatSel) {
+    const labels = mode === 'crown'
+      ? ['蓝方 A1 (0号位)', '蓝方 A2 (1号位)', '红方 B1 (2号位)', '红方 B2 (3号位)', '绿方 C1 (4号位)', '绿方 C2 (5号位)']
+      : mode === 'payload'
+        ? ['蓝方 A1 (先攻后守)', '蓝方 A2 (先攻后守)', '蓝方 A3 (攻上/守休)', '红方 B1 (先守后攻)', '红方 B2 (先守后攻)', '红方 B3 (攻上/守休)']
+        : ['蓝方 A1 (0号位)', '蓝方 A2 (1号位)', '蓝方 A3 (2号位)', '红方 B1 (3号位)', '红方 B2 (4号位)', '红方 B3 (5号位)'];
+    for (let i = 0; i < 6; i++) {
+      const opt = seatSel.options[i];
+      if (!opt) continue;
+      opt.textContent = labels[i];
+      opt.hidden = !roomSlotActive(mode, i);
+      opt.disabled = !roomSlotActive(mode, i);
+    }
+  }
+  const botLabels = mode === 'crown'
+    ? ['蓝方 A1 AI', '蓝方 A2 AI', '红方 B1 AI', '红方 B2 AI', '绿方 C1 AI', '绿方 C2 AI']
+    : mode === 'payload'
+      ? ['蓝方 A1 AI', '蓝方 A2 AI', '蓝方 A3 AI (守休)', '红方 B1 AI', '红方 B2 AI', '红方 B3 AI (守休)']
+      : ['蓝方 A1 AI', '蓝方 A2 AI', '蓝方 A3 AI', '红方 B1 AI', '红方 B2 AI', '红方 B3 AI'];
+  for (let i = 0; i < 6; i++) {
+    const wrap = $('cmBotWrap' + i);
+    if (wrap) {
+      wrap.style.display = roomSlotActive(mode, i) ? '' : 'none';
+      const lbl = wrap.querySelector('.cmBotLbl');
+      if (lbl) lbl.textContent = botLabels[i];
+    }
+  }
+  const isCrown = mode === 'crown';
+  const isPayload = mode === 'payload';
+  if ($('cmLoadoutTitle')) $('cmLoadoutTitle').textContent = isPayload ? '⚔ 进攻初始配装（攻防换边进攻半场使用）' : '你的配装选择';
+  if ($('cmDefLoadoutSection')) $('cmDefLoadoutSection').style.display = isPayload ? '' : 'none';
+  if ($('cmPreviewSideTabs')) $('cmPreviewSideTabs').style.display = isPayload ? 'inline-flex' : 'none';
+  if (!isPayload) cmPreviewSide = 'atk';
+  if ($('cmPrevAtkBtn')) $('cmPrevAtkBtn').setAttribute('aria-pressed', String(cmPreviewSide === 'atk'));
+  if ($('cmPrevDefBtn')) $('cmPrevDefBtn').setAttribute('aria-pressed', String(cmPreviewSide === 'def'));
+  if (isPayload) populateCustomTurretSelect();
+  if ($('customModal')?.classList.contains('on')) requestAnimationFrame(() => updateCustomLoadoutPreview());
+  $('cmBotGrid')?.classList.toggle('crown-cols', isCrown);
+  for (let i = 0; i < 6; i++) {
+    const wrap = $('cmBotWrap' + i);
+    if (!wrap) continue;
+    wrap.classList.remove('crown-tm-0', 'crown-tm-1', 'crown-tm-2');
+    if (isCrown) wrap.classList.add('crown-tm-' + Math.floor(i / 2));
+  }
+  $('cmLineupRow')?.classList.toggle('three-teams', isCrown);
+  $('cmReplaceRow')?.classList.toggle('three-teams', isCrown);
+  if ($('cmLineupCWrap')) $('cmLineupCWrap').style.display = isCrown ? '' : 'none';
+  if ($('cmReplaceTeamCWrap')) $('cmReplaceTeamCWrap').style.display = isCrown ? '' : 'none';
+  if ($('cmLineupALbl')) $('cmLineupALbl').textContent = isPayload ? '蓝方整队（先攻）' : '蓝方整队';
+  if ($('cmLineupBLbl')) $('cmLineupBLbl').textContent = isPayload ? '红方整队（先守）' : '红方整队';
+  if ($('cmReplaceALbl')) $('cmReplaceALbl').textContent = isPayload ? '蓝方同步替换 (A1~A3)' : '蓝方整队参加';
+  if ($('cmReplaceBLbl')) $('cmReplaceBLbl').textContent = isPayload ? '红方同步替换 (B1~B3)' : '红方整队参加';
+  if ($('cmLineupNote')) {
+    $('cmLineupNote').textContent = isCrown
+      ? '勾选整队参加后可选皇冠团队赛完整 2 人队伍，或同步替换同队 AI。'
+      : isPayload
+        ? '推车攻防单局包含上下两半场（先蓝攻红守，再红攻蓝守，各 2 分钟，每半场开局前均有 BP）；3 号位在防守半场轮休。'
+        : '勾选整队参加后可选完整 AI 队伍，或同步替换同侧 AI。完整队伍需三个空闲 AI 席位。日冕、月蚀仅作对手。';
+  }
+  if (!isCrown && $('cmReplaceTeamC')) $('cmReplaceTeamC').checked = false;
+  populateCustomBots(mergedCustomBotList(loadedRemoteBots));
+  syncSeatBotDisable();
+}
+
 function syncSeatBotDisable() {
+  const mode = getCustomGameMode();
   const seat = Number($('cmSeat').value);
   $('cmTeamName').disabled = seat < 0;
-  for (const [index, key] of ['A', 'B'].entries()) {
-    const start = index * 3;
-    const own = seat >= start && seat < start + 3;
-    const group = localBotSelects.slice(start, start + 3);
-    const whole = $('cmReplaceTeam' + key).checked;
+  const fallbackId = defaultBotForMode(mode);
+  const teamDefs = mode === 'crown'
+    ? [{ key: 'A', slots: [0, 1] }, { key: 'B', slots: [2, 3] }, { key: 'C', slots: [4, 5] }]
+    : [{ key: 'A', slots: [0, 1, 2] }, { key: 'B', slots: [3, 4, 5] }];
+  const modeLineupRoots = loadedRemoteBots.filter((b) => b.team && b.seat === 0 && botSupportsMode(b, mode));
+
+  for (const { key, slots: teamSlots } of teamDefs) {
+    const own = teamSlots.includes(seat);
+    const group = teamSlots.map((sl) => localBotSelects[sl]);
+    const whole = Boolean($('cmReplaceTeam' + key)?.checked);
     const lineup = $('cmLineup' + key);
+    if (!lineup) continue;
     const chosen = whole && !own ? lineup.value : '';
-    lineup.disabled = !whole || own;
-    lineup.replaceChildren(new Option(own ? '真人所在队仅可同步 AI' : '自选席位', ''));
+    const hasTeams = modeLineupRoots.length > 0;
+    lineup.disabled = !whole || own || !hasTeams;
+    lineup.replaceChildren(new Option(own ? '真人所在队仅可同步 AI' : (hasTeams ? '自选席位' : '当前模式无整队'), ''));
     if (!lineup.disabled) {
-      for (const bot of loadedRemoteBots.filter(b => b.team && b.seat === 0)) {
+      for (const bot of modeLineupRoots) {
         lineup.add(new Option((guest(bot.id) ? '特邀 · ' : '团队赛 · ') + bot.team, bot.id));
       }
     }
-    lineup.value = chosen;
+    if ([...lineup.options].some((o) => o.value === chosen)) lineup.value = chosen;
     for (const [i, sel] of group.entries()) {
+      const slotIdx = teamSlots[i];
       sel.querySelector('[data-filled]')?.remove();
       if (sel.dataset.previous) {
         sel.value = sel.dataset.previous;
         delete sel.dataset.previous;
       }
-      if (!sel.value || (own && guest(sel.value))) sel.value = 'baseline';
+      if (!sel.value || (own && guest(sel.value))) {
+        if ([...sel.options].some((o) => o.value === fallbackId)) sel.value = fallbackId;
+        else if (sel.options.length > 0) sel.value = sel.options[0].value;
+      }
       for (const opt of sel.options) if (guest(opt.value)) opt.disabled = own;
       if (lineup.value) {
         sel.dataset.previous = sel.value;
-        const id = lineupMember(loadedRemoteBots, lineup.value, i);
-        const bot = loadedRemoteBots.find(b => b.id === id);
-        const opt = new Option(bot.name, id, false, true);
-        opt.dataset.filled = '1';
-        sel.add(opt);
+        const id = lineupMember(loadedRemoteBots, lineup.value, i, mode);
+        const bot = loadedRemoteBots.find((b) => b.id === id);
+        if (bot) {
+          const opt = new Option(bot.name, id, false, true);
+          opt.dataset.filled = '1';
+          sel.add(opt);
+        }
       }
-      sel.disabled = seat === start + i || !!lineup.value;
+      sel.disabled = seat === slotIdx || !!lineup.value;
     }
-    const blocked = !!lineup.value || group.some(sel => guest(sel.value));
-    for (let i = start; i < start + 3; i++) $('cmSeat').options[i].disabled = blocked;
+    const blocked = !!lineup.value || group.some((sel) => guest(sel.value));
+    for (const sl of teamSlots) {
+      if ($('cmSeat').options[sl]) $('cmSeat').options[sl].disabled = blocked;
+    }
   }
 }
 
-populateCustomBots(FALLBACK_BOTS);
-syncSeatBotDisable();
-for (const id of ['cmSeat', 'cmLineupA', 'cmLineupB', 'cmReplaceTeamA', 'cmReplaceTeamB']) {
-  $(id).addEventListener('change', syncSeatBotDisable);
+syncCustomModeUI(true);
+$('cmGameMode')?.addEventListener('change', () => syncCustomModeUI(true));
+for (const id of ['cmSeat', 'cmLineupA', 'cmLineupB', 'cmLineupC', 'cmReplaceTeamA', 'cmReplaceTeamB', 'cmReplaceTeamC']) {
+  $(id)?.addEventListener('change', syncSeatBotDisable);
 }
 for (const select of localBotSelects) {
   select.addEventListener('change', () => {
-    const team = Math.floor(Number(select.dataset.slot) / 3);
-    if ($(team === 0 ? 'cmReplaceTeamA' : 'cmReplaceTeamB').checked) {
-      for (const teammate of localBotSelects.slice(team * 3, team * 3 + 3)) {
-        teammate.value = lineupMember(loadedRemoteBots, select.value, Number(teammate.dataset.slot));
+    const mode = getCustomGameMode();
+    const sl = Number(select.dataset.slot);
+    const tm = slotTeam(mode, sl);
+    const chkId = tm === 0 ? 'cmReplaceTeamA' : (tm === 1 ? 'cmReplaceTeamB' : 'cmReplaceTeamC');
+    if ($(chkId)?.checked) {
+      const peers = localBotSelects.filter((s) => {
+        const idx = Number(s.dataset.slot);
+        return roomSlotActive(mode, idx) && slotTeam(mode, idx) === tm;
+      });
+      for (const teammate of peers) {
+        const nextId = lineupMember(loadedRemoteBots, select.value, Number(teammate.dataset.slot), mode);
+        if (nextId && [...teammate.options].some((o) => o.value === nextId)) {
+          teammate.value = nextId;
+        }
       }
     }
     syncSeatBotDisable();
@@ -6050,11 +7278,172 @@ async function refreshCustomBots() {
   } catch (_) {}
 }
 
+function getCustomTurretDesc(val) {
+  const preset = PAYLOAD_TURRET_PRESETS.find((p) => p.id === val);
+  if (preset) return preset.desc;
+  if (val === 'standalone' && localStandaloneTurret) {
+    return `本地独立炮台程序「${localStandaloneTurret.name}」（需支持 HEXARENA_TURRET 1 协议的 single-file .js 模块，推车防守部署炮台时生效）。`;
+  }
+  if (uploadedCustomBots.has(val)) {
+    const b = uploadedCustomBots.get(val);
+    return `调用已载入的本地自研程序「${b.name}」执行炮台协议（若该程序实现了 HEXARENA_TURRET 1 则按自定义逻辑瞄准，否则回退默认）。`;
+  }
+  return PAYLOAD_TURRET_PRESETS[0].desc;
+}
+
+function populateCustomTurretSelect(preferredVal = '') {
+  const sel = $('cmTurretSelect');
+  if (!sel) return;
+  const curVal = preferredVal || sel.value || loadPlayerState().turretBotId || 'default';
+  sel.replaceChildren();
+  for (const p of PAYLOAD_TURRET_PRESETS) {
+    sel.add(new Option(`预设 · ${p.label}`, p.id));
+  }
+  for (const b of uploadedCustomBots.values()) {
+    sel.add(new Option(`📁 本地程序 · ${b.name}`, b.id));
+  }
+  if (localStandaloneTurret?.customCode) {
+    sel.add(new Option(`🔧 本地独立炮台 · ${localStandaloneTurret.name}`, 'standalone'));
+  }
+  if ([...sel.options].some((o) => o.value === curVal)) sel.value = curVal;
+  else sel.value = 'default';
+  if ($('cmTurretDesc')) $('cmTurretDesc').textContent = getCustomTurretDesc(sel.value);
+  if ($('btnCmDeleteTurret')) {
+    $('btnCmDeleteTurret').style.display = localStandaloneTurret?.customCode ? '' : 'none';
+  }
+}
+
+function resolveOfflineHumanTurretConfig() {
+  const val = $('cmTurretSelect')?.value || loadPlayerState().turretBotId || 'default';
+  if (!val || val === 'default') return { kind: 'default' };
+  const preset = PAYLOAD_TURRET_PRESETS.find((p) => p.id === val && p.botId);
+  if (preset) return { kind: 'preset', id: preset.id };
+  if (val === 'standalone' && localStandaloneTurret?.customCode) {
+    return { kind: 'custom', name: localStandaloneTurret.name, customCode: localStandaloneTurret.customCode };
+  }
+  if (uploadedCustomBots.has(val)) {
+    const b = uploadedCustomBots.get(val);
+    if (b?.customCode) return { kind: 'custom', name: b.name, customCode: b.customCode };
+  }
+  return { kind: 'default' };
+}
+
+function updateCustomLoadoutPreview(triggerFx = null) {
+  const host = $('cmLoadoutPreviewHost');
+  if (!host || !$('customModal')?.classList.contains('on')) return;
+  const mode = getCustomGameMode();
+  const isPayload = mode === 'payload';
+  const isDef = isPayload && cmPreviewSide === 'def';
+  const pfx = isDef ? 'cmDef' : 'cm';
+  const rawSeat = parseInt($('cmSeat')?.value || '0', 10);
+  const myTeam = Number.isInteger(rawSeat) && rawSeat >= 0 ? slotTeam(mode, rawSeat) : 0;
+  const st = loadPlayerState();
+  preview3D.mountLoadout(host, {
+    name: st.name || 'Player',
+    charId: $('cmChar')?.value || st.charId || 'auto',
+    team: myTeam,
+    body: parseInt($(`${pfx}Body`)?.value || '1', 10),
+    main: parseInt($(`${pfx}Main`)?.value || '2', 10),
+    sub: parseInt($(`${pfx}Sub`)?.value || '0', 10),
+    move: parseInt($(`${pfx}Move`)?.value || '0', 10),
+    def: parseInt($(`${pfx}Def`)?.value || '0', 10),
+    ult: parseInt($(`${pfx}Ult`)?.value || '0', 10),
+  }, triggerFx ? { triggerFx } : {});
+}
+
+function closeCustomModal() {
+  if (preview3D.isMountedIn($('cmLoadoutPreviewHost'))) preview3D.unmount();
+  $('customModal').classList.remove('on');
+}
+
 function openCustomModal() {
   cancelLocalSeries();
   $('customModal').classList.add('on');
+  populateCustomTurretSelect();
   refreshCustomBots();
+  requestAnimationFrame(() => updateCustomLoadoutPreview());
 }
+
+const cmFieldFxMap = {
+  cmMain: 'main', cmSub: 'sub', cmMove: 'move', cmDef: 'def', cmUlt: 'ult',
+  cmDefMain: 'main', cmDefSub: 'sub', cmDefMove: 'move', cmDefDef: 'def', cmDefUlt: 'ult',
+};
+for (const id of ['cmChar', 'cmSeat', 'cmBody', 'cmMain', 'cmSub', 'cmMove', 'cmDef', 'cmUlt', 'cmDefBody', 'cmDefMain', 'cmDefSub', 'cmDefMove', 'cmDefDef', 'cmDefUlt']) {
+  $(id)?.addEventListener('change', () => {
+    const isDefField = id.startsWith('cmDef') && id !== 'cmDef';
+    if (isDefField && getCustomGameMode() === 'payload') {
+      cmPreviewSide = 'def';
+      if ($('cmPrevAtkBtn')) $('cmPrevAtkBtn').setAttribute('aria-pressed', 'false');
+      if ($('cmPrevDefBtn')) $('cmPrevDefBtn').setAttribute('aria-pressed', 'true');
+    } else if (!isDefField && id !== 'cmChar' && id !== 'cmSeat' && getCustomGameMode() === 'payload') {
+      cmPreviewSide = 'atk';
+      if ($('cmPrevAtkBtn')) $('cmPrevAtkBtn').setAttribute('aria-pressed', 'true');
+      if ($('cmPrevDefBtn')) $('cmPrevDefBtn').setAttribute('aria-pressed', 'false');
+    }
+    const fxKind = cmFieldFxMap[id];
+    const fxVal = fxKind ? parseInt($(id).value, 10) : 0;
+    updateCustomLoadoutPreview(fxKind ? { kind: fxKind, val: fxVal } : null);
+  });
+}
+$('cmPrevAtkBtn')?.addEventListener('click', () => {
+  cmPreviewSide = 'atk';
+  $('cmPrevAtkBtn').setAttribute('aria-pressed', 'true');
+  $('cmPrevDefBtn')?.setAttribute('aria-pressed', 'false');
+  updateCustomLoadoutPreview();
+});
+$('cmPrevDefBtn')?.addEventListener('click', () => {
+  cmPreviewSide = 'def';
+  $('cmPrevAtkBtn')?.setAttribute('aria-pressed', 'false');
+  $('cmPrevDefBtn').setAttribute('aria-pressed', 'true');
+  updateCustomLoadoutPreview();
+});
+
+$('cmTurretSelect')?.addEventListener('change', () => {
+  const val = $('cmTurretSelect').value || 'default';
+  if ($('cmTurretDesc')) $('cmTurretDesc').textContent = getCustomTurretDesc(val);
+  savePlayerState({ turretBotId: val });
+});
+$('btnCmUploadTurret')?.addEventListener('click', () => $('cmTurretFileInput')?.click());
+$('cmTurretFileInput')?.addEventListener('change', async (ev) => {
+  const file = ev.target.files?.[0];
+  ev.target.value = '';
+  if (!file) return;
+  const statusEl = $('cmTurretStatus');
+  try {
+    const code = await file.text();
+    const baseName = file.name.replace(/\.[^.]+$/, '').slice(0, 24) || '本地炮台';
+    if (!/export\s+default|createHexArenaBot/.test(code)) {
+      if (statusEl) {
+        statusEl.textContent = '无效的浏览器模块：请上传由 build_wasm.py --single-file 编译出的单文件 .js 程序。';
+        statusEl.className = 'turret-status err';
+      }
+      return;
+    }
+    await saveLocalStandaloneTurret(baseName, code);
+    localStandaloneTurret = { id: '__standalone_turret__', name: baseName, customCode: code, savedAt: Date.now() };
+    savePlayerState({ turretBotId: 'standalone' });
+    populateCustomTurretSelect('standalone');
+    if (statusEl) {
+      statusEl.textContent = `✅ 本地独立炮台「${baseName}」已保存并选中！`;
+      statusEl.className = 'turret-status ok';
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.textContent = `加载失败：${err?.message || err}`;
+      statusEl.className = 'turret-status err';
+    }
+  }
+});
+$('btnCmDeleteTurret')?.addEventListener('click', async () => {
+  await deleteLocalStandaloneTurret();
+  localStandaloneTurret = null;
+  savePlayerState({ turretBotId: 'default' });
+  populateCustomTurretSelect('default');
+  if ($('cmTurretStatus')) {
+    $('cmTurretStatus').textContent = '已移除本地独立炮台并切回默认。';
+    $('cmTurretStatus').className = 'turret-status';
+  }
+});
 $('cmEnableBp').addEventListener('change', refreshCustomBots);
 if ($('btnUploadBot') && $('botFileInput')) {
   $('btnUploadBot').addEventListener('click', () => $('botFileInput').click());
@@ -6071,6 +7460,7 @@ if ($('btnUploadBot') && $('botFileInput')) {
     }
     ev.target.value = '';
     populateCustomBots(mergedCustomBotList(loadedRemoteBots));
+    populateCustomTurretSelect();
     if (firstId) {
       const seatRaw = parseInt($('cmSeat').value, 10);
       const seat = Number.isNaN(seatRaw) ? 0 : seatRaw;
@@ -6178,12 +7568,26 @@ function updateRoundEndBarUI(renderOverride = null) {
     return;
   }
 
+  const mode = normalizeMode(R.mode || R.map?.mode || 'classic');
   const lastSt = R.states[R.n] || R.states[0];
   const scoreA = lastSt ? lastSt.scoreA : 0;
   const scoreB = lastSt ? lastSt.scoreB : 0;
+  const scoreC = lastSt ? (lastSt.scoreC ?? 0) : 0;
   bar.classList.remove('win-a', 'win-b', 'draw', 'paused');
   const badgeEl = $('roundEndBadge');
-  if (scoreA > scoreB) {
+  if (mode === 'crown') {
+    const maxSc = Math.max(scoreA, scoreB, scoreC);
+    const winners = ['蓝方', '红方', '绿方'].filter((_, idx) => [scoreA, scoreB, scoreC][idx] === maxSc);
+    bar.classList.add(winners.length === 1 ? (winners[0] === '蓝方' ? 'win-a' : 'win-b') : 'draw');
+    if (badgeEl) badgeEl.textContent = winners.length === 1
+      ? `${winners[0]}夺冠 · ${scoreA} : ${scoreB} : ${scoreC}`
+      : `并列第一 · ${scoreA} : ${scoreB} : ${scoreC}`;
+  } else if (mode === 'payload') {
+    const pct = Math.min(100, Math.round((lastSt?.cart?.progress || 0) / 100));
+    const fin = Boolean(lastSt?.cart?.finished);
+    bar.classList.add(fin ? 'win-a' : 'win-b');
+    if (badgeEl) badgeEl.textContent = fin ? `攻方推车完赛 · 进度 100%` : `守方胜利 · 进度 ${pct}%`;
+  } else if (scoreA > scoreB) {
     bar.classList.add('win-a');
     if (badgeEl) badgeEl.textContent = `蓝方 ${boardNames(R.players, 0).team}获胜 · ${scoreA} : ${scoreB}`;
   } else if (scoreB > scoreA) {
@@ -6385,8 +7789,17 @@ function openStatsModal(view = 'basic', opts = {}) {
   for (const button of $('statsTabs').querySelectorAll('[data-view]')) {
     button.setAttribute('aria-pressed', String(button.dataset.view === view));
   }
+  const mode = normalizeMode(R.mode || R.map?.mode || 'classic');
   const last = R.states[R.n] || R.states[0];
-  $('statsSub').textContent = `比分 ${last.scoreA} : ${last.scoreB} · 共 ${R.n} 刻`;
+  if (mode === 'crown') {
+    $('statsSub').textContent = `比分 ${last.scoreA} : ${last.scoreB} : ${last.scoreC ?? 0} · 共 ${R.n} 刻`;
+  } else if (mode === 'payload') {
+    const best = Math.max(last?.cart?.best || 0, last?.cart?.progress || 0);
+    const pct = Math.min(100, Math.round((best * 1000) / 1600) / 10).toFixed(1);
+    $('statsSub').textContent = `推车峰值 ${best}/1600 (${pct}%) · 共 ${R.n} 刻`;
+  } else {
+    $('statsSub').textContent = `比分 ${last.scoreA} : ${last.scoreB} · 共 ${R.n} 刻`;
+  }
   if (view === 'advanced') renderAdvancedStats();
   else if (view === 'commands') renderCommands();
   else if (view === 'series') renderSeriesOverview();
@@ -6399,51 +7812,939 @@ function openStatsModal(view = 'basic', opts = {}) {
   $('statsModal').classList.add('on');
 }
 
+const activeStatsContext = {
+  games: [],
+  gameSel: 'all',
+  halfSel: 'all',
+};
+
+function clearActiveStatsContext() {
+  activeStatsContext.games = [];
+  activeStatsContext.gameSel = 'all';
+  activeStatsContext.halfSel = 'all';
+}
+
+function setActiveStatsGames(games) {
+  activeStatsContext.games = Array.isArray(games) ? games.filter(Boolean) : [];
+  activeStatsContext.gameSel = activeStatsContext.games.length >= 2 ? 'all' : 0;
+  activeStatsContext.halfSel = 'all';
+}
+
+function buildLocalHalfSnapshot(replayObj, halfIdx, roomSlots, mode, halfTeamNames) {
+  const st = replayObj?.states?.[replayObj.n] || replayObj?.states?.[0] || {};
+  const resolved = resolveMatchStats();
+  const rows = resolved?.rows || Array.from({ length: 6 }, () => ({
+    dmgDealt: 0, dmgTaken: 0, healDone: 0, stunT: 0, slowT: 0, kills: 0, deaths: 0, assists: 0,
+  }));
+  const modeStatsList = (Array.isArray(replayObj?.modeStats) && replayObj.modeStats.some(Boolean))
+    ? replayObj.modeStats
+    : deriveModeStatsFromReplay(replayObj);
+  const itemPicks = Array.from({ length: 6 }, () => ({ hp: 0, sp: 0 }));
+  const killScores = [0, 0, 0];
+  for (const ev of (replayObj?.events || [])) {
+    if (ev.kind === 'item' && ev.a >= 0 && ev.a < 6) {
+      if (ev.b === 0) itemPicks[ev.a].hp++;
+      else itemPicks[ev.a].sp++;
+    } else if (ev.kind === 'kill') {
+      const tm = ev.a >= 0 ? slotTeam(mode, ev.a) : (ev.b >= 0 ? (slotTeam(mode, ev.b) === 0 ? 1 : 0) : 0);
+      killScores[tm] = (killScores[tm] || 0) + (ev.d || 0);
+    }
+  }
+  const e2r = mode === 'payload' && (halfIdx === 0 || halfIdx === 1) ? payloadEngineToRoom(halfIdx) : [0, 1, 2, 3, 4, 5];
+  const seats = Array.from({ length: 6 }, (_, ep) => {
+    if (!slotActive(mode, ep)) return null;
+    const rp = e2r[ep];
+    const rSlot = roomSlots?.[rp];
+    const pl = replayObj?.players?.[ep];
+    const defTag = mode === 'crown' ? ['X', 'Y', 'Z'][slotTeam('crown', rp)] : (rp < 3 ? 'X' : 'Y');
+    return {
+      slot: ep,
+      memberId: rSlot?._memberId || `local_slot_${rp}`,
+      playerId: null,
+      name: pl?.name || rSlot?.name || `P${ep + 1}`,
+      type: 'local',
+      teamTag: rSlot?._teamTag || defTag,
+      loadout: pl ? [pl.body, pl.main, pl.sub, pl.move, pl.def, pl.ult] : [1, 0, 1, 0, 1, 0],
+    };
+  });
+  return {
+    halfIdx: halfIdx ?? null,
+    ticks: replayObj?.n || 1,
+    scoreA: st.scoreA ?? 0,
+    scoreB: st.scoreB ?? 0,
+    scoreC: st.scoreC ?? 0,
+    crownHold: Array.isArray(st.crown?.hold) ? st.crown.hold.slice(0, 3) : [0, 0, 0],
+    cartProgress: st.cart?.progress ?? 0,
+    cartBest: Math.max(st.cart?.best ?? 0, st.cart?.progress ?? 0),
+    cartFinished: (st.cart?.finished != null && st.cart.finished >= 0) ? st.cart.finished : -1,
+    teamNames: Array.isArray(halfTeamNames) ? halfTeamNames.slice() : (replayObj?.teamNames?.slice() || []),
+    stats: rows.map((r) => ({ ...r })),
+    advancedStats: (replayObj?.advancedStats || []).map((a) => (Array.isArray(a) ? a.slice() : null)),
+    tacticStats: (replayObj?.tacticStats || []).map(a => a?.slice() ?? null),
+    modeStats: (modeStatsList || []).map((m) => (Array.isArray(m) ? m.slice() : null)),
+    teamStats: replayObj?.teamStats ? replayObj.teamStats.map((t) => (t ? { ...t } : null)) : null,
+    itemPicks,
+    killScores,
+    seats,
+  };
+}
+
+function buildLocalPayloadGameSnapshot(gameIndex, roomSlots, teamNames, half0Snap, half1Snap, summary) {
+  const halves = [half0Snap, half1Snap].filter(Boolean);
+  const nameByMember = new Map();
+  for (const h of halves) {
+    for (const s of (h.seats || [])) {
+      if (s?.memberId && s.name) nameByMember.set(s.memberId, s.name);
+    }
+  }
+  return {
+    gameIndex,
+    mode: 'payload',
+    scoreA: summary.scoreA,
+    scoreB: summary.scoreB,
+    scoreC: 0,
+    crownHold: [0, 0, 0],
+    payloadSummary: summary,
+    winnerTeam: summary.winner === 0 ? 'A' : (summary.winner === 1 ? 'B' : 'draw'),
+    teamNames: teamNames.slice(),
+    roomSeats: roomSlots.map((sl, rp) => {
+      const mid = sl?._memberId || `local_slot_${rp}`;
+      return {
+        slot: rp,
+        memberId: mid,
+        playerId: null,
+        name: nameByMember.get(mid) || sl?.name || `P${rp + 1}`,
+        type: 'local',
+        teamTag: sl?._teamTag || (rp < 3 ? 'X' : 'Y'),
+        team: rp < 3 ? 0 : 1,
+      };
+    }),
+    halves,
+  };
+}
+
+function evalCrownRanks(scores, holds) {
+  const idx = [0, 1, 2].sort((a, b) => (scores[b] - scores[a]) || ((holds[b] || 0) - (holds[a] || 0)));
+  const ranks = [1, 1, 1];
+  for (let i = 0; i < 3; i++) {
+    if (i > 0 && scores[idx[i]] === scores[idx[i - 1]] && (holds[idx[i]] || 0) === (holds[idx[i - 1]] || 0)) {
+      ranks[idx[i]] = ranks[idx[i - 1]];
+    } else {
+      ranks[idx[i]] = i + 1;
+    }
+  }
+  const winners = idx.filter((t) => ranks[t] === 1);
+  return { scores, holds, ranks, winners };
+}
+
+function formatLoShort(lo) {
+  if (!lo) return '—';
+  if (Array.isArray(lo) && lo.length >= 3) {
+    return `${BODY_NAMES[lo[0]] || '?'}·${WEP_NAMES[lo[1]] || '?'}/${WEP_NAMES[lo[2]] || '?'}`;
+  }
+  if (typeof lo === 'object' && Number.isInteger(lo.main)) {
+    return `${BODY_NAMES[lo.body] || '?'}·${WEP_NAMES[lo.main] || '?'}/${WEP_NAMES[lo.sub] || '?'}`;
+  }
+  return '—';
+}
+
+function emptyStatRow() {
+  return { dmgDealt: 0, dmgTaken: 0, healDone: 0, stunT: 0, slowT: 0, kills: 0, deaths: 0, assists: 0 };
+}
+
+function addStatRow(dst, src) {
+  if (!src) return;
+  dst.dmgDealt += src.dmgDealt || 0;
+  dst.dmgTaken += src.dmgTaken || 0;
+  dst.healDone += src.healDone || 0;
+  dst.stunT += src.stunT || 0;
+  dst.slowT += src.slowT || 0;
+  dst.kills += src.kills || 0;
+  dst.deaths += src.deaths || 0;
+  dst.assists += src.assists || 0;
+}
+
+function addNumArr(dst, src, len) {
+  if (!Array.isArray(src)) return dst;
+  const out = dst || new Array(len).fill(0);
+  for (let i = 0; i < len; i++) out[i] += Number(src[i]) || 0;
+  return out;
+}
+
+function analyzeHalfSnapshot(half, mode) {
+  const bundle = half.stats
+    ? { stats: half.stats, advancedStats: half.advancedStats || [], modeStats: half.modeStats || [], tacticStats: half.tacticStats || [] }
+    : parseStatBundle(half.statLines);
+  const parsedTeamStats = half.teamStats || (Array.isArray(half.statLines) ? parseTeamStatLines(half.statLines) : null);
+  const ticks = Math.max(1, half.ticks || 1200);
+  const players = [];
+  for (let ep = 0; ep < 6; ep++) {
+    if (!slotActive(mode, ep)) continue;
+    const seat = half.seats?.[ep];
+    if (!seat) continue;
+    const stat = bundle.stats[ep] || emptyStatRow();
+    const adv = Array.isArray(bundle.advancedStats?.[ep]) ? bundle.advancedStats[ep] : null;
+    const ms = Array.isArray(bundle.modeStats?.[ep]) ? bundle.modeStats[ep] : null;
+    const hpItems = adv ? (adv[6] || 0) : (half.itemPicks?.[ep]?.hp || 0);
+    const spItems = adv ? (adv[7] || 0) : (half.itemPicks?.[ep]?.sp || 0);
+    const rt = computePlayerRating(stat, adv, ticks, hpItems + spItems, seat.loadout, {
+      mode, slot: ep, modeStat: ms, tacticStat: bundle.tacticStats[ep],
+    });
+    players.push({
+      ep,
+      team: slotTeam(mode, ep),
+      memberId: seat.memberId || seat.playerId || `ep_${ep}`,
+      name: seat.name || `P${ep + 1}`,
+      teamTag: seat.teamTag || (mode === 'crown' ? ['X', 'Y', 'Z'][slotTeam('crown', ep)] : (ep < 3 ? 'X' : 'Y')),
+      loadout: seat.loadout || null,
+      loText: formatLoShort(seat.loadout),
+      stat,
+      adv,
+      ms,
+      tactic: bundle.tacticStats[ep],
+      hpItems,
+      spItems,
+      rt,
+      ticks,
+    });
+  }
+  return { half, ticks, players, teamStats: parsedTeamStats };
+}
+
+function combineRatingEntries(entries) {
+  if (!entries.length) return { rating: 1.0, baseStart: 1.0, parts: [], hasAdv: false, summaryLines: [] };
+  if (entries.length === 1) {
+    const only = entries[0].rt;
+    return { ...only, summaryLines: entries.map((e) => `${e.label} ${e.rt.rating.toFixed(2)}`) };
+  }
+  const avgRating = entries.reduce((s, e) => s + (e.rt?.rating ?? 1.0), 0) / entries.length;
+  const partMap = new Map();
+  const partOrder = [];
+  let hasAdv = false;
+  let baseStartSum = 0;
+  for (const e of entries) {
+    if (e.rt?.hasAdv) hasAdv = true;
+    baseStartSum += Number.isFinite(e.rt?.baseStart) ? e.rt.baseStart : 1.0;
+    for (const pt of (e.rt?.parts || [])) {
+      if (!partMap.has(pt.key)) {
+        partMap.set(pt.key, { key: pt.key, label: pt.label, sum: 0, cnt: 0 });
+        partOrder.push(pt.key);
+      }
+      const cur = partMap.get(pt.key);
+      cur.sum += pt.delta;
+      cur.cnt += 1;
+      if (pt.key === 'obj' && cur.label !== pt.label) cur.label = '目标';
+    }
+  }
+  const parts = partOrder.map((k) => {
+    const it = partMap.get(k);
+    return { key: it.key, label: it.label, delta: it.sum / Math.max(1, entries.length) };
+  });
+  return {
+    rating: avgRating,
+    baseStart: baseStartSum / entries.length,
+    parts,
+    hasAdv,
+    summaryLines: entries.map((e) => `${e.label} ${e.rt.rating.toFixed(2)}`),
+  };
+}
+
+function buildPayloadCombinedView(game) {
+  const halves = (game.halves || []).map((h) => analyzeHalfSnapshot(h, 'payload'));
+  const totalTicks = halves.reduce((s, h) => s + h.ticks, 0);
+  const byMember = new Map();
+  const ensureMember = (rs, fallbackTm) => {
+    const id = rs.memberId || `slot_${rs.slot}`;
+    if (!byMember.has(id)) {
+      byMember.set(id, {
+        memberId: id,
+        name: rs.name || `P${(rs.slot ?? 0) + 1}`,
+        team: rs.team ?? fallbackTm,
+        teamTag: rs.teamTag || (fallbackTm === 0 ? 'X' : 'Y'),
+        slot: rs.slot ?? 0,
+        stat: emptyStatRow(),
+        adv: null,
+        ms: null,
+        hpItems: 0,
+        spItems: 0,
+        loParts: [],
+        ratingEntries: [],
+      });
+    }
+    return byMember.get(id);
+  };
+  for (let i = 0; i < (game.roomSeats || []).length; i++) {
+    const rs = game.roomSeats[i];
+    if (rs) ensureMember(rs, i < 3 ? 0 : 1);
+  }
+  for (const ha of halves) {
+    const hIdx = ha.half.halfIdx ?? 0;
+    for (const pl of ha.players) {
+      const fallbackTm = (hIdx === 0) ? pl.team : (pl.team === 0 ? 1 : 0);
+      const rec = ensureMember({ memberId: pl.memberId, name: pl.name, team: fallbackTm, teamTag: pl.teamTag, slot: pl.ep }, fallbackTm);
+      addStatRow(rec.stat, pl.stat);
+      rec.adv = addNumArr(rec.adv, pl.adv, 13);
+      rec.ms = addNumArr(rec.ms, pl.ms, 6);
+      rec.tactic = addNumArr(rec.tactic, pl.tactic, 3);
+      rec.hpItems += pl.hpItems;
+      rec.spItems += pl.spItems;
+      const roleTag = pl.team === 0 ? '攻' : '守';
+      if (pl.loText && !rec.loParts.includes(`${roleTag}:${pl.loText}`)) rec.loParts.push(`${roleTag}:${pl.loText}`);
+      rec.ratingEntries.push({
+        label: `${hIdx === 0 ? '上半场' : '下半场'}(${roleTag})`,
+        rt: pl.rt,
+      });
+    }
+  }
+  const h0 = halves[0]?.half;
+  const h1 = halves[1]?.half;
+  const sum = game.payloadSummary || {
+    bestA: h0?.cartBest ?? 0,
+    finA: h0?.cartFinished ?? -1,
+    scoreB: h0?.scoreB ?? 0,
+    bestB: h1?.cartBest ?? 0,
+    finB: h1?.cartFinished ?? -1,
+    scoreA: h1?.scoreB ?? 0,
+  };
+  const teams = [0, 1].map((tm) => {
+    const members = Array.from(byMember.values())
+      .filter((m) => m.team === tm)
+      .sort((a, b) => a.slot - b.slot)
+      .map((m, idx) => ({
+        ...m,
+        seatLabel: `${tm === 0 ? 'A' : 'B'}${idx + 1}`,
+        pillCls: tm === 0 ? 'tmA' : 'tmB',
+        loText: m.loParts.length === 1 ? m.loParts[0].slice(2) : (m.loParts.join(' / ') || '—'),
+        rt: combineRatingEntries(m.ratingEntries),
+        advObjSlot: -1,
+      }));
+    const best = tm === 0 ? sum.bestA : sum.bestB;
+    const fin = tm === 0 ? sum.finA : sum.finB;
+    const defSc = tm === 0 ? sum.scoreA : sum.scoreB;
+    const finTxt = best >= 1600 && fin >= 0 ? ` · 到站 ${(fin / 20).toFixed(2)}s` : '';
+    const tLabel = tm === 0 ? '蓝方' : '红方';
+    const tNm = game.teamNames?.[tm] || (tm === 0 ? 'A 队' : 'B 队');
+    return {
+      tm,
+      hdr: tm === 0 ? 'A' : 'B',
+      barCol: tm === 0 ? '#38bdf8' : '#fb7185',
+      title: `${tLabel} ${escHtml(tNm)} (进攻峰值 ${best}/1600${finTxt} · 防守击杀分 ${defSc})`,
+      members,
+      showItemsCol: true,
+    };
+  });
+  return {
+    mode: 'payload',
+    subtitle: `峰值进度 ${sum.bestA} : ${sum.bestB} · 防守击杀分 ${sum.scoreA} : ${sum.scoreB} · 共 ${totalTicks} 刻 (${(totalTicks / 20).toFixed(1)}s)`,
+    teams,
+    sepRows: [3],
+    isCombinedPayload: true,
+  };
+}
+
+function buildSingleHalfView(game, halfIdx) {
+  const mode = normalizeMode(game.mode || 'classic');
+  const hRaw = game.halves?.[halfIdx] || game.halves?.[0];
+  if (!hRaw) return null;
+  const ha = analyzeHalfSnapshot(hRaw, mode);
+  if (mode === 'crown') {
+    const scores = [hRaw.scoreA ?? 0, hRaw.scoreB ?? 0, hRaw.scoreC ?? 0];
+    const holds = Array.isArray(hRaw.crownHold) ? hRaw.crownHold : [0, 0, 0];
+    const cr = evalCrownRanks(scores, holds);
+    const hdrCls = ['A', 'B', 'C'];
+    const tLabels = ['蓝方', '红方', '绿方'];
+    const barCols = ['#38bdf8', '#fb7185', '#4ade80'];
+    const teams = [0, 1, 2].map((tm) => {
+      const members = ha.players
+        .filter((p) => p.team === tm)
+        .map((p, idx) => ({
+          ...p,
+          seatLabel: `${hdrCls[tm]}${idx + 1}`,
+          pillCls: `tm${hdrCls[tm]}`,
+          advObjSlot: p.ep,
+        }));
+      const ks = ha.teamStats?.[tm]?.killScore ?? hRaw.killScores?.[tm] ?? members.reduce((s, x) => s + x.stat.kills, 0);
+      const crownPts = Math.max(0, cr.scores[tm] - ks);
+      const rankTag = cr.ranks[tm] === 1 ? (cr.winners.length === 1 ? '🏆 第1名' : '🤝 并列第1') : `第${cr.ranks[tm]}名`;
+      const tNm = hRaw.teamNames?.[tm] || game.teamNames?.[tm] || `${hdrCls[tm]} 队`;
+      return {
+        tm,
+        hdr: hdrCls[tm],
+        barCol: barCols[tm],
+        title: `${tLabels[tm]} ${escHtml(tNm)} · ${rankTag} (${cr.scores[tm]} 分：皇冠 ${crownPts} / 击杀 ${ks} · 持冠 ${(cr.holds[tm] / 20).toFixed(1)}s)`,
+        members,
+        showItemsCol: false,
+      };
+    });
+    return {
+      mode: 'crown',
+      subtitle: `三方比分 ${cr.scores.join(' : ')} · 共 ${ha.ticks} 刻 (${(ha.ticks / 20).toFixed(1)}s)`,
+      teams,
+      sepRows: [2, 4],
+      isCombinedPayload: false,
+    };
+  }
+  if (mode === 'payload') {
+    const isH1 = hRaw.halfIdx === 1;
+    const best = Math.max(hRaw.cartBest ?? 0, hRaw.cartProgress ?? 0);
+    const fin = hRaw.cartFinished ?? -1;
+    const finTxt = best >= 1600 && fin >= 0 ? ` · 到站 ${(fin / 20).toFixed(2)}s` : '';
+    const teams = [0, 1].map((tm) => {
+      const isBlue = (isH1 ? tm === 1 : tm === 0);
+      const hdr = isBlue ? 'A' : 'B';
+      const barCol = isBlue ? '#38bdf8' : '#fb7185';
+      const roleLabel = tm === 0 ? `攻方 · ${isBlue ? '蓝方' : '红方'}` : `守方 · ${isBlue ? '蓝方' : '红方'}`;
+      const tNm = hRaw.teamNames?.[tm] || (isBlue ? (game.teamNames?.[0] || '蓝方') : (game.teamNames?.[1] || '红方'));
+      const members = ha.players
+        .filter((p) => p.team === tm)
+        .map((p, idx) => ({
+          ...p,
+          seatLabel: `${hdr}${idx + 1}`,
+          pillCls: `tm${hdr}`,
+          advObjSlot: p.ep,
+        }));
+      const suffix = tm === 0
+        ? `(推车峰值 ${best}/1600${finTxt})`
+        : `(防守击杀分 ${hRaw.scoreB ?? 0})`;
+      return {
+        tm,
+        hdr,
+        barCol,
+        title: `${roleLabel} ${escHtml(tNm)} ${suffix}`,
+        members,
+        showItemsCol: true,
+      };
+    });
+    return {
+      mode: 'payload',
+      subtitle: `${isH1 ? '下半场 · 红攻蓝守' : '上半场 · 蓝攻红守'} · 峰值进度 ${best}/1600${finTxt} · 防守击杀分 ${hRaw.scoreB ?? 0} · 共 ${ha.ticks} 刻 (${(ha.ticks / 20).toFixed(1)}s)`,
+      teams,
+      sepRows: [3],
+      isCombinedPayload: false,
+    };
+  }
+  const scores = [hRaw.scoreA ?? 0, hRaw.scoreB ?? 0];
+  const teams = [0, 1].map((tm) => {
+    const hdr = tm === 0 ? 'A' : 'B';
+    const barCol = tm === 0 ? '#38bdf8' : '#fb7185';
+    const members = ha.players
+      .filter((p) => p.team === tm)
+      .map((p, idx) => ({
+        ...p,
+        seatLabel: `${hdr}${idx + 1}`,
+        pillCls: `tm${hdr}`,
+        advObjSlot: p.ep,
+      }));
+    const ks = ha.teamStats?.[tm]?.killScore ?? hRaw.killScores?.[tm] ?? 0;
+    const zs = ha.teamStats?.[tm]?.zoneScore ?? Math.max(0, scores[tm] - ks);
+    const tNm = hRaw.teamNames?.[tm] || game.teamNames?.[tm] || `${hdr} 队`;
+    return {
+      tm,
+      hdr,
+      barCol,
+      title: `${tm === 0 ? '蓝方' : '红方'} ${escHtml(tNm)} (${scores[tm]} 分：击杀 ${ks} / 占点 ${zs})`,
+      members,
+      showItemsCol: true,
+    };
+  });
+  return {
+    mode: 'classic',
+    subtitle: `比分 ${scores[0]} : ${scores[1]} · 共 ${ha.ticks} 刻 (${(ha.ticks / 20).toFixed(1)}s)`,
+    teams,
+    sepRows: [3],
+    isCombinedPayload: false,
+  };
+}
+
+function buildBo3CumulativeView(games) {
+  const mode = normalizeMode(games[0]?.mode || 'classic');
+  const teamTags = mode === 'crown' ? ['X', 'Y', 'Z'] : ['X', 'Y'];
+  const hdrCls = ['A', 'B', 'C'];
+  const barCols = ['#38bdf8', '#fb7185', '#4ade80'];
+  const tagLabels = mode === 'crown' ? ['蓝方(首局)', '红方(首局)', '绿方(首局)'] : ['A 队(首局蓝)', 'B 队(首局红)'];
+
+  const teamInfo = new Map();
+  teamTags.forEach((tag, idx) => {
+    teamInfo.set(tag, {
+      tag,
+      idx,
+      name: games[0]?.teamNames?.[idx] || `${hdrCls[idx]} 队`,
+      wins: 0,
+      totalScore: 0,
+      totalHold: 0,
+      totalBest: 0,
+      totalDefScore: 0,
+    });
+  });
+
+  const byMember = new Map();
+  let totalTicks = 0;
+
+  for (let gIdx = 0; gIdx < games.length; gIdx++) {
+    const g = games[gIdx];
+    const gNum = g.gameIndex || (gIdx + 1);
+    const sideTagAt = (tm) => {
+      const slotStart = mode === 'crown' ? tm * 2 : tm * 3;
+      const rs = g.roomSeats?.[slotStart];
+      return rs?.teamTag || teamTags[tm] || 'X';
+    };
+    if (mode === 'crown') {
+      const scores = [g.scoreA ?? 0, g.scoreB ?? 0, g.scoreC ?? 0];
+      const holds = Array.isArray(g.crownHold) ? g.crownHold : [0, 0, 0];
+      for (let tm = 0; tm < 3; tm++) {
+        const ti = teamInfo.get(sideTagAt(tm));
+        if (ti) {
+          ti.totalScore += scores[tm];
+          ti.totalHold += holds[tm] || 0;
+        }
+      }
+      if (g.winnerTeam === 'A' || g.winnerTeam === 'B' || g.winnerTeam === 'C') {
+        const winTm = g.winnerTeam === 'A' ? 0 : (g.winnerTeam === 'B' ? 1 : 2);
+        const ti = teamInfo.get(sideTagAt(winTm));
+        if (ti) ti.wins += 1;
+      }
+    } else if (mode === 'payload') {
+      const ps = g.payloadSummary || {};
+      const t0 = teamInfo.get(sideTagAt(0));
+      const t1 = teamInfo.get(sideTagAt(1));
+      if (t0) { t0.totalBest += ps.bestA || 0; t0.totalDefScore += ps.scoreA || 0; }
+      if (t1) { t1.totalBest += ps.bestB || 0; t1.totalDefScore += ps.scoreB || 0; }
+      if (g.winnerTeam === 'A' && t0) t0.wins += 1;
+      else if (g.winnerTeam === 'B' && t1) t1.wins += 1;
+    } else {
+      const t0 = teamInfo.get(sideTagAt(0));
+      const t1 = teamInfo.get(sideTagAt(1));
+      if (t0) t0.totalScore += g.scoreA ?? 0;
+      if (t1) t1.totalScore += g.scoreB ?? 0;
+      if (g.winnerTeam === 'A' && t0) t0.wins += 1;
+      else if (g.winnerTeam === 'B' && t1) t1.wins += 1;
+    }
+
+    const perGameMemberRatings = new Map();
+    for (const hRaw of (g.halves || [])) {
+      const ha = analyzeHalfSnapshot(hRaw, mode);
+      totalTicks += ha.ticks;
+      for (const pl of ha.players) {
+        if (!byMember.has(pl.memberId)) {
+          byMember.set(pl.memberId, {
+            memberId: pl.memberId,
+            name: pl.name,
+            teamTag: pl.teamTag,
+            order: byMember.size,
+            stat: emptyStatRow(),
+            adv: null,
+            ms: null,
+            hpItems: 0,
+            spItems: 0,
+            loText: pl.loText,
+            gameRatings: [],
+          });
+        }
+        const rec = byMember.get(pl.memberId);
+        addStatRow(rec.stat, pl.stat);
+        rec.adv = addNumArr(rec.adv, pl.adv, 13);
+        rec.ms = addNumArr(rec.ms, pl.ms, 6);
+        rec.tactic = addNumArr(rec.tactic, pl.tactic, 3);
+        rec.hpItems += pl.hpItems;
+        rec.spItems += pl.spItems;
+        if (pl.loText) rec.loText = pl.loText;
+        if (!perGameMemberRatings.has(pl.memberId)) perGameMemberRatings.set(pl.memberId, []);
+        perGameMemberRatings.get(pl.memberId).push({
+          label: mode === 'payload' ? `第${gNum}局${hRaw.halfIdx === 0 ? '上' : '下'}` : `第${gNum}局`,
+          rt: pl.rt,
+        });
+      }
+    }
+    for (const [mid, arr] of perGameMemberRatings.entries()) {
+      const rec = byMember.get(mid);
+      if (!rec || !arr.length) continue;
+      const gameCombined = combineRatingEntries(arr);
+      rec.gameRatings.push({ label: `第${gNum}局`, rt: gameCombined });
+    }
+  }
+
+  let crownBo3Ranks = null;
+  if (mode === 'crown') {
+    const winArr = teamTags.map((t) => teamInfo.get(t).wins);
+    const scArr = teamTags.map((t) => teamInfo.get(t).totalScore);
+    const rankScore = teamTags.map((_, i) => winArr[i] * 100000 + scArr[i]);
+    const holdArr = teamTags.map((t) => teamInfo.get(t).totalHold);
+    crownBo3Ranks = evalCrownRanks(rankScore, holdArr);
+  }
+
+  const teams = teamTags.map((tag, idx) => {
+    const ti = teamInfo.get(tag);
+    const members = Array.from(byMember.values())
+      .filter((m) => m.teamTag === tag)
+      .sort((a, b) => a.order - b.order)
+      .map((m, mi) => ({
+        ...m,
+        seatLabel: `${hdrCls[idx]}${mi + 1}`,
+        pillCls: `tm${hdrCls[idx]}`,
+        rt: combineRatingEntries(m.gameRatings),
+        advObjSlot: -1,
+      }));
+    let title;
+    if (mode === 'crown') {
+      const rk = crownBo3Ranks.ranks[idx];
+      const rankTag = rk === 1 ? (crownBo3Ranks.winners.length === 1 ? '🏆 第1名' : '🤝 并列第1') : `第${rk}名`;
+      title = `${tagLabels[idx]} ${escHtml(ti.name)} · ${rankTag} (${ti.wins} 胜 · 累计 ${ti.totalScore} 分 · 持冠 ${(ti.totalHold / 20).toFixed(1)}s)`;
+    } else if (mode === 'payload') {
+      title = `${tagLabels[idx]} ${escHtml(ti.name)} (BO3 ${ti.wins} 胜 · 累计推进 ${ti.totalBest} · 防守击杀分 ${ti.totalDefScore})`;
+    } else {
+      title = `${tagLabels[idx]} ${escHtml(ti.name)} (BO3 ${ti.wins} 胜 · 累计 ${ti.totalScore} 分)`;
+    }
+    return {
+      tm: idx,
+      hdr: hdrCls[idx],
+      barCol: barCols[idx],
+      title,
+      members,
+      showItemsCol: mode !== 'crown',
+    };
+  });
+
+  const winsStr = teamTags.map((t) => teamInfo.get(t).wins).join(' : ');
+  return {
+    mode,
+    subtitle: `BO3 综合（已打 ${games.length} 局 · 胜场 ${winsStr} · 累计 ${totalTicks} 刻 / ${(totalTicks / 20).toFixed(1)}s）`,
+    teams,
+    sepRows: mode === 'crown' ? [2, 4] : [3],
+    isCombinedPayload: mode === 'payload',
+  };
+}
+
+function resolveStructuredStatsModel() {
+  const games = activeStatsContext.games;
+  if (!Array.isArray(games) || !games.length) return null;
+  if (games.length >= 2 && activeStatsContext.gameSel === 'all') {
+    return buildBo3CumulativeView(games);
+  }
+  const gIdx = clamp(Number(activeStatsContext.gameSel) || 0, 0, games.length - 1);
+  const game = games[gIdx];
+  const mode = normalizeMode(game.mode || 'classic');
+  if (mode === 'payload' && Array.isArray(game.halves) && game.halves.length >= 2) {
+    if (activeStatsContext.halfSel === 'all') return buildPayloadCombinedView(game);
+    const hIdx = activeStatsContext.halfSel === 1 ? 1 : 0;
+    return buildSingleHalfView(game, hIdx);
+  }
+  return buildSingleHalfView(game, 0);
+}
+
+function buildScopeTabsHtml() {
+  const games = activeStatsContext.games;
+  if (!Array.isArray(games) || !games.length) return '';
+  let html = '';
+  if (games.length >= 2) {
+    const gBtns = [`<button class="btn" data-bo3-game="all" ${activeStatsContext.gameSel === 'all' ? 'disabled' : ''}>BO3 综合 (${games.length}局)</button>`];
+    for (let i = 0; i < games.length; i++) {
+      const gn = games[i].gameIndex || (i + 1);
+      gBtns.push(`<button class="btn" data-bo3-game="${i}" ${activeStatsContext.gameSel === i ? 'disabled' : ''}>第 ${gn} 局</button>`);
+    }
+    html += `<div class="payload-stats-tabs bo3-tabs">${gBtns.join('')}<span class="tab-hint">默认显示综合战绩与 Rating（BO3 终局 ELO 按综合 Rating 结算），可切换单局</span></div>`;
+  }
+  if (activeStatsContext.gameSel !== 'all') {
+    const gIdx = clamp(Number(activeStatsContext.gameSel) || 0, 0, games.length - 1);
+    const game = games[gIdx];
+    if (normalizeMode(game?.mode) === 'payload' && Array.isArray(game.halves) && game.halves.length >= 2) {
+      html += `<div class="payload-stats-tabs">
+        <button class="btn" data-pl-half="all" ${activeStatsContext.halfSel === 'all' ? 'disabled' : ''}>整局综合</button>
+        <button class="btn" data-pl-half="0" ${activeStatsContext.halfSel === 0 ? 'disabled' : ''}>上半场 · 蓝攻红守</button>
+        <button class="btn" data-pl-half="1" ${activeStatsContext.halfSel === 1 ? 'disabled' : ''}>下半场 · 红攻蓝守</button>
+        <span class="tab-hint">攻防两半场综合数据与 Rating，可单独查看进攻 / 防守半场</span></div>`;
+    }
+  }
+  return html;
+}
+
+function bindScopeTabHandlers(rerender) {
+  const root = $('statsBody');
+  for (const btn of root.querySelectorAll('[data-bo3-game]')) {
+    btn.onclick = () => {
+      const v = btn.dataset.bo3Game;
+      activeStatsContext.gameSel = v === 'all' ? 'all' : Number(v);
+      activeStatsContext.halfSel = 'all';
+      rerender();
+    };
+  }
+  for (const btn of root.querySelectorAll('[data-pl-half]')) {
+    btn.onclick = () => {
+      const v = btn.dataset.plHalf;
+      activeStatsContext.halfSel = v === 'all' ? 'all' : Number(v);
+      rerender();
+    };
+  }
+}
+
+function renderBasicStatsFromModel(model) {
+  $('statsSub').textContent = model.subtitle;
+  const allMembers = model.teams.flatMap((t) => t.members);
+  const maxDmg = Math.max(100, ...allMembers.map((m) => m.stat.dmgDealt || 0));
+  const maxTaken = Math.max(100, ...allMembers.map((m) => m.stat.dmgTaken || 0));
+  const maxHeal = Math.max(100, ...allMembers.map((m) => m.stat.healDone || 0));
+  const maxCc = Math.max(20, ...allMembers.map((m) => (m.stat.stunT || 0) + (m.stat.slowT || 0)));
+
+  let mvpId = null, mvpScore = -1e9;
+  for (const m of allMembers) {
+    const sc = m.rt?.rating ?? 0;
+    if (sc > mvpScore) { mvpScore = sc; mvpId = m.memberId; }
+  }
+
+  let html = buildScopeTabsHtml();
+  for (const team of model.teams) {
+    const sumDmg = team.members.reduce((s, m) => s + (m.stat.dmgDealt || 0), 0);
+    const sumTaken = team.members.reduce((s, m) => s + (m.stat.dmgTaken || 0), 0);
+    const sumHeal = team.members.reduce((s, m) => s + (m.stat.healDone || 0), 0);
+    const sumCc = team.members.reduce((s, m) => s + (m.stat.stunT || 0) + (m.stat.slowT || 0), 0);
+    const sumK = team.members.reduce((s, m) => s + (m.stat.kills || 0), 0);
+    const sumD = team.members.reduce((s, m) => s + (m.stat.deaths || 0), 0);
+    const sumA = team.members.reduce((s, m) => s + (m.stat.assists || 0), 0);
+    const sumHp = team.members.reduce((s, m) => s + (m.hpItems || 0), 0);
+    const sumSp = team.members.reduce((s, m) => s + (m.spItems || 0), 0);
+    const itemSumTxt = team.showItemsCol ? ` · 道具 血${sumHp}/蓝${sumSp}` : '';
+    const itemHdr = team.showItemsCol ? '<th>道具 (血/蓝)</th>' : '';
+
+    html += `<div class="st-team"><div class="st-team-hdr ${team.hdr}"><span>${team.title}</span><span class="st-team-sum">KDA ${sumK}/${sumD}/${sumA}${itemSumTxt} · 伤害 ${Math.round(sumDmg / 100)} · 承伤 ${Math.round(sumTaken / 100)} · 治疗 ${Math.round(sumHeal / 100)} · 控制 ${(sumCc / 20).toFixed(1)}s</span></div>`;
+    html += `<table class="st-tbl"><thead><tr><th>角色</th><th>Rating</th><th>配装</th><th>K / D / A</th>${itemHdr}<th>造成伤害</th><th>承受伤害</th><th>治疗量</th><th>控制时长 (晕/缓)</th></tr></thead><tbody>`;
+    for (const m of team.members) {
+      const r = m.stat;
+      const ccTot = (r.stunT || 0) + (r.slowT || 0);
+      const mvpHtml = m.memberId === mvpId ? '<span class="st-mvp">MVP</span>' : '';
+      const itemCell = team.showItemsCol ? `<td class="st-kda">血 ${m.hpItems || 0} / 蓝 ${m.spItems || 0}</td>` : '';
+      const seatIdx = team.members.indexOf(m);
+      const seatBadge = `<span class="st-seat ${team.hdr}">${escHtml(m.seatTag || `${team.hdr}${seatIdx + 1}`)}</span>`;
+      html += `<tr>
+        <td class="st-name-cell">${seatBadge}<b>${escHtml(m.name)}</b>${mvpHtml}</td>
+        <td><span class="st-rating ${ratingTierClass(m.rt.rating)}" title="${escHtml(ratingTooltip(m.rt))}">${m.rt.rating.toFixed(2)}</span></td>
+        <td class="st-lo-cell">${escHtml(m.loText || '—')}</td>
+        <td class="st-kda">${r.kills} / ${r.deaths} / ${r.assists}</td>
+        ${itemCell}
+        <td><div class="st-barwrap"><span>${Math.round(r.dmgDealt / 100)}</span><div class="st-bar"><i style="width:${(100 * r.dmgDealt / maxDmg).toFixed(1)}%;background:${team.barCol}"></i></div></div></td>
+        <td><div class="st-barwrap"><span>${Math.round(r.dmgTaken / 100)}</span><div class="st-bar"><i style="width:${(100 * r.dmgTaken / maxTaken).toFixed(1)}%;background:#f59e0b"></i></div></div></td>
+        <td><div class="st-barwrap"><span>${Math.round(r.healDone / 100)}</span><div class="st-bar"><i style="width:${(100 * r.healDone / maxHeal).toFixed(1)}%;background:#22c55e"></i></div></div></td>
+        <td><div class="st-barwrap"><span>${(ccTot / 20).toFixed(1)}s <span class="st-cc-sub">(${(r.stunT / 20).toFixed(1)}/${(r.slowT / 20).toFixed(1)})</span></span><div class="st-bar"><i style="width:${(100 * ccTot / maxCc).toFixed(1)}%;background:#c084fc"></i></div></div></td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>`;
+  }
+  $('statsBody').innerHTML = html;
+  bindScopeTabHandlers(renderBasicStats);
+}
+
+function renderAdvancedStatsFromModel(model) {
+  $('statsSub').textContent = model.subtitle;
+  const mode = model.mode;
+  const allMembers = model.teams.flatMap((t) => t.members);
+  const advList = allMembers.filter((m) => Array.isArray(m.adv));
+  let html = buildScopeTabsHtml();
+
+  if (advList.length) {
+    const maxCols = [0, 1, 2, 3, 4, 5].map(() => 0);
+    for (const m of advList) {
+      maxCols[0] = Math.max(maxCols[0], m.adv[0] || 0);
+      maxCols[1] = Math.max(maxCols[1], m.stat?.stunT || 0);
+      maxCols[2] = Math.max(maxCols[2], m.adv[1] || 0);
+      maxCols[3] = Math.max(maxCols[3], m.adv[2] || 0);
+      maxCols[4] = Math.max(maxCols[4], mode === 'crown' ? (m.ms?.[0] || 0) : (mode === 'payload' ? (m.ms?.[0] || m.adv[3] || 0) : (m.adv[3] || 0)));
+      maxCols[5] = Math.max(maxCols[5], mode === 'crown' ? (m.ms?.[2] || 0) : (m.adv[4] || 0));
+    }
+    const fmtNum = (val, text, maxV) => {
+      if (!val) return `<span class="num-zero">${text}</span>`;
+      if (maxV > 0 && val === maxV) return `<span class="num-hi">${text}</span>`;
+      return text;
+    };
+    const statsRows = advList.map((m) => {
+      const [
+        blocked = 0, slow = 0, evaded = 0, hold = 0, suppress = 0, kills = 0, hpItems = 0, spItems = 0, ,
+        deathSaved = 0, allyShield = 0, blessDmgSaved = 0, blessSaves = 0,
+      ] = m.adv;
+      const ms = m.ms;
+      const protParts = [];
+      if (deathSaved > 0) protParts.push(`挡死宣 ${(deathSaved / 100).toFixed(0)}`);
+      if (allyShield > 0) protParts.push(`友盾 ${(allyShield / 100).toFixed(0)}`);
+      if (blessSaves > 0 || blessDmgSaved > 0) {
+        protParts.push(`不死 ${blessSaves}次/${(blessDmgSaved / 100).toFixed(0)}`);
+      }
+      const protCell = protParts.length ? protParts.join(' · ') : '<span class="num-zero">—</span>';
+      let objCol1 = fmtNum(hold, (hold / 20).toFixed(2), maxCols[4]);
+      let objCol2 = `${fmtNum(suppress, (suppress / 100).toFixed(2), maxCols[5])} <span class="num-zero">/</span> ${kills ? `<b>${kills}</b>` : '<span class="num-zero">0</span>'}`;
+      if (mode === 'payload') {
+        const effHold = ms ? ms[0] : hold;
+        objCol1 = `${fmtNum(effHold, (effHold / 20).toFixed(1), maxCols[4])} <small class="num-zero">(圈 ${(hold / 20).toFixed(1)})</small>`;
+        const showDefSlow = (model.isCombinedPayload || m.advObjSlot >= 3) && ms && ms[5] > 0;
+        const defSlowTxt = showDefSlow ? ` · 减车 ${((ms[5] / 100) / 20).toFixed(1)}s` : '';
+        const facTxt = ((model.isCombinedPayload || m.advObjSlot < 3) && ms && ms[2] > 0 ? ` · 拆塔 ${(ms[2] / 100).toFixed(0)}` : '')
+          + ((model.isCombinedPayload || m.advObjSlot >= 3) && ms && ms[1] > 0 ? ` · 设施 ${ms[1]}次` : '')
+          + defSlowTxt;
+        objCol2 = `${fmtNum(suppress, (suppress / 100).toFixed(0), maxCols[5])} / ${kills ? `<b>${kills}</b>` : '<span class="num-zero">0</span>'}${facTxt}`;
+      } else if (mode === 'crown') {
+        const cHold = ms?.[0] || 0;
+        const cEscort = ms?.[4] || 0;
+        const cTgDmg = ms?.[2] || 0;
+        const cTgK = ms?.[3] || 0;
+        const cPick = ms?.[1] || 0;
+        objCol1 = `${fmtNum(cHold, (cHold / 20).toFixed(1), maxCols[4])} <small class="num-zero">/ 护 ${(cEscort / 20).toFixed(1)}</small>`;
+        objCol2 = `${fmtNum(cTgDmg, (cTgDmg / 100).toFixed(0), maxCols[5])} / ${cTgK ? `<b>${cTgK}杀</b>` : '<span class="num-zero">0</span>'} · 抢${cPick}`;
+      }
+      objCol1 += cooperationLabel(mode, m.tactic);
+      const seatCellHtml = `<span class="seat-cell"><span class="seat-pill ${m.pillCls}">${m.seatLabel}</span><b>${escHtml(m.name)}</b></span>`;
+      return [
+        seatCellHtml,
+        fmtNum(blocked, (blocked / 100).toFixed(2), maxCols[0]),
+        m.stat ? fmtNum(m.stat.stunT, (m.stat.stunT / 20).toFixed(2), maxCols[1]) : '—',
+        `${fmtNum(slow, (slow / 2000).toFixed(2), maxCols[2])} <small class="num-zero" title="刻 × 百分数">(${slow})</small>`,
+        fmtNum(evaded, (evaded / 100).toFixed(2), maxCols[3]),
+        objCol1,
+        objCol2,
+        `<span class="item-pair"><span class="hp">${hpItems}</span><span class="num-zero">/</span><span class="sp">${spItems}</span></span>`,
+        protCell,
+        m.rt ? ratingCell(m.rt) : '<span class="bdg bdg-mute">缺少 STAT</span>',
+      ];
+    });
+    const modeNote = mode === 'payload'
+      ? '推车攻防专属 Rating（攻3/守2分拆基线，参考分 <b>1.00</b>）：战损与输出为双向加扣分，推车/阻车、拆塔/炮台/迫击炮（含进度与时间加权有效减车）、前排抗压、控制与抢道具均为单向仅加分（≥0），拆塔伤害只计入目标贡献。'
+      : mode === 'crown'
+        ? '皇冠湖心岛专属 Rating（2v2v2 独立基线，参考分 <b>1.00</b>）：战损与输出为双向（持冠风筝自动下调输出要求），持冠、近身及外围掩护（护为240格内原始时间，掩护为加权时间）、抢冠、猎冠与加速包/迫击炮均为单向仅加分（≥0），并防挂机蹭伤与低分刷单项。'
+        : '经典 3v3 综合 Rating（参考分 <b>1.00</b> · 不设上限封顶）：核心战损与输出（主杖除外）走双向，占点/压制/前排扛伤/规避/保护救场/控制/道具均为单向仅加分（≥0），并防挂机蹭伤与低分刷单项。';
+    const col5Hdr = mode === 'payload' ? '有效推/守 秒' : (mode === 'crown' ? '持冠 / 护驾 秒' : '驻点 秒');
+    const col6Hdr = mode === 'payload' ? '车圈压制 / 设施' : (mode === 'crown' ? '猎冠伤/杀 · 抢冠' : '压制 HP / 击杀');
+    html += `<div class="adv-section"><div class="adv-sec-hdr"><h4>综合评分（Rating）</h4><span class="adv-sec-sub">长期均值目标 0.99～1.05 · 协作计入目标项，无胜负加扣分</span></div>
+      <div class="replay-note" style="margin:10px 12px">${modeNote}</div>
+      ${rowsTable(['席位', '重伤减疗 HP', '眩晕 秒', '加权减速 秒（原值）', '规避潜伤 HP', col5Hdr,
+        col6Hdr, '道具 HP / SP', '保护 / 救生', '综合评分 (Rating) / 分项增减'], statsRows, 'adv-tbl')}</div>`;
+  } else {
+    html += '<p class="replay-muted">当前视图暂无高级统计记录。</p>';
+  }
+
+  $('statsBody').innerHTML = html;
+  for (const tbody of $('statsBody').querySelectorAll('.adv-section tbody')) {
+    for (const idx of (model.sepRows || [3])) {
+      const tr = tbody.children[idx];
+      if (tr) tr.classList.add('team-sep');
+    }
+  }
+  bindScopeTabHandlers(renderAdvancedStats);
+}
+
 function renderBasicStats() {
+  const structured = resolveStructuredStatsModel();
+  if (structured) {
+    renderBasicStatsFromModel(structured);
+    return;
+  }
   if (!R) return;
   const resolved = resolveMatchStats();
   if (!resolved) return;
   const { rows, estimated } = resolved;
+  const mode = normalizeMode(R.mode || R.map?.mode || 'classic');
   const lastSt = R.states[R.n] || R.states[0];
   const scoreA = lastSt ? lastSt.scoreA : 0;
   const scoreB = lastSt ? lastSt.scoreB : 0;
-  $('statsSub').textContent = `比分 ${scoreA} : ${scoreB} · 共 ${R.n} 刻 (${(R.n / 20).toFixed(1)}s)${estimated ? ' · 旧回放部分数据为估算值' : ''}`;
+  const scoreC = lastSt ? (lastSt.scoreC ?? 0) : 0;
 
   const itemPicks = Array.from({ length: 6 }, () => ({ hp: 0, sp: 0 }));
-  const killScores = [0, 0];
+  const killScores = [0, 0, 0];
   for (const ev of R.events) {
     if (ev.kind === 'item' && ev.a >= 0 && ev.a < 6) {
       if (ev.b === 0) itemPicks[ev.a].hp++;
       else itemPicks[ev.a].sp++;
     } else if (ev.kind === 'kill') {
-      const tm = ev.a >= 0 ? (ev.a < 3 ? 0 : 1) : (ev.b < 3 ? 1 : 0);
-      killScores[tm] += ev.d || 0;
+      const tm = ev.a >= 0 ? slotTeam(mode, ev.a) : (ev.b >= 0 ? (slotTeam(mode, ev.b) === 0 ? 1 : 0) : 0);
+      killScores[tm] = (killScores[tm] || 0) + (ev.d || 0);
     }
   }
-  const teamScores = [scoreA, scoreB];
+  const teamScores = [scoreA, scoreB, scoreC];
+  const activeSlots = [0, 1, 2, 3, 4, 5].filter((p) => slotActive(mode, p));
 
-  const maxDmg = Math.max(100, ...rows.map((r) => r.dmgDealt));
-  const maxTaken = Math.max(100, ...rows.map((r) => r.dmgTaken));
-  const maxHeal = Math.max(100, ...rows.map((r) => r.healDone));
-  const maxCc = Math.max(20, ...rows.map((r) => r.stunT + r.slowT));
+  const maxDmg = Math.max(100, ...activeSlots.map((p) => rows[p]?.dmgDealt || 0));
+  const maxTaken = Math.max(100, ...activeSlots.map((p) => rows[p]?.dmgTaken || 0));
+  const maxHeal = Math.max(100, ...activeSlots.map((p) => rows[p]?.healDone || 0));
+  const maxCc = Math.max(20, ...activeSlots.map((p) => (rows[p]?.stunT || 0) + (rows[p]?.slowT || 0)));
 
+  const modeStatsList = (Array.isArray(R.modeStats) && R.modeStats.some(Boolean))
+    ? R.modeStats
+    : deriveModeStatsFromReplay(R);
   const ratings = rows.map((r, p) => computePlayerRating(
     r,
     R.advancedStats?.[p] || null,
     R.n,
     itemPicks[p].hp + itemPicks[p].sp,
     R.players?.[p] || null,
+    { mode, slot: p, modeStat: modeStatsList?.[p] || null, tacticStat: R.tacticStats?.[p] },
   ));
 
-  let mvpSlot = 0, mvpScore = -1e9;
-  for (let p = 0; p < 6; p++) {
+  let mvpSlot = activeSlots[0] ?? 0, mvpScore = -1e9;
+  for (const p of activeSlots) {
     const sc = ratings[p].rating;
     if (sc > mvpScore) { mvpScore = sc; mvpSlot = p; }
   }
 
   let html = '';
-  for (const tm of [0, 1]) {
-    const tRows = [0, 1, 2].map((k) => ({ p: tm * 3 + k, r: rows[tm * 3 + k], pl: R.players[tm * 3 + k], it: itemPicks[tm * 3 + k], rt: ratings[tm * 3 + k] }));
+  if (mode === 'crown') {
+    const cr = evalCrownRanks([scoreA, scoreB, scoreC], lastSt?.crown?.hold || [0, 0, 0]);
+    $('statsSub').textContent = `三方比分 ${cr.scores.join(' : ')} · 共 ${R.n} 刻 (${(R.n / 20).toFixed(1)}s)${estimated ? ' · 估算值' : ''}`;
+    const hdrCls = ['A', 'B', 'C'];
+    const tLabels = ['蓝方', '红方', '绿方'];
+    const barCols = ['#38bdf8', '#fb7185', '#4ade80'];
+    for (const tm of [0, 1, 2]) {
+      const tRows = [tm * 2, tm * 2 + 1].map((p) => ({ p, r: rows[p], pl: R.players[p], rt: ratings[p] }));
+      const sumDmg = tRows.reduce((s, x) => s + x.r.dmgDealt, 0);
+      const sumTaken = tRows.reduce((s, x) => s + x.r.dmgTaken, 0);
+      const sumHeal = tRows.reduce((s, x) => s + x.r.healDone, 0);
+      const sumCc = tRows.reduce((s, x) => s + x.r.stunT + x.r.slowT, 0);
+      const sumK = tRows.reduce((s, x) => s + x.r.kills, 0);
+      const sumD = tRows.reduce((s, x) => s + x.r.deaths, 0);
+      const sumA = tRows.reduce((s, x) => s + x.r.assists, 0);
+      const ks = R.teamStats?.[tm]?.killScore ?? killScores[tm];
+      const crownPts = Math.max(0, cr.scores[tm] - ks);
+      const rankTag = cr.ranks[tm] === 1 ? (cr.winners.length === 1 ? '🏆 第1名' : '🤝 并列第1') : `第${cr.ranks[tm]}名`;
+      const customTeamNm = R.teamNames?.[tm] || `${hdrCls[tm]} 队`;
+      const tName = `${tLabels[tm]} ${escHtml(customTeamNm)} · ${rankTag} (${cr.scores[tm]} 分：皇冠 ${crownPts} / 击杀 ${ks} · 持冠 ${(cr.holds[tm] / 20).toFixed(1)}s)`;
+      html += `<div class="st-team"><div class="st-team-hdr ${hdrCls[tm]}"><span>${tName}</span><span class="st-team-sum">KDA ${sumK}/${sumD}/${sumA} · 伤害 ${Math.round(sumDmg / 100)} · 承伤 ${Math.round(sumTaken / 100)} · 治疗 ${Math.round(sumHeal / 100)} · 控制 ${(sumCc / 20).toFixed(1)}s</span></div>`;
+      html += `<table class="st-tbl"><thead><tr><th>角色</th><th>Rating</th><th>配装</th><th>K / D / A</th><th>造成伤害</th><th>承受伤害</th><th>治疗量</th><th>控制时长 (晕/缓)</th></tr></thead><tbody>`;
+      for (const { p, r, pl, rt } of tRows) {
+        const ccTot = r.stunT + r.slowT;
+        const mvpHtml = p === mvpSlot ? '<span class="st-mvp">MVP</span>' : '';
+        const loTxt = `${BODY_NAMES[pl.body]}·${WEP_NAMES[pl.main]}/${WEP_NAMES[pl.sub]}`;
+        const seatBadge = `<span class="st-seat ${hdrCls[tm]}">${hdrCls[tm]}${(p % 2) + 1}</span>`;
+        html += `<tr>
+          <td class="st-name-cell">${seatBadge}<b>${escHtml(pl.name || `${hdrCls[tm]}${(p % 2) + 1}`)}</b>${mvpHtml}</td>
+          <td><span class="st-rating ${ratingTierClass(rt.rating)}" title="${escHtml(ratingTooltip(rt))}">${rt.rating.toFixed(2)}</span></td>
+          <td class="st-lo-cell">${escHtml(loTxt)}</td>
+          <td class="st-kda">${r.kills} / ${r.deaths} / ${r.assists}</td>
+          <td><div class="st-barwrap"><span>${Math.round(r.dmgDealt / 100)}</span><div class="st-bar"><i style="width:${(100 * r.dmgDealt / maxDmg).toFixed(1)}%;background:${barCols[tm]}"></i></div></div></td>
+          <td><div class="st-barwrap"><span>${Math.round(r.dmgTaken / 100)}</span><div class="st-bar"><i style="width:${(100 * r.dmgTaken / maxTaken).toFixed(1)}%;background:#f59e0b"></i></div></div></td>
+          <td><div class="st-barwrap"><span>${Math.round(r.healDone / 100)}</span><div class="st-bar"><i style="width:${(100 * r.healDone / maxHeal).toFixed(1)}%;background:#22c55e"></i></div></div></td>
+          <td><div class="st-barwrap"><span>${(ccTot / 20).toFixed(1)}s <span class="st-cc-sub">(${(r.stunT / 20).toFixed(1)}/${(r.slowT / 20).toFixed(1)})</span></span><div class="st-bar"><i style="width:${(100 * ccTot / maxCc).toFixed(1)}%;background:#c084fc"></i></div></div></td>
+        </tr>`;
+      }
+      html += `</tbody></table></div>`;
+    }
+    $('statsBody').innerHTML = html;
+    return;
+  }
+
+  const bestCart = Math.max(lastSt?.cart?.best || 0, lastSt?.cart?.progress || 0);
+  const finCart = lastSt?.cart?.finished ?? -1;
+  if (mode === 'payload') {
+    const finTxt = bestCart >= 1600 && finCart >= 0 ? ` · 到站 ${(finCart / 20).toFixed(2)}s` : '';
+    $('statsSub').textContent = `峰值进度 ${bestCart}/1600${finTxt} · 防守击杀分 ${scoreB} · 共 ${R.n} 刻 (${(R.n / 20).toFixed(1)}s)`;
+  } else {
+    $('statsSub').textContent = `比分 ${scoreA} : ${scoreB} · 共 ${R.n} 刻 (${(R.n / 20).toFixed(1)}s)${estimated ? ' · 旧回放部分数据为估算值' : ''}`;
+  }
+
+  const teamConfigs = mode === 'payload'
+    ? [
+        { tm: 0, slots: [0, 1, 2], hdr: 'A', label: '攻方', barCol: '#38bdf8' },
+        { tm: 1, slots: [3, 4], hdr: 'B', label: '守方', barCol: '#fb7185' },
+      ]
+    : [
+        { tm: 0, slots: [0, 1, 2], hdr: 'A', label: '蓝方', barCol: '#38bdf8' },
+        { tm: 1, slots: [3, 4, 5], hdr: 'B', label: '红方', barCol: '#fb7185' },
+      ];
+
+  for (const { tm, slots: tSlots, hdr, label, barCol } of teamConfigs) {
+    const tRows = tSlots.map((p) => ({ p, r: rows[p], pl: R.players[p], it: itemPicks[p], rt: ratings[p] }));
     const sumDmg = tRows.reduce((s, x) => s + x.r.dmgDealt, 0);
     const sumTaken = tRows.reduce((s, x) => s + x.r.dmgTaken, 0);
     const sumHeal = tRows.reduce((s, x) => s + x.r.healDone, 0);
@@ -6457,19 +8758,24 @@ function renderBasicStats() {
       hpItems: tRows.reduce((s, x) => s + x.it.hp, 0),
       spItems: tRows.reduce((s, x) => s + x.it.sp, 0),
     };
-    const board = boardNames(R.players, tm);
-    const tName = `${tm ? '红方' : '蓝方'} ${escHtml(board.team)} (${teamScores[tm]} 分：击杀 ${ts.killScore} / 占点 ${ts.zoneScore})`;
-    const barCol = tm === 0 ? '#38bdf8' : '#fb7185';
-    html += `<div class="st-team"><div class="st-team-hdr ${tm === 0 ? 'A' : 'B'}"><span>${tName}</span><span class="st-team-sum">KDA ${sumK}/${sumD}/${sumA} · 道具 血${ts.hpItems}/蓝${ts.spItems} · 伤害 ${Math.round(sumDmg / 100)} · 承伤 ${Math.round(sumTaken / 100)} · 治疗 ${Math.round(sumHeal / 100)} · 控制 ${(sumCc / 20).toFixed(1)}s</span></div>`;
+    const customTeamNm = R.teamNames?.[tm] || boardNames(R.players, tm).team;
+    const finTxt = bestCart >= 1600 && finCart >= 0 ? ` · 到站 ${(finCart / 20).toFixed(2)}s` : '';
+    const scoreSuffix = mode === 'payload'
+      ? (tm === 0 ? `(进攻峰值 ${bestCart}/1600${finTxt})` : `(防守击杀分 ${scoreB})`)
+      : `(${teamScores[tm]} 分：击杀 ${ts.killScore} / 占点 ${ts.zoneScore})`;
+    const tName = `${label} ${escHtml(customTeamNm)} ${scoreSuffix}`;
+    html += `<div class="st-team"><div class="st-team-hdr ${hdr}"><span>${tName}</span><span class="st-team-sum">KDA ${sumK}/${sumD}/${sumA} · 道具 血${ts.hpItems}/蓝${ts.spItems} · 伤害 ${Math.round(sumDmg / 100)} · 承伤 ${Math.round(sumTaken / 100)} · 治疗 ${Math.round(sumHeal / 100)} · 控制 ${(sumCc / 20).toFixed(1)}s</span></div>`;
     html += `<table class="st-tbl"><thead><tr><th>角色</th><th>Rating</th><th>配装</th><th>K / D / A</th><th>道具 (血/蓝)</th><th>造成伤害</th><th>承受伤害</th><th>治疗量</th><th>控制时长 (晕/缓)</th></tr></thead><tbody>`;
     for (const { p, r, pl, it, rt } of tRows) {
       const ccTot = r.stunT + r.slowT;
       const mvpHtml = p === mvpSlot ? '<span class="st-mvp">MVP</span>' : '';
       const loTxt = `${BODY_NAMES[pl.body]}·${WEP_NAMES[pl.main]}/${WEP_NAMES[pl.sub]}`;
+      const memberDisplay = boardNames(R.players, tm).members[p % 3];
+      const seatBadge = `<span class="st-seat ${hdr}">${hdr}${(p % 3) + 1}</span>`;
       html += `<tr>
-        <td><b>${escHtml(board.members[p % 3])}</b>${mvpHtml}</td>
+        <td class="st-name-cell">${seatBadge}<b>${escHtml(memberDisplay)}</b>${mvpHtml}</td>
         <td><span class="st-rating ${ratingTierClass(rt.rating)}" title="${escHtml(ratingTooltip(rt))}">${rt.rating.toFixed(2)}</span></td>
-        <td style="color:#94a3b8">${escHtml(loTxt)}</td>
+        <td class="st-lo-cell">${escHtml(loTxt)}</td>
         <td class="st-kda">${r.kills} / ${r.deaths} / ${r.assists}</td>
         <td class="st-kda">血 ${it.hp} / 蓝 ${it.sp}</td>
         <td><div class="st-barwrap"><span>${Math.round(r.dmgDealt / 100)}</span><div class="st-bar"><i style="width:${(100 * r.dmgDealt / maxDmg).toFixed(1)}%;background:${barCol}"></i></div></div></td>
@@ -6495,9 +8801,23 @@ function ratingTierClass(r) {
   return 'rt-low';
 }
 
+function cooperationLabel(mode, tactic) {
+  if (!tactic) return '';
+  const crown = mode === 'crown';
+  const hint = crown ? '队友持冠期间的近身和外围掩护，替代原始护驾时间计分'
+    : '目标取得进展或成功防守时的加权参与时间，替换部分占圈分';
+  return `<small class="num-zero" title="${hint}"> · ${crown ? '掩护' : '协作'} ${(tactic[crown ? 1 : 0] / 20000).toFixed(1)}s</small>`;
+}
+
 function ratingTooltip(res) {
-  if (!res || !res.parts.length) return 'Rating 基准 1.00';
-  return `基准 1.00 · ` + res.parts.map((pt) => `${pt.label} ${pt.delta >= 0 ? '+' : ''}${pt.delta.toFixed(2)}`).join(' / ');
+  if (!res) return 'Rating 参考分 1.00';
+  if (Array.isArray(res.summaryLines) && res.summaryLines.length > 1) {
+    return `${res.summaryLines.join(' · ')} → 综合 ${res.rating.toFixed(2)}`;
+  }
+  if (!res.parts || !res.parts.length) return 'Rating 参考分 1.00';
+  const startTxt = Number.isFinite(res.baseStart) ? `起点 ${res.baseStart.toFixed(2)}（参考分 1.00）` : '基准 1.00';
+  const low = res.rating < 0.25 ? ' · 低分平滑调整' : '';
+  return `${startTxt}${low} · ` + res.parts.map((pt) => `${pt.label} ${pt.delta >= 0 ? '+' : ''}${pt.delta.toFixed(2)}`).join(' / ');
 }
 
 function ratingCell(res) {
@@ -6518,11 +8838,29 @@ function ratingCell(res) {
 const DMG_SRC_COLS = ['#38bdf8', '#fb7185', '#f59e0b', '#a855f7', '#0ea5e9', '#ef4444', '#94a3b8'];
 
 function renderAdvancedStats() {
-  const seatCell = (p) => `<span class="seat-cell"><span class="seat-pill ${p < 3 ? 'tmA' : 'tmB'}">${slotName(p)}</span><b>${escHtml(R.players[p].name)}</b></span>`;
+  const structured = resolveStructuredStatsModel();
+  if (structured) {
+    renderAdvancedStatsFromModel(structured);
+    return;
+  }
+  const mode = normalizeMode(R.mode || R.map?.mode || 'classic');
+  const modeStatsList = (Array.isArray(R.modeStats) && R.modeStats.some(Boolean))
+    ? R.modeStats
+    : deriveModeStatsFromReplay(R);
+  const seatTag = (p) => {
+    if (mode === 'crown') return `${['A', 'B', 'C'][slotTeam('crown', p)]}${slotInTeam('crown', p) + 1}`;
+    return slotName(p);
+  };
+  const seatCell = (p) => {
+    const tm = slotTeam(mode, p);
+    const pillCls = tm === 0 ? 'tmA' : (tm === 1 ? 'tmB' : 'tmC');
+    return `<span class="seat-cell"><span class="seat-pill ${pillCls}">${seatTag(p)}</span><b>${escHtml(R.players[p].name)}</b></span>`;
+  };
   const advList = [], hitList = [], dmgList = [];
   for (let p = 0; p < R.players.length; p++) {
+    if (!slotActive(mode, p)) continue;
     const stat = R.stats?.[p], adv = R.advancedStats[p], hit = R.hitStats[p], sources = R.damageSources[p];
-    if (adv) advList.push({ p, stat, adv });
+    if (adv) advList.push({ p, stat, adv, ms: modeStatsList?.[p] || null });
     if (hit) hitList.push({ p, hit });
     if (sources) dmgList.push({ p, stat, sources });
   }
@@ -6530,25 +8868,27 @@ function renderAdvancedStats() {
   let html = '';
   if (advList.length) {
     const maxCols = [0, 1, 2, 3, 4, 5].map(() => 0);
-    for (const { stat, adv } of advList) {
+    for (const { stat, adv, ms } of advList) {
       maxCols[0] = Math.max(maxCols[0], adv[0]);
       maxCols[1] = Math.max(maxCols[1], stat ? stat.stunT : 0);
       maxCols[2] = Math.max(maxCols[2], adv[1]);
       maxCols[3] = Math.max(maxCols[3], adv[2]);
-      maxCols[4] = Math.max(maxCols[4], adv[3]);
-      maxCols[5] = Math.max(maxCols[5], adv[4]);
+      maxCols[4] = Math.max(maxCols[4], mode === 'crown' ? (ms?.[0] || 0) : (mode === 'payload' ? (ms?.[0] || adv[3]) : adv[3]));
+      maxCols[5] = Math.max(maxCols[5], mode === 'crown' ? (ms?.[2] || 0) : adv[4]);
     }
     const fmtNum = (val, text, maxV) => {
       if (!val) return `<span class="num-zero">${text}</span>`;
       if (maxV > 0 && val === maxV) return `<span class="num-hi">${text}</span>`;
       return text;
     };
-    const statsRows = advList.map(({ p, stat, adv }) => {
+    const statsRows = advList.map(({ p, stat, adv, ms }) => {
       const [
         blocked, slow, evaded, hold, suppress, kills, hpItems, spItems, ,
         deathSaved = 0, allyShield = 0, blessDmgSaved = 0, blessSaves = 0,
       ] = adv;
-      const res = stat && computePlayerRating(stat, adv, R.n, hpItems + spItems, R.players?.[p] || null);
+      const res = stat && computePlayerRating(stat, adv, R.n, hpItems + spItems, R.players?.[p] || null, {
+        mode, slot: p, modeStat: ms, tacticStat: R.tacticStats?.[p],
+      });
       const protParts = [];
       if (deathSaved > 0) protParts.push(`挡死宣 ${(deathSaved / 100).toFixed(0)}`);
       if (allyShield > 0) protParts.push(`友盾 ${(allyShield / 100).toFixed(0)}`);
@@ -6556,23 +8896,50 @@ function renderAdvancedStats() {
         protParts.push(`不死 ${blessSaves}次/${(blessDmgSaved / 100).toFixed(0)}`);
       }
       const protCell = protParts.length ? protParts.join(' · ') : '<span class="num-zero">—</span>';
+      let objCol1 = fmtNum(hold, (hold / 20).toFixed(2), maxCols[4]);
+      let objCol2 = `${fmtNum(suppress, (suppress / 100).toFixed(2), maxCols[5])} <span class="num-zero">/</span> ${kills ? `<b>${kills}</b>` : '<span class="num-zero">0</span>'}`;
+      if (mode === 'payload') {
+        const effHold = ms ? ms[0] : hold;
+        objCol1 = `${fmtNum(effHold, (effHold / 20).toFixed(1), maxCols[4])} <small class="num-zero">(圈 ${(hold / 20).toFixed(1)})</small>`;
+        const defSlowTxt = (p >= 3 && ms && ms[5] > 0) ? ` · 减车 ${((ms[5] / 100) / 20).toFixed(1)}s` : '';
+        const facTxt = p < 3
+          ? (ms && ms[2] > 0 ? ` · 拆塔 ${(ms[2] / 100).toFixed(0)}` : '')
+          : ((ms && ms[1] > 0 ? ` · 设施 ${ms[1]}次` : '') + defSlowTxt);
+        objCol2 = `${fmtNum(suppress, (suppress / 100).toFixed(0), maxCols[5])} / ${kills ? `<b>${kills}</b>` : '<span class="num-zero">0</span>'}${facTxt}`;
+      } else if (mode === 'crown') {
+        const cHold = ms?.[0] || 0;
+        const cEscort = ms?.[4] || 0;
+        const cTgDmg = ms?.[2] || 0;
+        const cTgK = ms?.[3] || 0;
+        const cPick = ms?.[1] || 0;
+        objCol1 = `${fmtNum(cHold, (cHold / 20).toFixed(1), maxCols[4])} <small class="num-zero">/ 护 ${(cEscort / 20).toFixed(1)}</small>`;
+        objCol2 = `${fmtNum(cTgDmg, (cTgDmg / 100).toFixed(0), maxCols[5])} / ${cTgK ? `<b>${cTgK}杀</b>` : '<span class="num-zero">0</span>'} · 抢${cPick}`;
+      }
+      objCol1 += cooperationLabel(mode, R.tacticStats?.[p]);
       return [
         seatCell(p),
         fmtNum(blocked, (blocked / 100).toFixed(2), maxCols[0]),
         stat ? fmtNum(stat.stunT, (stat.stunT / 20).toFixed(2), maxCols[1]) : '—',
         `${fmtNum(slow, (slow / 2000).toFixed(2), maxCols[2])} <small class="num-zero" title="刻 × 百分数">(${slow})</small>`,
         fmtNum(evaded, (evaded / 100).toFixed(2), maxCols[3]),
-        fmtNum(hold, (hold / 20).toFixed(2), maxCols[4]),
-        `${fmtNum(suppress, (suppress / 100).toFixed(2), maxCols[5])} <span class="num-zero">/</span> ${kills ? `<b>${kills}</b>` : '<span class="num-zero">0</span>'}`,
+        objCol1,
+        objCol2,
         `<span class="item-pair"><span class="hp">${hpItems}</span><span class="num-zero">/</span><span class="sp">${spItems}</span></span>`,
         protCell,
         res ? ratingCell(res) : '<span class="bdg bdg-mute">缺少 STAT</span>',
       ];
     });
-    html += `<div class="adv-section"><div class="adv-sec-hdr"><h4>综合评分（Rating）</h4><span class="adv-sec-sub">全局每分钟均值 = 1.00 · 按配装能力动态赋权</span></div>
-      <div class="replay-note" style="margin:10px 12px">Rating 以全局每分钟贡献均值为 <b>1.00</b> 基准、不设上限封顶，并按配装能力动态分配权重（无控制或无治疗/减疗能力不扣分，远程小体型不按承伤加分）。分项依次为战损（击杀/助攻/阵亡）、输出、支援（治疗含祝福回复 + 1.8×重伤减疗 + 1.6×队友盾承伤 + 祝福有效不死 + 帮队友挡死宣）、控制（眩晕 + 加权减速）、占点（驻点 + 道具统一按中体型往返耗时的 ${RATING_ITEM_ROUND_TRIP_MULTIPLIER}× 折算驻点 + 压制伤害/击杀）、战术（规避潜伤 &gt; 承伤）。</div>
-      ${rowsTable(['席位', '重伤减疗 HP', '眩晕 秒', '加权减速 秒（原值）', '规避潜伤 HP', '驻点 秒',
-        '压制 HP / 击杀', '道具 HP / SP', '保护 / 救生', '综合评分 (Rating) / 分项增减'], statsRows, 'adv-tbl')}</div>`;
+    const modeNote = mode === 'payload'
+      ? '推车攻防专属 Rating（攻3/守2分拆基线，参考分 <b>1.00</b>）：战损与输出为双向加扣分，推车/阻车、拆塔/炮台/迫击炮、前排抗压、控制与抢道具均为单向仅加分（≥0），拆塔伤害只计入目标贡献，单纯承伤的加分有限。'
+      : mode === 'crown'
+        ? '皇冠湖心岛专属 Rating（2v2v2 独立基线，参考分 <b>1.00</b>）：战损与输出为双向（持冠风筝自动下调输出要求），持冠、近身及外围掩护（护为240格内原始时间，掩护为加权时间）、抢冠、猎冠与加速包/迫击炮均为单向仅加分（≥0），内置脱战刷道具与单项过高衰减。'
+        : `经典 3v3 综合 Rating（参考分 <b>1.00</b> · 不设上限封顶）：核心战损与输出（主杖除外）走双向，占点/压制/前排扛伤/规避/保护救场/控制/道具均为单向仅加分（≥0），并带脱战刷道具与单项占比过高衰减。`;
+    const col5Hdr = mode === 'payload' ? '有效推/守 秒' : (mode === 'crown' ? '持冠 / 护驾 秒' : '驻点 秒');
+    const col6Hdr = mode === 'payload' ? '车圈压制 / 设施' : (mode === 'crown' ? '猎冠伤/杀 · 抢冠' : '压制 HP / 击杀');
+    html += `<div class="adv-section"><div class="adv-sec-hdr"><h4>综合评分（Rating）</h4><span class="adv-sec-sub">长期均值目标 0.99～1.05 · 协作计入目标项，无胜负加扣分</span></div>
+      <div class="replay-note" style="margin:10px 12px">${modeNote}</div>
+      ${rowsTable(['席位', '重伤减疗 HP', '眩晕 秒', '加权减速 秒（原值）', '规避潜伤 HP', col5Hdr,
+        col6Hdr, '道具 HP / SP', '保护 / 救生', '综合评分 (Rating) / 分项增减'], statsRows, 'adv-tbl')}</div>`;
   }
 
   if (hitList.length) {
@@ -6614,9 +8981,12 @@ function renderAdvancedStats() {
   }
 
   $('statsBody').innerHTML = html || '<p class="replay-muted">本局没有高级统计、命中或分源伤害记录。</p>';
+  const sepRows = mode === 'crown' ? [2, 4] : [3];
   for (const tbody of $('statsBody').querySelectorAll('.adv-section tbody')) {
-    const tr = tbody.children[3];
-    if (tr) tr.classList.add('team-sep');
+    for (const idx of sepRows) {
+      const tr = tbody.children[idx];
+      if (tr) tr.classList.add('team-sep');
+    }
   }
 }
 
@@ -6781,6 +9151,7 @@ $('btnRoundEndReplay')?.addEventListener('click', (event) => {
   if (!R || liveState.active || replayLoading) return;
   cancelRoundEndAutoNext();
   closeStatsModal();
+  clearActiveStatsContext();
   endDraftIntro();
   stopReplayClip(false);
   curTau = 0;
@@ -6805,10 +9176,11 @@ $('seriesAutoplay')?.addEventListener('change', (e) => {
 
 $('btnCustom').addEventListener('click', openCustomModal);
 $('btnEmptyCustom').addEventListener('click', openCustomModal);
-$('cmCancel').addEventListener('click', () => $('customModal').classList.remove('on'));
+$('cmCancel').addEventListener('click', closeCustomModal);
 $('btnStopLive').addEventListener('click', () => stopLiveMatch(true));
 
 async function enterLiveSession(res, opts = {}) {
+  preview3D.unmount();
   $('customModal').classList.remove('on');
   $('onlineModal')?.classList.remove('on');
   hideMatchEndOverlay();
@@ -6819,19 +9191,24 @@ async function enterLiveSession(res, opts = {}) {
   renderSeriesBar();
   endDraftIntro();
   stopReplayClip(false);
+  resetPayloadCinematic(true);
   lastUiKey = '';
   lastFeedKey = '';
   lastReplayExport = { name: '', text: '' };
 
+  const gameMode = res.mode || res.map?.mode || 'classic';
   const initText = [
-    'HEXARENA-REPLAY 1',
+    gameMode === 'classic' ? 'HEXARENA-REPLAY 1' : `HEXARENA-REPLAY 2 ${gameMode}`,
     `MAP_JSON ${JSON.stringify(res.map)}`,
     `TEAM_NAMES ${JSON.stringify(res.teamNames || [])}`,
     ...res.players,
     res.stateLine,
+    ...(res.extLines || []),
   ].join('\n');
   R = parseReplayText(initText);
   R.steps = opts.steps || res.steps || 3000;
+  R.payloadHalf = res.payloadHalf ?? null;
+  R.half0Meta = res.half0Meta || null;
 
   // 注入自选体素形象（离线单人或在线全员）
   if (Array.isArray(opts.charIds)) {
@@ -6888,6 +9265,7 @@ async function enterLiveSession(res, opts = {}) {
   openLiveStream();
   $('camSel').value = isSpec ? 'smart_replay' : ('follow' + res.humanSlot);
   updateHeroActionBar(isSpec ? null : R.players[res.humanSlot], isSpec ? null : R.states[0]?.units[res.humanSlot], isSpec);
+  facilityCtrl.reset();
   mobileCtrl?.resetAll();
   mobileCtrl?.updateHud(isSpec ? null : R.players[res.humanSlot], isSpec ? null : R.states[0]?.units[res.humanSlot], isSpec);
   mobileCtrl?.updateOrientationBanner();
@@ -6916,13 +9294,61 @@ async function launchNextLocalSeriesGame() {
   }
 }
 
-async function startLiveMatch(existingSeries = null) {
+async function launchNextLocalPayloadHalf() {
+  if (!localPayloadMatch?.active || localPayloadMatch.launching || liveStarting) return;
+  if (localPayloadMatch.timer) {
+    clearTimeout(localPayloadMatch.timer);
+    localPayloadMatch.timer = null;
+  }
+  localPayloadMatch.launching = true;
+  hideMatchEndOverlay();
+  closeStatsModal({ keepScreen: true });
+  try {
+    await startLiveMatch(null, localPayloadMatch);
+  } finally {
+    if (localPayloadMatch) localPayloadMatch.launching = false;
+  }
+}
+
+async function startLiveMatch(existingSeries = null, existingPayload = null) {
   activeOnlineClient = null;
-  $('customModal').classList.remove('on');
+  closeCustomModal();
 
   let body;
-  if (existingSeries) {
+  if (existingPayload) {
+    const half = existingPayload.half;
+    const e2r = payloadEngineToRoom(half);
+    const engHumanSlot = payloadRoomToEngine(half, existingPayload.roomHumanSlot);
+    const engSlots = e2r.map((rp) => existingPayload.roomSlots[rp]);
+    const isHumanAtk = engHumanSlot >= 0 && engHumanSlot < 3;
+    const halfTeamNames = half === 1
+      ? [existingPayload.teamNames[1] || '红方', existingPayload.teamNames[0] || '蓝方']
+      : [existingPayload.teamNames[0] || '蓝方', existingPayload.teamNames[1] || '红方'];
     body = {
+      mode: 'payload',
+      payloadHalf: half,
+      half0Meta: existingPayload.half0,
+      mapId: existingPayload.mapId,
+      teamNames: halfTeamNames,
+      humanSlot: engHumanSlot,
+      humanName: existingPayload.humanName,
+      seed: existingPayload.baseSeed + half,
+      steps: existingPayload.steps,
+      loadout: isHumanAtk ? { ...existingPayload.atkLoadout } : { ...existingPayload.defLoadout },
+      humanTurretBot: !isHumanAtk ? existingPayload.humanTurretBot : null,
+      slots: engSlots,
+      enableBp: existingPayload.enableBp,
+      recordReplay: existingPayload.recordReplay,
+      seriesInfo: existingPayload.bo3 ? {
+        gameIndex: existingPayload.bo3.gameIndex,
+        bestOf: 3,
+        winsX: existingPayload.bo3.winsX,
+        winsY: existingPayload.bo3.winsY,
+      } : null,
+    };
+  } else if (existingSeries) {
+    body = {
+      mode: existingSeries.mode || 'classic',
       mapId: existingSeries.mapId, teamNames: existingSeries.teamNames.slice(),
       humanSlot: existingSeries.currentHumanSlot,
       humanName: existingSeries.humanName,
@@ -6937,25 +9363,34 @@ async function startLiveMatch(existingSeries = null) {
         bestOf: 3,
         winsX: existingSeries.winsX,
         winsY: existingSeries.winsY,
+        ...(existingSeries.mode === 'crown' ? {
+          winsZ: existingSeries.winsZ || 0,
+          totalX: existingSeries.totalX || 0,
+          totalY: existingSeries.totalY || 0,
+          totalZ: existingSeries.totalZ || 0,
+        } : {}),
       },
     };
   } else {
     cancelLocalSeries();
+    const mode = getCustomGameMode();
     const rawSeat = parseInt($('cmSeat').value, 10);
     const humanSlot = Number.isNaN(rawSeat) ? 0 : rawSeat;
+    const fallbackId = defaultBotForMode(mode);
     const selectedIds = Array.from(document.querySelectorAll('.cmBot'))
       .sort((a, b) => a.dataset.slot - b.dataset.slot)
-      .map((s) => s.value || 'baseline');
-    const mapId = $('cmMap').value;
-    const teamNames = [0, 3].map(start => {
-      const ids = selectedIds.slice(start, start + 3);
-      if (humanSlot >= start && humanSlot < start + 3) return teamName($('cmTeamName').value);
+      .map((s) => s.value || fallbackId);
+    const mapId = validMap($('cmMap').value, mode) ? $('cmMap').value : defaultMapForMode(mode);
+    const teamGroups = mode === 'crown' ? [[0, 1], [2, 3], [4, 5]] : [[0, 1, 2], [3, 4, 5]];
+    const teamNames = teamGroups.map((g) => {
+      const ids = g.map((idx) => selectedIds[idx]);
+      if (g.includes(humanSlot)) return teamName($('cmTeamName').value);
       return lineupName(ids, loadedRemoteBots);
     });
     const slots = selectedIds.map((id) => {
       if (uploadedCustomBots.has(id)) return uploadedCustomBots.get(id);
       const found = loadedRemoteBots.find((b) => b.id === id);
-      return { id, name: found ? memberName(found) : id, module: found?.module };
+      return { id, name: found ? memberName(found) : id, module: found?.module, args: found?.args || [] };
     });
     const loadout = {
       body: parseInt($('cmBody').value, 10),
@@ -6965,48 +9400,129 @@ async function startLiveMatch(existingSeries = null) {
       def: parseInt($('cmDef').value, 10),
       ult: parseInt($('cmUlt').value, 10),
     };
-    const steps = parseInt($('cmSteps').value, 10) || 3000;
+    const defLoadout = {
+      body: parseInt($('cmDefBody')?.value ?? '1', 10),
+      main: parseInt($('cmDefMain')?.value ?? '0', 10),
+      sub: parseInt($('cmDefSub')?.value ?? '1', 10),
+      move: parseInt($('cmDefMove')?.value ?? '0', 10),
+      def: parseInt($('cmDefDef')?.value ?? '1', 10),
+      ult: parseInt($('cmDefUlt')?.value ?? '0', 10),
+    };
+    if (mode === 'payload') savePlayerState({ defLoadout });
+    const steps = parseInt($('cmSteps').value, 10) || modeDefaultSteps(mode);
     const seed = parseInt($('cmSeed').value, 10) || 1;
     const humanName = loadPlayerState().name;
     const enableBp = Boolean($('cmEnableBp')?.checked);
     const recordReplay = Boolean($('cmSaveReplay')?.checked);
-    const seriesMode = $('cmSeriesMode')?.value || 'bo1';
+    const seriesMode = $('cmSeriesMode')?.value === 'bo3' ? 'bo3' : 'bo1';
 
-    if (seriesMode === 'bo3') {
-      localSeries = {
-        active: true,
-        bestOf: 3,
+    if (mode === 'payload') {
+      const bo3State = seriesMode === 'bo3' ? {
         gameIndex: 1,
+        bestOf: 3,
         winsX: 0,
         winsY: 0,
-        mapId, teamNames: teamNames.slice(),
-        currentHumanSlot: humanSlot,
         humanTeamTag: humanSlot >= 0 ? (humanSlot < 3 ? 'X' : 'Y') : null,
-        currentSlots: slots.slice(),
+        games: [],
+      } : null;
+      const taggedRoomSlots = slots.map((sl, i) => ({
+        ...sl,
+        _memberId: `local_slot_${i}`,
+        _teamTag: i < 3 ? 'X' : 'Y',
+      }));
+      const humanTurretBot = resolveOfflineHumanTurretConfig();
+      localPayloadMatch = {
+        active: true,
+        half: 0,
+        half0: null,
+        half0Snap: null,
+        bo3: bo3State,
+        mapId,
+        teamNames: teamNames.slice(),
+        roomHumanSlot: humanSlot,
         humanName,
         charId: $('cmChar')?.value || 'auto',
         baseSeed: seed,
         steps,
-        loadout: { ...loadout },
+        atkLoadout: { ...loadout },
+        defLoadout: { ...defLoadout },
+        humanTurretBot,
+        roomSlots: taggedRoomSlots,
         enableBp,
         recordReplay,
         timer: null,
         launching: false,
       };
-    }
+      const engHumanSlot = payloadRoomToEngine(0, humanSlot);
+      const isHumanAtk = engHumanSlot >= 0 && engHumanSlot < 3;
+      body = {
+        mode: 'payload',
+        payloadHalf: 0,
+        half0Meta: null,
+        mapId,
+        teamNames: [teamNames[0] || '蓝方', teamNames[1] || '红方'],
+        humanSlot: engHumanSlot,
+        humanName,
+        seed,
+        steps,
+        loadout: isHumanAtk ? { ...loadout } : { ...defLoadout },
+        humanTurretBot: !isHumanAtk ? humanTurretBot : null,
+        slots: slots.slice(),
+        enableBp,
+        recordReplay,
+        seriesInfo: bo3State ? { gameIndex: 1, bestOf: 3, winsX: 0, winsY: 0 } : null,
+      };
+    } else {
+      if (seriesMode === 'bo3') {
+        const taggedSeriesSlots = slots.map((sl, i) => ({
+          ...sl,
+          _memberId: `local_slot_${i}`,
+          _teamTag: mode === 'crown' ? ['X', 'Y', 'Z'][slotTeam('crown', i)] : (i < 3 ? 'X' : 'Y'),
+        }));
+        localSeries = {
+          active: true,
+          mode,
+          bestOf: 3,
+          gameIndex: 1,
+          winsX: 0,
+          winsY: 0,
+          ...(mode === 'crown' ? { winsZ: 0, totalX: 0, totalY: 0, totalZ: 0, teamOrder: ['X', 'Y', 'Z'] } : {}),
+          mapId, teamNames: teamNames.slice(),
+          currentHumanSlot: humanSlot,
+          humanTeamTag: humanSlot >= 0
+            ? (mode === 'crown' ? ['X', 'Y', 'Z'][slotTeam('crown', humanSlot)] : (humanSlot < 3 ? 'X' : 'Y'))
+            : null,
+          currentSlots: taggedSeriesSlots,
+          games: [],
+          humanName,
+          charId: $('cmChar')?.value || 'auto',
+          baseSeed: seed,
+          steps,
+          loadout: { ...loadout },
+          enableBp,
+          recordReplay,
+          timer: null,
+          launching: false,
+        };
+      }
 
-    body = {
-      mapId, teamNames,
-      humanSlot,
-      humanName,
-      seed,
-      steps,
-      loadout,
-      slots,
-      enableBp,
-      recordReplay,
-      seriesInfo: localSeries ? { gameIndex: 1, bestOf: 3, winsX: 0, winsY: 0 } : null,
-    };
+      body = {
+        mode,
+        mapId, teamNames,
+        humanSlot,
+        humanName,
+        seed,
+        steps,
+        loadout,
+        slots,
+        enableBp,
+        recordReplay,
+        seriesInfo: localSeries ? {
+          gameIndex: 1, bestOf: 3, winsX: 0, winsY: 0,
+          ...(mode === 'crown' ? { winsZ: 0, totalX: 0, totalY: 0, totalZ: 0 } : {}),
+        } : null,
+      };
+    }
   }
 
   let res;
@@ -7025,6 +9541,10 @@ async function startLiveMatch(existingSeries = null) {
           mySlot: msg.humanSlot,
           onSwap: (lo) => {
             if (localSeries) localSeries.loadout = { ...lo };
+            if (localPayloadMatch && msg.humanSlot >= 0) {
+              if (msg.humanSlot < 3) localPayloadMatch.atkLoadout = { ...lo };
+              else localPayloadMatch.defLoadout = { ...lo };
+            }
             tr.sendBpSwap(lo);
           },
         });
@@ -7040,6 +9560,9 @@ async function startLiveMatch(existingSeries = null) {
         cancelLocalSeries();
         alert('对战运行中断：' + (err?.message || err));
         if (liveState.active) stopLiveMatch(false, { normal: false });
+    else if (!activeOnlineClient && liveTransport?.mode === 'wasm') {
+      try { liveTransport.terminate(); } catch (_) {}
+    }
       },
     });
   } catch (err) {
@@ -7055,23 +9578,34 @@ async function startLiveMatch(existingSeries = null) {
     return;
   }
   res.teamNames = body.teamNames;
-  await enterLiveSession(res, {
-    steps: body.steps,
-    humanCharId: existingSeries?.charId || $('cmChar')?.value,
-    recordReplay: body.recordReplay,
-  });
+  try {
+    await enterLiveSession(res, {
+      steps: body.steps,
+      humanCharId: existingSeries?.charId || $('cmChar')?.value,
+      recordReplay: body.recordReplay,
+    });
+  } catch (err) {
+    console.error('enterLiveSession failed:', err);
+    liveState.active = false;
+    resetStageAudio();
+    try { liveTransport?.terminate?.(); } catch (_) {}
+    cancelLocalSeries();
+    alert('进入对局渲染失败：' + (err?.message || err));
+  }
 }
 
 function pickMobileNearestEnemy(maxDist = Infinity) {
   const st = R?.states?.[R.n];
   const me = st?.units?.[liveState.humanSlot];
   if (!me) return -1;
-  const oppTeam = liveState.humanSlot < 3 ? 1 : 0;
+  const mode = normalizeMode(R.mode || R.map?.mode || 'classic');
+  const myTeam = slotTeam(mode, liveState.humanSlot);
   let best = -1, bestD2 = Infinity;
   const maxD2 = Number.isFinite(maxDist) ? maxDist * maxDist : Infinity;
-  for (let p = oppTeam * 3; p < oppTeam * 3 + 3; p++) {
+  for (let p = 0; p < 6; p++) {
+    if (!slotActive(mode, p) || slotTeam(mode, p) === myTeam) continue;
     const u = st.units[p];
-    if (!u || !u.alive || (u.flags & 32) !== 0) continue;
+    if (!u || !u.alive || isUnitHiddenFromSlot(R, st, st, p, liveState.humanSlot, R.n)) continue;
     const d2 = (u.x - me.x) ** 2 + (u.y - me.y) ** 2;
     if (d2 <= maxD2 && d2 < bestD2) { bestD2 = d2; best = p; }
   }
@@ -7082,11 +9616,13 @@ function pickMobileNearestAlly(maxDist) {
   const st = R?.states?.[R.n];
   const me = st?.units?.[liveState.humanSlot];
   if (!me) return liveState.humanSlot;
-  const myTeam = liveState.humanSlot < 3 ? 0 : 1;
+  const mode = normalizeMode(R.mode || R.map?.mode || 'classic');
+  const myTeam = slotTeam(mode, liveState.humanSlot);
   const maxD2 = maxDist * maxDist;
   let bestInjured = -1, bestInjD2 = Infinity;
   let bestAny = liveState.humanSlot, bestAnyD2 = Infinity;
-  for (let p = myTeam * 3; p < myTeam * 3 + 3; p++) {
+  for (let p = 0; p < 6; p++) {
+    if (!slotActive(mode, p) || slotTeam(mode, p) !== myTeam) continue;
     const u = st.units[p];
     if (!u || !u.alive) continue;
     const d2 = (u.x - me.x) ** 2 + (u.y - me.y) ** 2;
@@ -7286,6 +9822,8 @@ initGameUI({
   getTargetHudEnabled: () => Boolean(liveState.targetHudEnabled),
   getPcSniperMode: () => liveState.pcSniperMode,
   setPcSniperMode: (mode) => setPcSniperMode(mode),
+  getPcMortarMode: () => liveState.pcMortarMode,
+  setPcMortarMode: (mode) => setPcMortarMode(mode),
   toggleFullscreen: () => toggleMobileFullscreen(),
   isFullscreenActive: () => isFullscreenActive(),
   getInputModePref: () => liveState.inputModePref,
@@ -7331,8 +9869,31 @@ initGameUI({
   },
   isLivePlaying: () => Boolean(liveState.active),
   stopLiveMatch: (notify) => stopLiveMatch(notify),
+  preview3D,
+  onTurretSelectionChanged: (val) => {
+    populateCustomTurretSelect(val);
+  },
+  onLocalTurretChanged: (entry, nextVal) => {
+    localStandaloneTurret = entry || null;
+    populateCustomTurretSelect(nextVal || 'default');
+  },
+  onCmLoadoutChanged: (side) => {
+    if (side === 'def' && getCustomGameMode() === 'payload') {
+      cmPreviewSide = 'def';
+      if ($('cmPrevAtkBtn')) $('cmPrevAtkBtn').setAttribute('aria-pressed', 'false');
+      if ($('cmPrevDefBtn')) $('cmPrevDefBtn').setAttribute('aria-pressed', 'true');
+    } else if (side === 'atk') {
+      cmPreviewSide = 'atk';
+      if ($('cmPrevAtkBtn')) $('cmPrevAtkBtn').setAttribute('aria-pressed', 'true');
+      if ($('cmPrevDefBtn')) $('cmPrevDefBtn').setAttribute('aria-pressed', 'false');
+    }
+    updateCustomLoadoutPreview();
+  },
   onRegisterLocalBot: (entry) => {
-    if (entry?.id) uploadedCustomBots.set(entry.id, entry);
+    if (entry?.id) {
+      uploadedCustomBots.set(entry.id, entry);
+      populateCustomTurretSelect();
+    }
   },
   returnToHome: () => {
     cancelLocalSeries();
@@ -7340,6 +9901,9 @@ initGameUI({
     closeStatsModal({ keepScreen: true });
     hideMatchEndOverlay();
     if (liveState.active) stopLiveMatch(false, { normal: false });
+    else if (!activeOnlineClient && liveTransport?.mode === 'wasm') {
+      try { liveTransport.terminate(); } catch (_) {}
+    }
     playing = false;
     resetStageAudio();
     setScreen('home');
@@ -7380,6 +9944,46 @@ initGameUI({
       charIds: startInfo.charIds,
     });
   },
+  onOnlinePayloadHalftime: (msg) => {
+    if (liveState.active) {
+      liveState.active = false;
+      resetStageAudio();
+      liveState.keys.clear();
+      liveState.inputQueue.length = 0;
+      liveState.moveDirty = false;
+      liveState.pointerLocked = false;
+      if (document.pointerLockElement === canvas) {
+        try { document.exitPointerLock?.(); } catch (_) {}
+      }
+      cancelTargetPreview();
+      facilityCtrl.reset();
+      aimReticle.visible = false;
+      $('liveHud')?.classList.remove('on');
+    }
+    closeStatsModal({ keepScreen: true });
+    hideMatchEndOverlay();
+    const bestA = msg?.half0?.best ?? 0;
+    const finA = msg?.half0?.finished ?? -1;
+    const pctA = Math.min(100, Math.round((bestA * 1000) / 1600) / 10).toFixed(1);
+    const sec = Math.max(1, Math.ceil((msg?.nextHalfInMs || 3500) / 1000));
+    const showSwapBanner = () => showPayloadBanner(
+      `🔄 上半场结束 · 蓝方推进 ${pctA}% (${bestA}/1600)`,
+      `攻防互换！${sec} 秒后进入下半场（红攻蓝守）...`,
+      false,
+    );
+    if (R && (finA >= 0 || bestA >= 1600)) {
+      if (!payloadCinematic.triggered.has('live_cake')) {
+        payloadCinematic.triggered.add('live_cake');
+        startLivePayloadCakeSmash(R.n, 0, showSwapBanner);
+      } else if (payloadCinematic.active && payloadCinematic.kind === 'cake_smash') {
+        payloadCinematic.onDone = showSwapBanner;
+      } else {
+        showSwapBanner();
+      }
+    } else {
+      showSwapBanner();
+    }
+  },
   onSessionReplaced: () => {
     cancelLocalSeries();
     activeOnlineClient = null;
@@ -7418,12 +10022,52 @@ initGameUI({
       if (parsedTeam) R.teamStats = parsedTeam;
       for (const ln of payload.statLines) readReplayDetail(ln, R);
     }
-    if (liveState.active) stopLiveMatch(false);
+    if (liveState.active) stopLiveMatch(false, { deferStats: true });
+    if (Array.isArray(payload?.seriesGames) && payload.seriesGames.length > 0) {
+      setActiveStatsGames(payload.seriesGames);
+    } else if (payload?.gameSnapshot) {
+      setActiveStatsGames([payload.gameSnapshot]);
+    } else {
+      clearActiveStatsContext();
+    }
     if (R && !document.body.classList.contains('render-mode')) {
-      const sA = payload?.scoreA ?? 0, sB = payload?.scoreB ?? 0;
+      const mode = normalizeMode(payload?.mode || R.mode || R.map?.mode || 'classic');
+      if (mode === 'payload') {
+        const lastCart = R.states[R.n]?.cart;
+        const h1Reached = Boolean(payload?.cartFinished) || (payload?.cartProgress >= 1600)
+          || ((lastCart?.progress || 0) >= 1600) || ((lastCart?.finished ?? -1) >= 0);
+        if (h1Reached && !payloadCinematic.triggered.has('live_cake')) {
+          payloadCinematic.triggered.add('live_cake');
+          startLivePayloadCakeSmash(R.n, 1);
+        }
+      }
+      const sA = payload?.scoreA ?? 0, sB = payload?.scoreB ?? 0, sC = payload?.scoreC ?? 0;
       const hs = liveState.humanSlot;
       let title = `对局结束 · 蓝 ${sA} : ${sB} 红`;
-      if (hs >= 0) {
+      if (mode === 'crown') {
+        title = `对局结束 · 蓝 ${sA} : 红 ${sB} : 绿 ${sC}`;
+        if (hs >= 0) {
+          const scores = [sA, sB, sC];
+          const myTm = slotTeam('crown', hs);
+          const maxSc = Math.max(sA, sB, sC);
+          const topCnt = scores.filter((v) => v === maxSc).length;
+          const myWin = scores[myTm] === maxSc && topCnt === 1;
+          title = myWin ? `🏆 皇冠夺魁！(${sA} : ${sB} : ${sC})` : `本局结束 (${sA} : ${sB} : ${sC})`;
+        }
+      } else if (mode === 'payload') {
+        if (payload?.payloadSummary) {
+          const myRoomTeam = payload.roomTeam != null ? payload.roomTeam : -1;
+          title = formatPayloadTwoHalfTitle(payload.payloadSummary, myRoomTeam);
+        } else {
+          const pct = Math.min(100, Math.round(((payload?.cartProgress ?? R.states[R.n]?.cart?.progress ?? 0) * 1000) / 1600) / 10).toFixed(1);
+          const fin = Boolean(payload?.cartFinished ?? ((R.states[R.n]?.cart?.finished ?? -1) >= 0));
+          title = fin ? '攻方推车完赛！进度 100%' : `守方防线守住 · 进度 ${pct}%`;
+          if (hs >= 0) {
+            const myWin = (hs < 3 && fin) || (hs >= 3 && !fin);
+            title = myWin ? `🏆 胜利！(${fin ? '完赛 100%' : `防守成功 ${pct}%`})` : `战败 (${fin ? '攻方完赛' : `进度 ${pct}%`})`;
+          }
+        }
+      } else if (hs >= 0) {
         const myWin = (hs < 3 && sA > sB) || (hs >= 3 && sB > sA);
         const draw = sA === sB;
         title = draw ? `势均力敌 · 平局 (${sA} : ${sB})` : (myWin ? `🏆 胜利！(${sA} : ${sB})` : `战败 (${sA} : ${sB})`);
@@ -7432,11 +10076,36 @@ initGameUI({
       const parts = [];
       if (payload?.ratingDelta) {
         const d = payload.ratingDelta;
-        parts.push(`${d.mode === 'pve' ? '人机' : '真人'} ELO ${d.after} (${d.delta >= 0 ? '+' : ''}${d.delta})`);
+        const rTag = d.isSeries ? `BO3 综合 Rating` : 'Rating';
+        const rSuffix = (d.matchRating != null && d.multiplier != null)
+          ? ` · ${rTag} ${Number(d.matchRating).toFixed(2)} (${Number(d.multiplier).toFixed(2)}×)`
+          : '';
+        parts.push(`${d.mode === 'pve' ? '人机' : '真人'} ELO ${d.after} (${d.delta >= 0 ? '+' : ''}${d.delta})${rSuffix}`);
       }
       if (isBo3Gap) {
-        parts.push(`BO3 比分 ${payload.series.winsX}:${payload.series.winsY} · 统计界面最多停留 ${Math.ceil((payload.series.nextGameInMs || 10000) / 1000)} 秒后换边开下一局（全员点击立刻开始）`);
+        const sec = Math.ceil((payload.series.nextGameInMs || 10000) / 1000);
+        if (mode === 'crown') {
+          parts.push(`BO3 胜场 ${payload.series.winsX || 0}:${payload.series.winsY || 0}:${payload.series.winsZ || 0}（总分 ${payload.series.totalX || 0}:${payload.series.totalY || 0}:${payload.series.totalZ || 0}）· 最多停留 ${sec} 秒后三队轮换点位开下一局（BO3 终局按综合 Rating 结算 ELO）`);
+        } else if (mode === 'payload') {
+          parts.push(`BO3 比分 ${payload.series.winsX}:${payload.series.winsY} · 最多停留 ${sec} 秒后互换先攻并轮换守方席位开下一局（BO3 终局按综合 Rating 结算 ELO）`);
+        } else {
+          parts.push(`BO3 比分 ${payload.series.winsX}:${payload.series.winsY} · 统计界面最多停留 ${sec} 秒后换边开下一局（BO3 终局按综合 Rating 结算 ELO）`);
+        }
       } else {
+        if (payload?.series?.seriesOver) {
+          if (mode === 'crown') {
+            const winStr = `${payload.series.winsX || 0}:${payload.series.winsY || 0}:${payload.series.winsZ || 0}`;
+            const totStr = `${payload.series.totalX || 0}:${payload.series.totalY || 0}:${payload.series.totalZ || 0}`;
+            if (payload.series.winnerTag && payload.myTeamTag) {
+              title = payload.series.winnerTag === 'draw'
+                ? `皇冠 BO3 战平 (${winStr})`
+                : (payload.series.winnerTag === payload.myTeamTag ? `🏆 皇冠 BO3 夺冠！(${winStr})` : `皇冠 BO3 结束 (${winStr})`);
+            }
+            parts.push(`BO3 胜场 ${winStr} · 三局总积分 ${totStr}`);
+          } else {
+            parts.push(`BO3 最终比分 ${payload.series.winsX}:${payload.series.winsY}`);
+          }
+        }
         parts.push(lastReplayExport.text
           ? '本局已结束，可返回房间继续、下载回放或离开房间返回主界面'
           : '本局已结束，可返回房间继续、查看战绩或离开房间返回主界面');
@@ -7454,7 +10123,7 @@ initGameUI({
           onReadyNext: () => activeOnlineClient?.sendSeriesNextReady(),
         } : null,
       });
-      if (isBo3Gap || $('statsModal')?.classList.contains('on')) openStatsModal();
+      openStatsAfterCakeSmash();
     }
   },
 });
@@ -8047,4 +10716,5 @@ window.__hexDemo = {
     };
   },
 };
+initUiPickers();
 window.stageReady = true;

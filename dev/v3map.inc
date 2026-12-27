@@ -1,0 +1,20 @@
+// Original editor canvas: HEX centre (649,638), radius 590 px = 1000 game grids.
+using XY=std::array<i64,2>;
+auto X=[&](int v){return (v-649)*100000LL/590*(mirror?-1:1);};
+auto Y=[](int v){return (638-v)*86600LL/510;};
+auto pt=[&](int x,int y)->XY{return {X(x),Y(y)};};
+auto rc=[&](int x,int y,int w,int h){return Rect{std::min(X(x),X(x+w)),Y(y+h),std::max(X(x),X(x+w)),Y(y)};};
+auto &p=c.payload;p.v3=true;p.tower_range=65000;p.variant=variant;
+p.use_mortar=(variant!=15&&variant!=16);p.use_guns=(variant!=16);
+p.mortar_reveal_delay=(variant==21?20:0);
+c.walls={rc(425,286,60,60),rc(812,406,54,54),rc(812,490,54,54),rc(162,552,60,60),rc(232,552,60,60),rc(162,622,60,60),rc(232,622,60,60)};
+c.waters={rc(382,785,344,74)};c.hp_item_x=X(290);c.hp_item_y=Y(900);c.sp_item_x=X(964);c.sp_item_y=Y(324);
+p.gates.clear();p.towers={pt(312,524),pt(1027,408)};p.mortar=pt(894,182);
+auto ledge=[&](int x,int y,int a,int b){auto q=pt(x,y),r=pt(a,b);p.ledges.push_back({q[0],q[1],r[0],r[1],mirror?1:-1});};
+ledge(491,239,805,239);ledge(805,239,848,128);ledge(239,326,418,428);ledge(418,428,714,428);ledge(569,724,921,724);ledge(921,724,1218,674);
+p.track.clear();auto add=[&](int x,int y){p.track.push_back(pt(x,y));};
+auto quad=[&](int sx,int sy,int cx,int cy,int ex,int ey){for(int n=1;n<=8;++n){auto k=8-n;
+   XY v{},a=pt(sx,sy),b=pt(cx,cy),c=pt(ex,ey);for(int i=0;i<2;++i)v[i]=(a[i]*k*k+2*b[i]*n*k+c[i]*n*n)/64;p.track.push_back(v);}};
+add(948,1031);add(948,934);quad(948,934,948,906,920,906);add(378,906);quad(378,906,350,906,350,878);
+add(350,666);quad(350,666,350,638,378,638);add(920,638);quad(920,638,948,638,948,610);
+add(948,398);quad(948,398,948,370,920,370);add(378,370);quad(378,370,350,370,350,342);add(350,245);return c;
