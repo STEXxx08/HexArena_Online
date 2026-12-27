@@ -33,6 +33,41 @@ let syncTurretUiAll = null;
 
 const $ = (id) => document.getElementById(id);
 
+/**
+ * Bilibili Toy 玩家输入内容安全检测封装：
+ * - 非 Toy 环境（window.toy.checkInputSafety 不存在）直接放行；
+ * - Toy 环境下严格处理 passed / rejected / unavailable / 307044 限流，unavailable 不视为通过。
+ */
+export async function checkToyInputSafety(text, scene = 'general') {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return { passed: true, status: 'ok' };
+  const toySdk = typeof window !== 'undefined' ? window.toy : null;
+  if (!toySdk || typeof toySdk.checkInputSafety !== 'function') {
+    return { passed: true, status: 'ok' };
+  }
+  try {
+    if (typeof toySdk.isSupport === 'function') {
+      const supported = await toySdk.isSupport('checkInputSafety');
+      if (!supported) return { passed: true, status: 'ok' };
+    }
+    const safeScene = String(scene || 'general').replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 64) || 'general';
+    const res = await toySdk.checkInputSafety({ text: trimmed, scene: safeScene });
+    if (res?.passed) return { passed: true, status: 'ok' };
+    if (res?.status === 'rejected') {
+      return { passed: false, status: 'rejected', message: '输入内容未通过安全检测，请更换后再试。' };
+    }
+    return { passed: false, status: 'unavailable', message: '内容安全检测暂不可用，请稍后再试。' };
+  } catch (err) {
+    if (err?.code === 307044) {
+      return { passed: false, status: 'rate_limited', message: '请求过于频繁，请稍后再试。' };
+    }
+    if (err?.type === 'not_logged_in') {
+      return { passed: false, status: 'not_logged_in', message: '请先登录 B站账号后再提交自定义文本。' };
+    }
+    return { passed: false, status: 'unavailable', message: '内容安全检测失败，请稍后再试。' };
+  }
+}
+
 const KEYBINDS_KEY = 'hexarena_keybinds_v1';
 const CHAR_KEY = 'hexarena_live_char';
 
@@ -2087,13 +2122,25 @@ function initOnlineLobbyUI(hooks) {
   $('btnOnlineClose')?.addEventListener('click', closeOnlineModal);
 
   function bindChatSender(inputId, btnId, scope) {
-    const send = () => {
+    let sending = false;
+    const send = async () => {
+      if (sending) return;
       const inp = $(inputId);
       if (!inp) return;
       const txt = inp.value.trim();
       if (!txt) return;
-      client?.sendChat(scope, txt);
-      inp.value = '';
+      sending = true;
+      try {
+        const safe = await checkToyInputSafety(txt, scope === 'room' ? 'chat_room' : 'chat_lobby');
+        if (!safe.passed) {
+          showPopupAlert(safe.message || '输入内容未通过安全检测，请更换后再试。');
+          return;
+        }
+        client?.sendChat(scope, txt);
+        inp.value = '';
+      } finally {
+        sending = false;
+      }
     };
     $(btnId)?.addEventListener('click', send);
     $(inputId)?.addEventListener('keydown', (e) => {
@@ -2192,12 +2239,17 @@ function initOnlineLobbyUI(hooks) {
       client?.setLineup($('olPresetBot').value);
     }
   });
-  $('btnOlCreate')?.addEventListener('click', () => {
+  $('btnOlCreate')?.addEventListener('click', async () => {
     const gameMode = normalizeMode($('olCreateGameMode')?.value || 'classic');
     const roomMode = $('olRoomMode')?.value === 'pvp' ? 'pvp' : 'pve';
     const preset = $('olRoomPreset')?.value || (roomMode === 'pvp' ? 'pvp6' : 'coop3v3');
     const useWhole = Boolean($('olRoomWhole').checked) && !$('olRoomWhole').disabled;
     if (useWhole && !$('olRoomBotId').value) return showPopupAlert('请先选择整队。');
+    const roomTitleVal = ($('olRoomTitle')?.value || '欢乐竞技房').trim().slice(0, 20);
+    const roomTeamVal = ($('olRoomTeamName')?.value || '').trim();
+    const combinedText = [roomTitleVal, roomTeamVal].filter(Boolean).join('\n');
+    const safe = await checkToyInputSafety(combinedText, 'room_create');
+    if (!safe.passed) return showPopupAlert(safe.message || '房间名或队名未通过安全检测，请修改后再试。');
     $('olPresetWhole').checked = useWhole;
     populateRoomBotSelectors();
     if (!$('olRoomBotId').disabled) $('olPresetBot').value = $('olRoomBotId').value;
@@ -2209,9 +2261,9 @@ function initOnlineLobbyUI(hooks) {
     client?.createRoom({
       gameMode,
       roomMode,
-      teamName: $('olRoomTeamName').value,
+      teamName: roomTeamVal,
       mapId: $('olRoomMap').value,
-      name: ($('olRoomTitle')?.value || '欢乐竞技房').trim().slice(0, 20),
+      name: roomTitleVal,
       preset,
       wholeTeam: useWhole,
       botId: $('olRoomBotId')?.value || defaultBotForMode(gameMode),
@@ -2226,6 +2278,20 @@ function initOnlineLobbyUI(hooks) {
     renderRoom(null);
   });
   $('btnOlKeepalive')?.addEventListener('click', () => client?.sendKeepalive());
+  // 未准备时只要玩家仍在房间/配装/赛后战绩页有交互操作，每 4 秒节流续期一次防挂机倒计时
+  let lastActivityKeepaliveAt = 0;
+  const notifyRoomActivity = () => {
+    if (!client || !currentRoom || currentRoom.inGame || (currentRoom.phase && currentRoom.phase !== 'lobby')) return;
+    const mySeat = (currentRoom.seats || []).find((s) => s?.type === 'human' && s.isMe);
+    if (!mySeat || mySeat.ready || currentRoom.isHost) return;
+    const now = Date.now();
+    if (now - lastActivityKeepaliveAt < 4000) return;
+    lastActivityKeepaliveAt = now;
+    client.sendKeepalive();
+  };
+  for (const evName of ['pointerdown', 'change', 'keydown', 'input']) {
+    document.addEventListener(evName, notifyRoomActivity, { passive: true, capture: true });
+  }
   $('btnOlCancelQueue')?.addEventListener('click', () => client?.cancelQueue());
   $('btnOlNextGame')?.addEventListener('click', () => client?.startNextSeriesGame());
   $('btnOlAbortSeries')?.addEventListener('click', () => client?.abortSeries());
@@ -2422,7 +2488,12 @@ function initOnlineLobbyUI(hooks) {
     if (btn) setTutorialTab(btn.dataset.tutTab);
   });
 
-  $('olRenameBtn').addEventListener('click', () => client?.setTeamName($('olInRoomTeamName').value));
+  $('olRenameBtn').addEventListener('click', async () => {
+    const val = $('olInRoomTeamName').value;
+    const safe = await checkToyInputSafety(val, 'team_name');
+    if (!safe.passed) return showPopupAlert(safe.message || '队名未通过安全检测，请更换后再试。');
+    client?.setTeamName(val);
+  });
   $('olInRoomGameMode')?.addEventListener('change', () => {
     const nextGameMode = normalizeMode($('olInRoomGameMode').value);
     client?.setRoomOptions({ gameMode: nextGameMode });
@@ -3158,6 +3229,11 @@ function initLeaderboardUI(hooks) {
     const file = $('lbCppFile')?.files?.[0];
     if (!file) { $('lbSubmitStatus').textContent = '请先选择一个 .cpp 文件'; return; }
     const name = ($('lbBotName')?.value || file.name.replace(/\.[^.]+$/, '')).trim().slice(0, 24);
+    const safeName = await checkToyInputSafety(name, 'bot_name');
+    if (!safeName.passed) {
+      $('lbSubmitStatus').textContent = safeName.message || 'Bot 名称未通过安全检测，请修改后再试。';
+      return;
+    }
     $('btnLbSubmitCpp').disabled = true;
     $('lbSubmitStatus').textContent = '正在上传并排队编译...';
     $('lbSubmitLog').textContent = '';
@@ -3572,8 +3648,16 @@ export function initGameUI(hooks) {
   $('cmCloseTop')?.addEventListener('click', () => $('customModal')?.classList.remove('on'));
 
   const updateOnlineName = initOnlineLobbyUI(hooks);
-  $('setPlayerName')?.addEventListener('change', (e) => {
-    const { name } = savePlayerState({ name: e.target.value });
+  $('setPlayerName')?.addEventListener('change', async (e) => {
+    const prevName = loadPlayerState().name;
+    const nextRaw = e.target.value;
+    const safe = await checkToyInputSafety(nextRaw, 'nickname');
+    if (!safe.passed) {
+      e.target.value = prevName;
+      showPopupAlert(safe.message || '这个昵称不能用，换一个试试。');
+      return;
+    }
+    const { name } = savePlayerState({ name: nextRaw });
     e.target.value = name;
     syncPlayerBadge();
     updateOnlineName?.(name);

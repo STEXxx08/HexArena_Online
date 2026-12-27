@@ -4,7 +4,7 @@
 // 仅在更新 three/ 或 assets/ 下的 3D 模型时，才需要更新 ASSET_VERSION。
 
 const CACHE_PREFIX = 'hexarena-';
-const CORE_VERSION = '20261228.2';
+const CORE_VERSION = '20261228.5';
 const ASSET_VERSION = 'v2';
 
 const CORE_CACHE = `${CACHE_PREFIX}core-${CORE_VERSION}`;

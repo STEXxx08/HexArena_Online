@@ -370,7 +370,8 @@ export function startPlayerBots(
   const readyPlans = new Map(); // connId -> { roomId, at }
   const leavePlans = new Map(); // connId -> { roomId, at }
   const startPlans = new Map(); // roomId -> { at, activityAt }
-  const joinPlans = new Map();  // roomId -> { at, emptySeats, holdLastSeat, busy }
+  const joinPlans = new Map();  // roomId -> { at, emptySeats, holdLastSeat, busy } (人多时逐个加入)
+  const botJoinPlans = new Map(); // connId -> { roomId, at } (人少时各 Bot 独立随机计时并行加入)
   const pvpWaitSince = new Map(); // roomId -> timestamp (unjoined PvP bot-created room)
   const failedStarts = new WeakMap();
 
@@ -393,6 +394,7 @@ export function startPlayerBots(
       ...reserve.slice(keptReserve.length),
     ];
     for (const conn of withdrawn) {
+      botJoinPlans.delete(conn.id);
       if (isWaiting(rooms.get(conn.roomId))) {
         readyPlans.delete(conn.id);
         leavePlans.delete(conn.id);
@@ -512,6 +514,13 @@ export function startPlayerBots(
     for (const roomId of pvpWaitSince.keys()) {
       if (!rooms.has(roomId)) pvpWaitSince.delete(roomId);
     }
+    for (const [connId, plan] of botJoinPlans.entries()) {
+      const target = rooms.get(plan.roomId);
+      const conn = players.get(connId);
+      if (!target || !isWaiting(target) || isRoomWindingDown(target) || !conn || conn.roomId === plan.roomId) {
+        botJoinPlans.delete(connId);
+      }
+    }
     for (const set of kickedRooms.values()) {
       for (const roomId of set) {
         if (!rooms.has(roomId)) set.delete(roomId);
@@ -629,9 +638,20 @@ export function startPlayerBots(
       }
     }
 
-    // 2. 对所有正在等人的等待房执行统一补位（不管房主是真人还是玩家 Bot、也不管真人是否断连）
+    // 2. 对所有正在等人的等待房执行补位：
+    //    - 真人较少时（!busy）：允许多个空闲玩家 Bot 各自独立随机计时，在十余秒内并行陆续加入（更贴近真人同时看到房间）；
+    //    - 真人较多时（busy）：回退为逐个串行加入，避免玩家 Bot 抢占真人席位。
     const busy = lobbyRealCount >= 2 || realCount >= config.busyAt;
     const activeJoinRoomIds = new Set();
+    const availableSet = new Set(available.map((c) => c.id));
+    if (busy) {
+      botJoinPlans.clear();
+    } else {
+      for (const connId of botJoinPlans.keys()) {
+        if (!availableSet.has(connId)) botJoinPlans.delete(connId);
+      }
+    }
+
     for (const room of rooms.values()) {
       if (!isWaiting(room) || isRoomWindingDown(room) || isUnjoinedPvpRoomExpired(room, now)) continue;
       const gm = normalizeMode(room?.gameMode || 'classic');
@@ -642,6 +662,9 @@ export function startPlayerBots(
       // 真人对战房（PvP）在没有真人加入时，绝不让纯玩家 Bot 补位到满（至少保留 1 个空位等待真人）
       if (room.roomMode === 'pvp' && !hasReal && emptySeats <= 1) {
         joinPlans.delete(room.id);
+        for (const [cid, p] of botJoinPlans.entries()) {
+          if (p.roomId === room.id) botJoinPlans.delete(cid);
+        }
         continue;
       }
 
@@ -650,7 +673,6 @@ export function startPlayerBots(
       // 若超过 lastSeatHoldMs 真人仍未进来，或真人已下线，就正常补满最后一位开打。
       const holdLastSeat = !hasReal && emptySeats === 1 && realCount > 0;
 
-      let jPlan = joinPlans.get(room.id);
       let eligible = available.filter((conn) =>
         !conn.roomId && !kickedRooms.get(conn.id)?.has(room.id)
       );
@@ -662,6 +684,60 @@ export function startPlayerBots(
           return isWaiting(curRoom) && !roomHasRealPlayer(curRoom);
         });
       }
+
+      // 人少时并行独立随机计时补位（最后 1 位需要 holdLastSeat 时仍走串行保留逻辑）
+      if (!busy && !holdLastSeat) {
+        joinPlans.delete(room.id);
+        const maxParallelFill = (room.roomMode === 'pvp' && !hasReal)
+          ? Math.max(0, emptySeats - 1)
+          : ((!hasReal && realCount > 0) ? Math.max(0, emptySeats - 1) : emptySeats);
+
+        // 先执行已到点的并行加入计划
+        let remainingFill = maxParallelFill;
+        const plannedConns = [];
+        for (const [cid, plan] of botJoinPlans.entries()) {
+          if (plan.roomId !== room.id) continue;
+          const conn = players.get(cid);
+          const stillEligible = conn && eligible.some((e) => e.id === cid);
+          if (!stillEligible) {
+            botJoinPlans.delete(cid);
+            continue;
+          }
+          if (remainingFill <= 0) {
+            botJoinPlans.delete(cid);
+            continue;
+          }
+          if (now >= plan.at) {
+            botJoinPlans.delete(cid);
+            if (joinRoom(conn, room)) {
+              remainingFill--;
+            }
+          } else {
+            plannedConns.push(cid);
+            remainingFill--;
+          }
+        }
+
+        // 为仍缺的席位，给未排期的空闲玩家 Bot 各自生成独立随机加入时间
+        if (remainingFill > 0) {
+          const unplanned = eligible.filter((c) => !botJoinPlans.has(c.id) && c.roomId !== room.id);
+          while (remainingFill > 0 && unplanned.length > 0) {
+            const pickIdx = Math.floor(Math.random() * unplanned.length);
+            const chosen = unplanned.splice(pickIdx, 1)[0];
+            const base = Math.max(0, chosen.playerBot.joinRoomMs);
+            const delay = base === 0 ? 0 : randomBetween(Math.round(base * 0.25), Math.round(base * 1.25));
+            botJoinPlans.set(chosen.id, { roomId: room.id, at: now + delay });
+            remainingFill--;
+          }
+        }
+        continue;
+      }
+
+      // 人多时（busy）或仅剩最后 1 个保留位（holdLastSeat）：逐个串行加入
+      for (const [cid, p] of botJoinPlans.entries()) {
+        if (p.roomId === room.id) botJoinPlans.delete(cid);
+      }
+      let jPlan = joinPlans.get(room.id);
       if (!eligible.length) {
         joinPlans.delete(room.id);
         continue;

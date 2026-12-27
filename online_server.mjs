@@ -52,7 +52,7 @@ const MAX_BOTS_PER_ROOM = 4;
 
 const IDLE_WARN_MS = parseInt(process.env.HEX_IDLE_WARN_MS || '240000', 10);
 const IDLE_GRACE_MS = parseInt(process.env.HEX_IDLE_GRACE_MS || '60000', 10);
-const AUTO_KICK_UNREADY_MS = parseInt(process.env.HEX_AUTO_KICK_MS || '15000', 10);
+const AUTO_KICK_UNREADY_MS = parseInt(process.env.HEX_AUTO_KICK_MS || '30000', 10);
 const SERIES_GAP_MS = parseInt(process.env.HEX_SERIES_GAP_MS || '10000', 10);
 const DEBUG_ALLOW_MULTI = process.env.HEX_DEBUG_MULTI === '1' || process.env.HEX_DEBUG === '1';
 const BP_VOTE_MS = parseInt(process.env.HEX_BP_VOTE_MS || '10000', 10);
@@ -700,6 +700,17 @@ function syncAutoKickTimers(room) {
   }
 }
 
+function touchSeatActivity(room, connId) {
+  if (!room || room.inGame || (room.phase || 'lobby') !== 'lobby') return false;
+  const seat = room.seats.find((s) => s?.type === 'human' && s.connId === connId);
+  if (!seat || seat.connId === room.hostConnId || seat.ready) return false;
+  if (seat.unreadyDeadline > 0) {
+    seat.unreadyDeadline = Date.now() + AUTO_KICK_UNREADY_MS;
+    return true;
+  }
+  return false;
+}
+
 function canFitRoomLoad(room) {
   const humansNeeded = countRoomHumans(room);
   const botsNeeded = countRoomBots(room);
@@ -885,7 +896,7 @@ const autoKickTimer = setInterval(() => {
           conn.roomId = null;
           sendJson(conn.ws, {
             type: 'room_kicked',
-            reason: `房间已满员，你在 ${Math.round(AUTO_KICK_UNREADY_MS / 1000)} 秒内未准备，已被自动移出房间。`,
+            reason: `房间已满员，你在 ${Math.round(AUTO_KICK_UNREADY_MS / 1000)} 秒内无操作且未准备，已被自动移出房间。`,
           });
           sendJson(conn.ws, lobbySnap());
         }
@@ -2927,6 +2938,7 @@ function attachPlayerConnection(ws, playerBot) {
 
     if (msg.type === 'room_keepalive') {
       touchRoom(room);
+      touchSeatActivity(room, cid);
       broadcastRoom(room);
       return;
     }
@@ -2958,6 +2970,7 @@ function attachPlayerConnection(ws, playerBot) {
         broadcastLobby();
         touchRoom(room);
         syncAutoKickTimers(room);
+        touchSeatActivity(room, cid);
         broadcastRoom(room);
       }
     } else if (msg.type === 'set_seat_bot' && !room.inGame && room.phase === 'lobby' && !room.series?.active) {
@@ -3196,6 +3209,7 @@ function attachPlayerConnection(ws, playerBot) {
         }
       }
       touchRoom(room);
+      touchSeatActivity(room, cid);
       broadcastRoom(room);
     } else if (msg.type === 'toggle_ready' && !room.inGame && room.phase === 'lobby') {
       if (msg.profile) {
