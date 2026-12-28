@@ -1376,8 +1376,8 @@ function initOnlineLobbyUI(hooks) {
       vs.textContent = 'VS';
       return vs;
     };
-    const defA = gm === 'payload' ? '攻方' : '蓝方';
-    const defB = gm === 'payload' ? '守方' : '红方';
+    const defA = gm === 'payload' && !r.live ? '攻方' : '蓝方';
+    const defB = gm === 'payload' && !r.live ? '守方' : '红方';
     row.append(buildSide(r.teamNames?.[0] || defA, teamA, 'rm-tm-a'), mkVs(), buildSide(r.teamNames?.[1] || defB, teamB, 'rm-tm-b'));
     if (gm === 'crown') {
       row.append(mkVs(), buildSide(r.teamNames?.[2] || '绿方', teamC, 'rm-tm-c'));
@@ -1390,11 +1390,56 @@ function initOnlineLobbyUI(hooks) {
     if (ph === 'queued') return { cls: 'bdg-gold', text: `⏳ 排队 #${r.queuePos || '?'}` };
     if (ph === 'bp_vote' || ph === 'bp_swap' || ph === 'bp') return { cls: 'bdg-info', text: '🎯 BP 选装中' };
     if (ph === 'series_gap') return { cls: 'bdg-gold', text: '⏱ BO3 局间休整' };
+    if (ph === 'halftime') return { cls: 'bdg-gold', text: '攻守互换' };
     if (ph === 'starting') return { cls: 'bdg-info', text: '🚀 启动中' };
     return { cls: 'bdg-warn', text: '⚔ 对战中' };
   }
 
+  const liveCards = new Map();
+
+  function buildLiveScore(room) {
+    const panel = document.createElement('div');
+    panel.className = 'rm-score';
+    const clock = document.createElement('span');
+    clock.className = 'rm-clock';
+    const line = document.createElement('div');
+    line.className = 'rm-points';
+    panel.append(clock, line);
+    const payload = room.gameMode === 'payload';
+    const values = (room.gameMode === 'crown' ? ['a', 'b', 'c'] : ['a', 'b'])
+      .map((team, i) => {
+        const value = document.createElement('span');
+        value.className = 'rm-tm-' + team;
+        if (i) line.append(payload ? ' / ' : ' : ');
+        line.append(value);
+        return value;
+      });
+    if (payload) {
+      panel.classList.add('rm-payload');
+      line.prepend('最高 ');
+    }
+    const pad = n => String(n).padStart(2, '0');
+    const percent = n => n == null ? '—' : (n / 16).toFixed(1) + '%';
+    const update = live => {
+      const t = live.seconds;
+      clock.textContent = pad(Math.floor(t / 60)) + ':' + pad(t % 60);
+      if (payload && live.attack != null) {
+        const atk = document.createElement('span');
+        atk.className = live.attack ? 'rm-tm-b' : 'rm-tm-a';
+        atk.textContent = live.attack ? '红方进攻' : '蓝方进攻';
+        clock.append(' · ', atk, ' · 推进 ' + percent(live.progress));
+      }
+      values.forEach((el, i) => {
+        el.textContent = payload ? (i ? '红 ' : '蓝 ') + percent(live.best[i]) : live.scores[i];
+      });
+    };
+    update(room.live);
+    liveCards.set(room.id, update);
+    return panel;
+  }
+
   function renderRooms(rooms) {
+    liveCards.clear();
     const joinList = $('olRoomList');
     const playList = $('olPlayingRoomList');
     const joinCntEl = $('olJoinableCount');
@@ -1511,12 +1556,17 @@ function initOnlineLobbyUI(hooks) {
       const teamsRow = renderTeamPreview(r);
       if (teamsRow) left.append(teamsRow);
 
-      const statusBtn = document.createElement('button');
-      statusBtn.type = 'button';
-      statusBtn.className = 'btn';
-      statusBtn.textContent = r.phase === 'queued' ? '排队中' : '游玩中';
-      statusBtn.disabled = true;
-      card.append(left, statusBtn);
+      card.append(left);
+      if (r.live) {
+        card.append(buildLiveScore(r));
+      } else {
+        const statusBtn = document.createElement('button');
+        statusBtn.type = 'button';
+        statusBtn.className = 'btn';
+        statusBtn.textContent = r.phase === 'queued' ? '排队中' : '游玩中';
+        statusBtn.disabled = true;
+        card.append(statusBtn);
+      }
       playList.appendChild(card);
     }
   }
@@ -1941,6 +1991,10 @@ function initOnlineLobbyUI(hooks) {
       onLobby: (d) => {
         renderQuota(d.quota);
         renderRooms(d.rooms);
+      },
+      onLobbyScores: games => {
+        if (seq !== connectSeq) return;
+        for (const [id, live] of games) liveCards.get(id)?.(live);
       },
       onOnlineCount: renderOnlineCount,
       onChat: (d) => {

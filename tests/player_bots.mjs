@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { loadPlayerBots, startPlayerBots } from '../server/player_bots.mjs';
+import { chooseOpponent, loadPlayerBots, startPlayerBots } from '../server/player_bots.mjs';
 import { defaultMapForMode, guest, locked, normalizeMode, teamOnly, unifiedFillSlots } from '../docs/stage/roster.mjs';
 
 // 1) 校验正式 config/player-bots.json
@@ -13,6 +13,31 @@ for (const id of ['a-mao', 'a-gou']) {
 }
 assert.equal(byId.get('astra').pvpWaitDissolveMs, 90000);
 assert.equal(byId.get('astra').pvpRoomChance, 0.3);
+
+// Seven entries give bands of 3 and 5. Only one executable is available per trial,
+// so both edges and the no-fallback case can be checked without random sampling.
+for (const [id, type, percent] of [
+  ['astra', 'top', 30], ['solar', 'top', 70], ['cat', 'top', 70],
+  ['a-mao', 'bottom', 30], ['a-gou', 'bottom', 30],
+]) {
+  const rule = byId.get(id).opponents;
+  assert.deepEqual(rule, { type, percent });
+  for (const size of [0, 1, 7, 10, 101]) {
+    const entries = Array.from({ length: size }, (_, i) => ({ id: 'test-' + i }));
+    const count = Math.ceil(size * percent / 100);
+    for (let i = 0; i <= size; i++) {
+      const db = {
+        getBotLeaderboard(opts) {
+          assert.deepEqual(opts, { mode: 'payload', includeUnplayed: true });
+          return entries;
+        },
+        resolveBotBinary(key) { return entries[i]?.id === key; },
+      };
+      const inBand = i < size && (type === 'top' ? i < count : i >= size - count);
+      assert.equal(chooseOpponent(db, rule, 'payload'), inBand ? entries[i] : null);
+    }
+  }
+}
 
 // 构造轻量级内存房间模拟环境，快速验证多模式/多地图/PvP不补满+超时解散/攻防二号位礼让
 function makeMockEnv({ profiles, realLobbyCount = 0, pvpWaitDissolveMs = 120, pvpRoomChance = 0 }) {

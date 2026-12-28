@@ -667,6 +667,27 @@ input[type="checkbox"] { accent-color: #38bdf8; cursor: pointer; }
   border-color: rgba(250, 204, 21, 0.32);
   border-left: 3px solid #f59e0b;
 }
+#olPlayingRoomList { max-height: 270px; }
+.room-card.live > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.rm-score {
+  flex: none; text-align: right; font-variant-numeric: tabular-nums;
+  padding-left: 14px; border-left: 1px solid rgba(148,163,184,.2);
+  color: #94a3b8; line-height: 1.5; white-space: nowrap;
+}
+.rm-clock { color: #cbd5e1; font-size: 12px; }
+.rm-points { font-size: 19px; font-weight: 700; }
+.rm-payload .rm-points { font-size: 13px; margin-top: 3px; }
+@media (max-width: 680px) {
+  #olPlayingRoomList { max-height: clamp(220px, 42vh, 400px); }
+  .room-card.live { flex-wrap: wrap; gap: 6px; }
+  .room-card.live > :first-child { flex: 1 1 100%; }
+  .rm-score {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 2px 8px; width: 100%; border: 0; border-top: 1px solid rgba(148,163,184,.2);
+    padding: 4px 0 0; text-align: left;
+  }
+  .rm-payload .rm-points { margin-top: 0; }
+}
 .room-card .rm-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .room-card .rm-meta { font-size: 11.5px; color: #94a3b8; margin-top: 3px; }
 .room-card .rm-teams {
@@ -4137,6 +4158,6 @@ select.hx-native-hidden {
     </table></div>
   </section>
 </dialog>
-<script type="module" src="./stage/stage.js?v=20261227.8"></script>
+<script type="module" src="./stage/stage.js?v=20261228.7"></script>
 </body>
 </html>

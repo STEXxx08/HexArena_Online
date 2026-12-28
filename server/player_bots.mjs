@@ -70,6 +70,13 @@ function readOpponents(value, label) {
   const rule = value ?? { type: 'random' };
   if (rule.type === 'random') return { type: 'random' };
   if (rule.type === 'top' || rule.type === 'bottom') {
+    if (rule.percent !== undefined) {
+      const percent = readInteger(rule.percent, undefined, 1, `${label}.percent`);
+      if (percent > 100 || rule.count !== undefined) {
+        throw new Error(`${label}.percent 必须为 1 到 100 的整数，且不能同时指定 count`);
+      }
+      return { type: rule.type, percent };
+    }
     return { type: rule.type, count: readInteger(rule.count, 5, 1, `${label}.count`) };
   }
   if (rule.type === 'ids' && Array.isArray(rule.ids) && rule.ids.length &&
@@ -296,13 +303,19 @@ function jitterMs(baseMs, spread = 0.25) {
   return Math.max(0, Math.round(base * factor));
 }
 
-function chooseOpponent(db, rule, gameMode = 'classic', { allowTeamOnly = true, allowGuest = true } = {}) {
+export function chooseOpponent(db, rule, gameMode = 'classic', { allowTeamOnly = true, allowGuest = true } = {}) {
   const ranked = db.getBotLeaderboard({ mode: normalizeMode(gameMode), includeUnplayed: true });
   const filterAllowed = (list) => list.filter(({ id }) =>
     db.resolveBotBinary(id) &&
     (allowTeamOnly || !teamOnly(id)) &&
     (allowGuest || !guest(id))
   );
+  // Percentile boundaries refer to the mode leaderboard. Never fall back outside the band.
+  if (rule.percent !== undefined) {
+    const count = Math.ceil(ranked.length * rule.percent / 100);
+    const band = rule.type === 'top' ? ranked.slice(0, count) : ranked.slice(-count);
+    return randomItem(filterAllowed(band));
+  }
   let candidates = ranked;
   if (rule.type === 'top') candidates = ranked.slice(0, rule.count);
   if (rule.type === 'bottom') candidates = ranked.slice(-rule.count);

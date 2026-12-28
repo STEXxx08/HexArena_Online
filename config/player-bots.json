@@ -21,13 +21,13 @@
       "id": "a-mao",
       "name": "阿猫",
       "program": "../bin/player-bots/amiao",
-      "opponents": { "type": "bottom", "count": 5 }
+      "opponents": { "type": "bottom", "percent": 30 }
     },
     {
       "id": "a-gou",
       "name": "阿狗",
       "program": "../bin/player-bots/agou",
-      "opponents": { "type": "bottom", "count": 5 }
+      "opponents": { "type": "bottom", "percent": 30 }
     },
     {
       "id": "astra",
@@ -35,14 +35,14 @@
       "program": "../bin/player-bots/astra",
       "reserve": true,
       "gameModes": ["classic", "payload", "crown"],
-      "opponents": { "type": "top", "count": 5 }
+      "opponents": { "type": "top", "percent": 30 }
     },
     {
       "id": "solar",
       "name": "Solar",
       "program": "../bin/player-bots/solar",
       "gameModes": ["classic", "payload", "crown"],
-      "opponents": { "type": "random" }
+      "opponents": { "type": "top", "percent": 70 }
     },
     {
       "id": "cat",
@@ -50,7 +50,7 @@
       "program": "../bin/player-bots/cat",
       "reserve": true,
       "gameModes": ["classic", "payload", "crown"],
-      "opponents": { "type": "random" }
+      "opponents": { "type": "top", "percent": 70 }
     }
   ]
 }

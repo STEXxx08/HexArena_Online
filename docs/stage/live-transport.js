@@ -221,6 +221,7 @@ export class OnlineRoomClient {
         if (msg.type === 'welcome') this.handlers.onWelcome?.(msg);
         else if (msg.type === 'profile_sync') this.handlers.onProfileSync?.(msg);
         else if (msg.type === 'lobby') this.handlers.onLobby?.(msg);
+        else if (msg.type === 'lobby_scores') this.handlers.onLobbyScores?.(msg.games);
         else if (msg.type === 'online_count') this.handlers.onOnlineCount?.(msg.onlineUsers);
         else if (msg.type === 'room') this.handlers.onRoom?.(msg);
         else if (msg.type === 'room_left') this.handlers.onRoomLeft?.();

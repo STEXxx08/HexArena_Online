@@ -426,6 +426,7 @@ function serializeRoomSummary(r) {
       } : {}),
     } : null,
     startedAt: r.matchStartedAt || 0,
+    ...(r.live ? { live: r.live } : {}),
   };
 }
 
@@ -522,6 +523,22 @@ function broadcastLobby() {
     if (!p.roomId) sendJson(p.ws, payload);
   }
 }
+
+// One compact update per second for all running games. Full lobby snapshots
+// carry the same state so a newly connected viewer need not wait for a tick.
+setInterval(() => {
+  const games = [];
+  for (const r of rooms.values()) {
+    if (r.phase === 'playing' && r.live) games.push([r.id, r.live]);
+  }
+  if (!games.length) return;
+  let wire;
+  for (const p of players.values()) {
+    if (p.roomId || p.playerBot || p.ws?.readyState !== 1 || p.ws.bufferedAmount > 65536) continue;
+    wire ??= JSON.stringify({ type: 'lobby_scores', games });
+    p.ws.send(wire);
+  }
+}, 1000).unref();
 
 function broadcastRoomOnlineCount() {
   const payload = { type: 'online_count', onlineUsers: countOnlinePlayers() };
@@ -1226,6 +1243,7 @@ async function runSingleMatch(room) {
   room.inGame = true;
   room.stopping = false;
   room.phase = 'starting';
+  room.live = null;
   broadcastLobby();
   broadcastRoom(room);
 
@@ -1261,6 +1279,7 @@ async function runSingleMatch(room) {
   const halfRecords = [];
   let gameTeamNames = [];
 
+  let priorTicks = 0;
   const runOneHalf = async ({ halfIdx = null, halfSeats, halfTeamNames, seed, half0Meta = null }) => {
     room.activeHalfSeats = halfSeats;
     const engine = new EngineProc(ENGINE_BIN);
@@ -1358,6 +1377,11 @@ async function runSingleMatch(room) {
       }
 
       room.phase = 'playing';
+      // Keep the lobby's team order even when the engine swaps attack and defense.
+      const live = room.live = gm === 'payload'
+        ? { seconds: Math.floor(priorTicks / 20), attack: halfIdx, progress: 0, best: [half0Meta?.best ?? 0, null] }
+        : { seconds: 0, scores: gm === 'crown' ? [0, 0, 0] : [0, 0] };
+      if (live.best) live.best[halfIdx] = 0;
       if (!room.matchStartedAt) {
         room.matchStartedAt = Date.now();
         logEvent('match_started', {
@@ -1456,6 +1480,15 @@ async function runSingleMatch(room) {
         if (fr.cartFinished != null) cartFinished = fr.cartFinished;
         if (Array.isArray(fr.crownHold)) crownHold = fr.crownHold;
         if (fr.t != null) halfTicks = fr.t;
+        live.seconds = Math.floor((priorTicks + halfTicks) / 20);
+        if (gm === 'payload') {
+          live.progress = cartProgress;
+          live.best[halfIdx] = cartBest;
+        } else {
+          live.scores[0] = scoreA;
+          live.scores[1] = scoreB;
+          if (gm === 'crown') live.scores[2] = scoreC;
+        }
 
         if (hadRealPlayers) {
           const bin = encodeBinaryFrame(fr);
@@ -1546,7 +1579,10 @@ async function runSingleMatch(room) {
         defScore: h0.scoreB ?? 0,
       };
       const nextHalfInMs = HAS_CUSTOM_MATCH_STEPS ? 400 : 3500;
+      priorTicks = h0.ticks;
       room.phase = 'halftime';
+      room.live = { seconds: Math.floor(priorTicks / 20), attack: null, best: [half0.best, null] };
+      broadcastLobby();
       broadcastToRoom(room, {
         type: 'payload_halftime',
         half0,
@@ -2083,6 +2119,7 @@ async function runSingleMatch(room) {
 
     touchRoom(room);
 
+    room.live = null;
     if (room.series?.active && !seriesEnded && rooms.has(room.id)) {
       scheduleNextSeriesGame(room);
     } else {

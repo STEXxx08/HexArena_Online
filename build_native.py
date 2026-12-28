@@ -108,11 +108,17 @@ def install_player_bots(archive: Path, out_dir: Path):
     if not IS_WIN and sys.platform != "linux":
         raise ValueError("此安装入口支持 Linux 和 Windows")
 
-    members = [f"bin/{name}" for name in PLAYER_BOT_NAMES] if use_prebuilt else [
-        f"src/{name}" for name in PLAYER_BOT_SOURCES
-    ]
     with zipfile.ZipFile(archive) as bundle:
         manifest = json.loads(bundle.read("release-hashes.json"))
+        s2 = manifest.get("format") == "s2-player-sources-v1"
+        if s2:
+            use_prebuilt = False
+            sources = ("player_bots.cpp", "astra_core.inc", "cat_core.inc", "human_move.inc",
+                       "s2_modes.inc", "individual.inc")
+        else:
+            sources = PLAYER_BOT_SOURCES
+        members = ([f"bin/{name}" for name in PLAYER_BOT_NAMES] if use_prebuilt else
+                   [f"src/{name}" for name in sources])
         hashes = {**manifest["unchanged_files"], **manifest["source_and_program_sha256"]}
         contents = {}
         for member in members:
@@ -133,13 +139,14 @@ def install_player_bots(archive: Path, out_dir: Path):
         if not use_prebuilt:
             cxx = find_compiler()
             env = compiler_env(cxx)
+            includes = ["-I", str(Path(__file__).resolve().parent / "dev")] if s2 else []
             core = staging / "core.o"
             subprocess.run(
-                [cxx, "-std=c++20", "-O2", "-DNDEBUG", "-c", str(staging / "player_bots.cpp"), "-o", str(core)],
+                [cxx, "-std=c++20", "-O2", "-DNDEBUG", *includes, "-c", str(staging / "player_bots.cpp"), "-o", str(core)],
                 env=env, check=True,
             )
             entry = staging / "entry.cpp"
-            flags = ["-static", "-s"]
+            flags = ["-s"] if s2 and not IS_WIN else ["-static", "-s"]
             if IS_WIN:
                 flags.append("-Wl,--stack,67108864")
             # 与压缩包中的 build.sh 一致，每个程序用编译期编号固定角色。

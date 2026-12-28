@@ -183,6 +183,11 @@ try {
   await p2({ type: 'toggle_ready' }, 'room', (d) => d.room.seats[1]?.ready);
   await p3({ type: 'toggle_ready' }, 'room', (d) => d.room.seats[3]?.ready);
   await p4({ type: 'toggle_ready' }, 'room', (d) => d.room.seats[4]?.ready);
+  const observer = await connect('Observer');
+  const liveGame = (d) => d.games.find(([id]) => id === rm.id)?.[1];
+  const firstUpdate = observer(null, 'lobby_scores', d => liveGame(d)?.seconds >= 1);
+  const halftime = observer(null, 'lobby', d => d.rooms.some(r => r.id === rm.id && r.phase === 'halftime'));
+  const secondUpdate = observer(null, 'lobby_scores', d => liveGame(d)?.attack === 1);
   const startG1H0 = await p1({ type: 'start_match' }, 'match_start');
   assert.equal(startG1H0.mode, 'payload');
   assert.equal(startG1H0.payloadHalf, 0);
@@ -192,6 +197,16 @@ try {
   const startG1H1 = await p1(null, 'match_start', (d) => d.payloadHalf === 1);
   assert.equal(startG1H1.payloadHalf, 1);
   const roomG2P = p1(null, 'room', (d) => d.room.series?.gameIndex === 2);
+  const first = liveGame(await firstUpdate);
+  assert.equal(first.attack, 0);
+  assert.equal(first.best[1], null);
+  assert.ok(first.best[0] >= first.progress);
+  const gap = (await halftime).rooms.find(r => r.id === rm.id).live;
+  assert.equal(gap.attack, null);
+  assert.equal(gap.seconds, 5); // server_engine clamps short tests to 100 ticks at 20 Hz.
+  const second = liveGame(await secondUpdate);
+  assert.equal(second.best[0], gap.best[0]);
+  assert.ok(second.seconds >= gap.seconds && second.best[1] >= second.progress);
   const overG1 = await p1(null, 'match_over');
   assert.equal(overG1.mode, 'payload');
   assert.equal(overG1.series?.gameIndex, 1);
@@ -243,10 +258,12 @@ try {
   // Start Crown BO3 and verify team rotation Blue -> Red -> Green!
   await p4({ type: 'toggle_ready' }, 'room', (d) => d.room.seats[2]?.ready);
   await p5({ type: 'toggle_ready' }, 'room', (d) => d.room.seats[4]?.ready);
+  const crownUpdate = observer(null, 'lobby_scores', d => d.games.some(([, g]) => g.scores?.length === 3));
   const cStart1 = await p1({ type: 'start_match' }, 'match_start');
   assert.equal(cStart1.mode, 'crown');
   assert.equal(cStart1.series?.gameIndex, 1);
   const cRoom2P = p1(null, 'room', (d) => d.room.series?.gameIndex === 2);
+  assert.equal((await crownUpdate).games[0][1].scores.length, 3);
   const cOver1 = await p1(null, 'match_over');
   assert.equal(cOver1.mode, 'crown');
   assert.equal(cOver1.series?.seriesOver, false);
