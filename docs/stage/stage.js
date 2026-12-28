@@ -26,15 +26,15 @@ import {
   RATING_ITEM_ROUND_TRIP_MULTIPLIER, commandLabels, computePlayerRating, contributionScores, createReplayDetails,
   damageLabels, deriveModeStatsFromReplay, hitLabels, parseSeriesManifest, parseStatBundle, readReplayDetail, reasonLabels, resultLabels, scoreText,
   seriesRunningScore, seriesSides, slotName,
-} from './replay-details.js?v=20261227.5';
+} from './replay-details.js?v=20261228.9';
 import {
   BUILTIN_CHARACTER_MAP, buildProceduralCharacter, resolveCharacterSpec,
 } from './voxel-characters.js';
 import {
   createLiveTransport, OnlineRoomClient, downloadReplayFile, readLocalBotFile,
-} from './live-transport.js?v=20261228.7';
+} from './live-transport.js?v=20261228.8';
 import {
-  closeBpModal, getCharSpecById, getKeybinds, hideMatchEndOverlay, initGameUI,
+  checkToyInputSafety, closeBpModal, getCharSpecById, getKeybinds, hideMatchEndOverlay, initGameUI,
   isKeyFor, isMoveKey, isRemappingKey, openBpSwap, openBpVote, setScreen,
   showMatchEndOverlay, toggleInGameRoster, updateHeroActionBar,
 } from './game-ui.js?v=20261228.7';
@@ -2344,24 +2344,7 @@ const lastDeathTarget = [-1, -1, -1, -1, -1, -1];
 let R = null;
 
 function parseStatLines(lines) {
-  const stats = [];
-  for (const raw of lines || []) {
-    if (!raw || !raw.startsWith('STAT ')) continue;
-    const v = raw.split(/\s+/).slice(1).map(Number);
-    const idx = v[0];
-    if (idx >= 0 && idx < 6) {
-      stats[idx] = {
-        dmgDealt: v[1] || 0,
-        dmgTaken: v[2] || 0,
-        healDone: v[3] || 0,
-        stunT: v[4] || 0,
-        slowT: v[5] || 0,
-        kills: v[6] || 0,
-        deaths: v[7] || 0,
-        assists: v[8] || 0,
-      };
-    }
-  }
+  const { stats } = parseStatBundle(lines);
   return Array.from({ length: 6 }, (_, p) => stats[p]).every(Boolean) ? stats : null;
 }
 
@@ -9381,10 +9364,18 @@ async function startLiveMatch(existingSeries = null, existingPayload = null) {
       .sort((a, b) => a.dataset.slot - b.dataset.slot)
       .map((s) => s.value || fallbackId);
     const mapId = validMap($('cmMap').value, mode) ? $('cmMap').value : defaultMapForMode(mode);
+    const rawCustomTeam = ($('cmTeamName')?.value || '').trim();
+    if (humanSlot >= 0 && rawCustomTeam) {
+      const safeTeam = await checkToyInputSafety(rawCustomTeam, 'offline_team_name');
+      if (!safeTeam.passed) {
+        alert(safeTeam.message || '队名未通过安全检测，请更换后再试。');
+        return;
+      }
+    }
     const teamGroups = mode === 'crown' ? [[0, 1], [2, 3], [4, 5]] : [[0, 1, 2], [3, 4, 5]];
     const teamNames = teamGroups.map((g) => {
       const ids = g.map((idx) => selectedIds[idx]);
-      if (g.includes(humanSlot)) return teamName($('cmTeamName').value);
+      if (g.includes(humanSlot)) return teamName(rawCustomTeam);
       return lineupName(ids, loadedRemoteBots);
     });
     const slots = selectedIds.map((id) => {

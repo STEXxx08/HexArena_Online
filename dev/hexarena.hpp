@@ -381,6 +381,20 @@ struct Unit {
     i64 stun_dealt_t = 0;
     i64 slow_dealt_t = 0;
     std::array<i64, SRC_COUNT> dmg_by_source{};
+    // Sixths of a centi-HP represent both 100/max_hp and the blade blend
+    // exactly for 60/100/150 HP. Round only when publishing the total.
+    i64 rating_damage_x6 = 0;
+    void credit_damage(DamageSource source, i64 dealt, i64 target_max_hp) {
+        dmg_dealt += dealt;
+        dmg_by_source[source] += dealt;
+        i64 weight = 6;
+        if (source == SRC_BLADE)
+            weight = 3 + 3 * 100 * UNIT / target_max_hp;
+        else if (source == SRC_ENERGY || source == SRC_SNIPER ||
+                 source == SRC_ULT_LASER || source == SRC_ULT_DEATH)
+            weight = 6 * 100 * UNIT / target_max_hp;
+        rating_damage_x6 += dealt * weight;
+    }
     // Hit counts cover weapon hits (including melee) and Death Mark. Projectile dispositions follow its current owner.
     i64 proj_hits = 0, proj_deflected = 0, proj_wall_hits = 0, proj_out_of_range = 0;
     i64 skill_whiffs = 0;
@@ -1699,7 +1713,7 @@ struct Game {
                 if(dealt>largest){largest=dealt;last=a;}
                 else if(dealt==largest&&dealt>0)last=-1;
                 if(!dealt)continue;
-                auto& atk=units[a];atk.dmg_dealt+=dealt;atk.dmg_by_source[SRC_BLADE]+=dealt;
+                auto& atk=units[a];atk.credit_damage(SRC_BLADE,dealt,tg.max_hp);
                 if(in_zone(tg))atk.zone_suppress_dmg+=dealt;
                 record_contrib(a,tg);
                 if(blades[a].power)blade_heal[a]+=tdiv(dealt*20,55);
@@ -2958,8 +2972,7 @@ struct Game {
         tg.dmg_taken += actual_dealt; if(actual_dealt)received_damage_tick[victim_slot]=t;
         if (attacker_slot >= 0 && attacker_slot < 6) {
             Unit& atk = units[attacker_slot];
-            atk.dmg_dealt += actual_dealt;
-            atk.dmg_by_source[source] += actual_dealt;
+            atk.credit_damage(source, actual_dealt, tg.max_hp);
             if (actual_dealt > 0 && atk.team != tg.team && in_zone(tg)) {
                 atk.zone_suppress_dmg += actual_dealt;
                 if (hp_before > 0 && tg.hp <= 0) ++atk.zone_suppress_kills;

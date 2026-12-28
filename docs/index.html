@@ -4102,7 +4102,9 @@ select.hx-native-hidden {
   if (!('serviceWorker' in navigator)) return;
   const params = new URLSearchParams(window.location.search);
   if (params.get('render') === '1') return;
-  if (params.get('nosw') === '1') {
+  const host = window.location.hostname;
+  const isBilibiliToy = /(^|\.)bilibilitoy\.com$/i.test(host);
+  if (params.get('nosw') === '1' || (isBilibiliToy && params.get('sw') !== '1')) {
     navigator.serviceWorker.getRegistrations()
       .then((regs) => Promise.all(regs.map((r) => r.unregister())))
       .then(() => ('caches' in window ? caches.keys() : []))
@@ -4110,7 +4112,7 @@ select.hx-native-hidden {
       .catch(() => {});
     return;
   }
-  const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname);
+  const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(host);
   if (isLocal && params.get('sw') !== '1') return;
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
@@ -4158,6 +4160,6 @@ select.hx-native-hidden {
     </table></div>
   </section>
 </dialog>
-<script type="module" src="./stage/stage.js?v=20261228.7"></script>
+<script type="module" src="./stage/stage.js?v=20261228.9"></script>
 </body>
 </html>

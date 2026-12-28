@@ -378,7 +378,7 @@ export class OnlineRoomClient {
 
 // ------------------------------------------------------------ 2) 本地浏览器 Wasm Worker 适配器
 class WasmWorkerTransport {
-  constructor(manifestUrl = './wasm/bots_manifest.json', workerUrl = './stage/sim-worker.js?v=20261227.5') {
+  constructor(manifestUrl = './wasm/bots_manifest.json', workerUrl = './stage/sim-worker.js?v=20261228.8') {
     this.mode = 'wasm';
     this.manifestUrl = manifestUrl;
     this.workerUrl = workerUrl;

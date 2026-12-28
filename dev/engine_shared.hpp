@@ -419,9 +419,9 @@ inline std::vector<std::string> stat_lines_vec(Mode mode, const Game& g) {
         const Unit& u = g.units[p];
         char sb[384];
         int sn = std::snprintf(
-            sb, sizeof sb, "STAT %d %lld %lld %lld %lld %lld %lld %lld %lld",
+            sb, sizeof sb, "STAT %d %lld %lld %lld %lld %lld %lld %lld %lld %lld",
             p, u.dmg_dealt, u.dmg_taken, u.heal_done, u.stun_dealt_t, u.slow_dealt_t,
-            u.kills, u.deaths, u.assists);
+            u.kills, u.deaths, u.assists, (u.rating_damage_x6 + 3) / 6);
         out.emplace_back(sb, size_t(sn));
 
         std::string ds = "DMG_SRC " + std::to_string(p);

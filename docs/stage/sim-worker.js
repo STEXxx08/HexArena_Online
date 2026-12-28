@@ -7,7 +7,7 @@ import {
   normalizeMode, validMap, defaultMapForMode, defaultBotForMode,
   slotActive, slotTeam, modeDefaultSteps, guest,
 } from './roster.mjs?v=20261226.1';
-import createHexArenaEngine from '../wasm/hexarena_engine.js?v=20261227.5';
+import createHexArenaEngine from '../wasm/hexarena_engine.js?v=20261228.8';
 
 let engine = null;
 let bots = new Array(6).fill(null);
@@ -419,7 +419,7 @@ async function startMatch(cfg) {
 
   if (!engine) {
     engine = await createHexArenaEngine({
-      locateFile: (path, prefix) => `${prefix}${path}?v=20261227.5`,
+      locateFile: (path, prefix) => `${prefix}${path}?v=20261228.8`,
     });
   }
   if (matchActive) {

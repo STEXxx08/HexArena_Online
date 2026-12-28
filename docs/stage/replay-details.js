@@ -140,6 +140,8 @@ export function parseStatBundle(statLines) {
     if (p[0] === 'STAT' && p.length >= 10) {
       stats[slot] = {
         dmgDealt: Number(p[2]) || 0,
+        // Optional trailing STAT field in centi-HP. Older replays only have raw damage.
+        ...(Number.isSafeInteger(Number(p[10])) && Number(p[10]) >= 0 ? { ratingDamage: Number(p[10]) } : {}),
         dmgTaken: Number(p[3]) || 0,
         healDone: Number(p[4]) || 0,
         stunT: Number(p[5]) || 0,
@@ -366,7 +368,7 @@ export function computePlayerRating(stat, adv, durationTicks, extraItems = 0, lo
   const assistW = isMainStaff ? 0.78 : (isHybridSup ? 0.70 : (isMeleeFront ? 0.68 : 0.58));
   const kaRate = (stat.kills + assistW * stat.assists) / mins;
   const dRate = stat.deaths / mins;
-  const dmgRate = (stat.dmgDealt / 100) / mins;
+  const dmgRate = ((stat.ratingDamage ?? stat.dmgDealt) / 100) / mins;
   const takenRate = (stat.dmgTaken / 100) / mins;
   const takenPerDeath = (stat.dmgTaken / 100) / Math.max(1, stat.deaths);
   const healRate = (stat.healDone / 100) / mins;
@@ -381,7 +383,7 @@ export function computePlayerRating(stat, adv, durationTicks, extraItems = 0, lo
     baseEvd = 105; baseTaken = 255; baseTpd = 190;
   } else if (isPayloadDef) {
     baseStart = 0.37;
-    baseKa = 3.00; baseD = 1.55; baseDmg = 305; baseSup = 75; baseCc = 4.0;
+    baseKa = 3.00; baseD = 1.55; baseDmg = 355; baseSup = 75; baseCc = 4.0;
     baseEvd = 100; baseTaken = 245; baseTpd = 180;
   } else if (isPayloadBoth) {
     baseStart = 0.38;
@@ -389,7 +391,7 @@ export function computePlayerRating(stat, adv, durationTicks, extraItems = 0, lo
     baseEvd = 63; baseTaken = 200; baseTpd = 140;
   } else if (mode === 'crown') {
     baseStart = 0.39;
-    baseKa = 3.00; baseD = 2.45; baseDmg = 265; baseSup = 95; baseCc = 2.9;
+    baseKa = 3.00; baseD = 2.45; baseDmg = 325; baseSup = 95; baseCc = 2.9;
     baseEvd = 105; baseTaken = 290; baseTpd = 175;
   }
 

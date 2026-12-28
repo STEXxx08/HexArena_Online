@@ -4,7 +4,7 @@
 // 仅在更新 three/ 或 assets/ 下的 3D 模型时，才需要更新 ASSET_VERSION。
 
 const CACHE_PREFIX = 'hexarena-';
-const CORE_VERSION = '20261228.7';
+const CORE_VERSION = '20261228.9';
 const ASSET_VERSION = 'v2';
 
 const CORE_CACHE = `${CACHE_PREFIX}core-${CORE_VERSION}`;
@@ -13,6 +13,7 @@ const VALID_CACHES = new Set([CORE_CACHE, ASSET_CACHE]);
 
 const BASE_URL = new URL('./', self.location.href);
 const BASE_PATH = BASE_URL.pathname;
+const IS_DISABLED_HOST = /(^|\.)bilibilitoy\.com$/i.test(self.location.hostname);
 
 const PRECACHE_URLS = [
   new URL('./', BASE_URL).href,
@@ -22,10 +23,14 @@ const PRECACHE_URLS = [
 ];
 
 function isCacheableResponse(resp) {
-  return Boolean(resp && resp.ok && (resp.type === 'basic' || resp.type === 'cors'));
+  return Boolean(resp && resp.ok && !resp.redirected && (resp.type === 'basic' || resp.type === 'cors'));
 }
 
 self.addEventListener('install', (event) => {
+  if (IS_DISABLED_HOST) {
+    event.waitUntil(self.skipWaiting());
+    return;
+  }
   event.waitUntil(
     caches.open(CORE_CACHE)
       .then((cache) => Promise.all(
@@ -40,6 +45,17 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
+  if (IS_DISABLED_HOST) {
+    event.waitUntil(
+      caches.keys()
+        .then((keys) => Promise.all(
+          keys.filter((k) => k.startsWith(CACHE_PREFIX)).map((k) => caches.delete(k)),
+        ))
+        .then(() => self.registration.unregister())
+        .catch(() => {}),
+    );
+    return;
+  }
   event.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(
@@ -54,7 +70,7 @@ self.addEventListener('activate', (event) => {
 async function cacheFirst(cacheName, cacheKey, request) {
   const cache = await caches.open(cacheName);
   const cached = await cache.match(cacheKey);
-  if (cached) return cached;
+  if (cached && !cached.redirected) return cached;
   const resp = await fetch(request);
   if (isCacheableResponse(resp)) {
     cache.put(cacheKey, resp.clone()).catch(() => {});
@@ -62,7 +78,7 @@ async function cacheFirst(cacheName, cacheKey, request) {
   return resp;
 }
 
-function staleWhileRevalidate(cacheName, cacheKey, fetchUrl, event) {
+function staleWhileRevalidate(cacheName, cacheKey, fetchUrl, event, originalRequest) {
   return caches.open(cacheName).then(async (cache) => {
     const cached = await cache.match(cacheKey);
     const networkPromise = fetch(new Request(fetchUrl, { cache: 'no-cache' }))
@@ -74,17 +90,23 @@ function staleWhileRevalidate(cacheName, cacheKey, fetchUrl, event) {
       })
       .catch(() => null);
 
-    if (cached) {
+    if (cached && !cached.redirected) {
       event.waitUntil(networkPromise);
       return cached;
     }
     const fresh = await networkPromise;
-    if (fresh) return fresh;
-    return fetch(fetchUrl);
+    if (fresh) {
+      if (fresh.redirected && originalRequest && originalRequest.mode === 'navigate') {
+        return fetch(originalRequest);
+      }
+      return fresh;
+    }
+    return fetch(originalRequest || fetchUrl);
   });
 }
 
 self.addEventListener('fetch', (event) => {
+  if (IS_DISABLED_HOST) return;
   const { request } = event;
   if (request.method !== 'GET') return;
 
@@ -96,15 +118,15 @@ self.addEventListener('fetch', (event) => {
   const rel = url.pathname.slice(BASE_PATH.length);
   if (rel.startsWith('api/') || rel === 'sw.js') return;
 
-  // 1) 入口 HTML 与动态清单：缓存优先秒开 + 后台静默更新
-  if (request.mode === 'navigate' || rel === '' || rel === 'index.html') {
+  // 1) 入口 HTML 与动态清单：缓存优先秒开 + 后台静默更新（仅拦截根入口，不劫持版本化子路径）
+  if (rel === '' || rel === 'index.html') {
     const indexKey = new URL('./index.html', BASE_URL).href;
-    event.respondWith(staleWhileRevalidate(CORE_CACHE, indexKey, indexKey, event));
+    event.respondWith(staleWhileRevalidate(CORE_CACHE, indexKey, indexKey, event, request));
     return;
   }
   if (rel === 'config.json' || rel === 'wasm/bots_manifest.json') {
     const cleanUrl = `${url.origin}${url.pathname}`;
-    event.respondWith(staleWhileRevalidate(CORE_CACHE, cleanUrl, cleanUrl, event));
+    event.respondWith(staleWhileRevalidate(CORE_CACHE, cleanUrl, cleanUrl, event, request));
     return;
   }
 

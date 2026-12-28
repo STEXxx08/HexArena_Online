@@ -8,6 +8,22 @@ const score = (mode, stat, modeStat = Array(6).fill(0), slot = 0) =>
   computePlayerRating(stat, adv, 1200, 0, [0, 2, 0, 1, 1, 0], { mode, slot, modeStat });
 const part = (r, key) => r.parts.find(p => p.key === key).delta;
 
+const oldStat = 'STAT 0 15000 20000 0 0 0 2 1 1';
+const weighted = parseStatBundle([oldStat + ' 25000']).stats[0];
+assert.equal(weighted.dmgDealt, 15000);
+assert.equal(weighted.ratingDamage, 25000);
+assert.equal(parseStatBundle([oldStat]).stats[0].ratingDamage, undefined);
+for (const [mode, slot, base] of [
+  ['classic', 0, 310], ['payload', 0, 210], ['payload', 3, 355], ['crown', 0, 325],
+]) {
+  for (const data of [adv, null]) {
+    const output = stat => part(computePlayerRating(stat, data, 1200, 0, null, { mode, slot }), 'dmg');
+    assert.equal(output(weighted), output(normal));
+    assert.equal(output({ ...weighted, ratingDamage: base * 100 }), 0);
+    assert.ok(output(weighted) > output(parseStatBundle([oldStat]).stats[0]));
+  }
+}
+
 const attack = score('payload', normal);
 const siege = score('payload', normal, [0, 0, 5500, 0, 0, 0]);
 assert.equal(part(attack, 'dmg'), part(siege, 'dmg'));
