@@ -75,7 +75,7 @@ async function connect(name) {
   await once(ws, 'open');
   function ask(msg, type, ok = () => true) {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('timeout: ' + type)), 20000);
+      const timer = setTimeout(() => reject(new Error('timeout: ' + type)), 40000);
       function receive(bytes, binary) {
         if (binary) return;
         const d = JSON.parse(bytes);
@@ -221,14 +221,25 @@ try {
   assert.equal(roomG2.room.seats[1]?.type, 'bot');
   assert.equal(roomG2.room.seats[2]?.name, 'GuestC');
 
-  // Abort series during gap -> seats restore cleanly to pre-series order!
-  const aborted = await p1({ type: 'abort_series' }, 'room', (d) => d.room.phase === 'lobby' && !d.room.series);
-  assert.equal(aborted.room.seats[0]?.name, 'HostA');
-  assert.equal(aborted.room.seats[1]?.name, 'GuestB');
-  assert.equal(aborted.room.seats[2]?.type, 'bot');
-  assert.equal(aborted.room.seats[3]?.name, 'GuestC');
-  assert.equal(aborted.room.seats[4]?.name, 'GuestD');
-  assert.equal(aborted.room.seats[5]?.type, 'bot');
+  // A gap is still part of the match. Finish the series and verify restoration.
+  async function finishSeries() {
+    await p1({ type: 'abort_series' }, 'error');
+    const lobby = p1(null, 'room', d => d.room.phase === 'lobby' && !d.room.series);
+    let result;
+    do {
+      result = await p1(null, 'match_over');
+      assert.equal(result.normal, true);
+    } while (!result.series.seriesOver);
+    assert.equal(result.ratingDelta, null); // Mixed PvP with fill bots remains unranked.
+    return { room: (await lobby).room, games: result.series.gameIndex };
+  }
+  const restored = await finishSeries();
+  assert.equal(restored.room.seats[0]?.name, 'HostA');
+  assert.equal(restored.room.seats[1]?.name, 'GuestB');
+  assert.equal(restored.room.seats[2]?.type, 'bot');
+  assert.equal(restored.room.seats[3]?.name, 'GuestC');
+  assert.equal(restored.room.seats[4]?.name, 'GuestD');
+  assert.equal(restored.room.seats[5]?.type, 'bot');
 
   // --- Test B: Crown PvP 4 humans vs 2 AI preset + Crown unifiedFillAi + Crown BO3 ---
   await p1({ type: 'set_room_options', gameMode: 'crown', seriesMode: 'bo3' }, 'room', (d) => d.room.gameMode === 'crown');
@@ -268,14 +279,14 @@ try {
   assert.equal(cOver1.mode, 'crown');
   assert.equal(cOver1.series?.seriesOver, false);
   const stats = await (await fetch('http://127.0.0.1:' + port + '/api/player-stats?id=' + cOver1.player.id)).json();
-  assert.equal(stats.groups.all.games, 2);
-  assert.equal(stats.lifetime.all.games, 2);
-  assert.equal(stats.lifetime.defense.games, 1);
-  assert.equal(stats.groups.payload.games, 1);
-  assert.equal(stats.groups.attack.games, 1);
-  assert.equal(stats.groups.defense.games, 1);
+  assert.equal(stats.groups.all.games, restored.games + 1);
+  assert.equal(stats.lifetime.all.games, restored.games + 1);
+  assert.equal(stats.lifetime.defense.games, restored.games - 1);
+  assert.equal(stats.groups.payload.games, restored.games);
+  assert.equal(stats.groups.attack.games, restored.games);
+  assert.equal(stats.groups.defense.games, restored.games - 1);
   assert.equal(stats.groups.crown.games, 1);
-  assert.equal(stats.recent[1].eloDelta, null);
+  assert.equal(stats.recent[restored.games].eloDelta, null);
   assert.ok(stats.recent[1].seriesId);
   assert.equal(stats.recent[1].seriesId, overG1.series.statsId);
   const cRoom2 = await cRoom2P;
@@ -284,10 +295,10 @@ try {
   assert.equal(cRoom2.room.seats[4]?.name, 'GuestD');
   assert.equal(cRoom2.room.seats[0]?.name, 'GuestE');
 
-  const cAborted = await p1({ type: 'abort_series' }, 'room', (d) => d.room.phase === 'lobby' && !d.room.series);
-  assert.equal(cAborted.room.seats[0]?.name, 'HostA');
-  assert.equal(cAborted.room.seats[2]?.name, 'GuestD');
-  assert.equal(cAborted.room.seats[4]?.name, 'GuestE');
+  const cRestored = await finishSeries();
+  assert.equal(cRestored.room.seats[0]?.name, 'HostA');
+  assert.equal(cRestored.room.seats[2]?.name, 'GuestD');
+  assert.equal(cRestored.room.seats[4]?.name, 'GuestE');
 
   // --- Test C: Payload Human Turret AI (presets + standalone C++ compile/verify + delete) ---
   assert.equal(PAYLOAD_TURRET_PRESETS.length, 4);

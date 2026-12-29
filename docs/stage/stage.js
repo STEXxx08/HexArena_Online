@@ -32,12 +32,12 @@ import {
 } from './voxel-characters.js';
 import {
   createLiveTransport, OnlineRoomClient, downloadReplayFile, readLocalBotFile,
-} from './live-transport.js?v=20261228.8';
+} from './live-transport.js?v=20261228.10';
 import {
   checkToyInputSafety, closeBpModal, getCharSpecById, getKeybinds, hideMatchEndOverlay, initGameUI,
   isKeyFor, isMoveKey, isRemappingKey, openBpSwap, openBpVote, setScreen,
   showMatchEndOverlay, toggleInGameRoster, updateHeroActionBar,
-} from './game-ui.js?v=20261228.7';
+} from './game-ui.js?v=20261228.12';
 import {
   deleteLocalStandaloneTurret, loadAllLocalBots, loadLocalStandaloneTurret,
   loadPlayerState, saveLocalStandaloneTurret, savePlayerState,
@@ -58,6 +58,7 @@ let activeModeHandle = null;
 
 let liveTransport = null;
 let activeOnlineClient = null;
+let onlineGeneration = 0;
 let loadedRemoteBots = [];
 const uploadedCustomBots = new Map();
 let localStandaloneTurret = null;
@@ -2068,7 +2069,7 @@ function renderEffects(tau, st) {
 
 // ------------------------------------------------------------ 悬浮 HUD 与子弹
 function drawUnitHud(uo, pl, st, bushHidden = false) {
-  const key = `${st.alive}|${Math.round(st.hp / 100)}|${Math.round(st.shield / 100)}|${Math.round(st.sp / 100)}|${st.flags}|${bushHidden ? 1 : 0}|${Math.ceil(st.respawn_t / 2)}|${st.bounty}`;
+  const key = `${pl.controlTag || ''}|${st.alive}|${Math.round(st.hp / 100)}|${Math.round(st.shield / 100)}|${Math.round(st.sp / 100)}|${st.flags}|${bushHidden ? 1 : 0}|${Math.ceil(st.respawn_t / 2)}|${st.bounty}`;
   if (uo.lastDrawKey === key) return;
   uo.lastDrawKey = key;
   const g = uo.ctx;
@@ -2078,12 +2079,13 @@ function drawUnitHud(uo, pl, st, bushHidden = false) {
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   const bountySuffix = st.bounty > 0 ? ` ★${st.bounty}` : '';
-  let label = pl.label + bountySuffix;
+  const displayName = (pl.controlTag || '') + pl.label;
+  let label = displayName + bountySuffix;
   if (g.measureText(label).width > 196) {
     g.font = '800 19px "Microsoft YaHei", sans-serif';
   }
   if (g.measureText(label).width > 198) {
-    let base = pl.label;
+    let base = displayName;
     while (base.length > 3 && g.measureText(`${base}…${bountySuffix}`).width > 198) {
       base = base.slice(0, -1);
     }
@@ -3356,7 +3358,7 @@ function buildRosterUI() {
       div.className = 'ucard';
       div.innerHTML = `
         <div class="row1">
-          <span class="nm"><span style="color:${TEAM_GLOW[tm] || TEAM_GLOW[0]}">${seatLabel}</span> ${escHtml(pl.name)}</span>
+          <span class="nm"><span style="color:${TEAM_GLOW[tm] || TEAM_GLOW[0]}">${seatLabel}</span> <span class="control-tag">${pl.controlTag || ''}</span>${escHtml(pl.name)}</span>
           <span class="kda">0/0/0</span>
           <span class="tag">${BODY_NAMES[pl.body]}·${WEP_NAMES[pl.main]}</span>
         </div>
@@ -5539,6 +5541,7 @@ function formatPayloadTwoHalfTitle(summary, myRoomTeam = -1) {
 }
 
 async function stopLiveMatch(notifyServer = true, opts = {}) {
+  if (notifyServer && activeOnlineClient) return;
   if (!liveState.active) {
     resetStageAudio();
     if (!activeOnlineClient && liveTransport?.mode === 'wasm' && notifyServer) {
@@ -5571,11 +5574,7 @@ async function stopLiveMatch(notifyServer = true, opts = {}) {
   $('liveHud').classList.remove('on');
   applyLiveRenderQuality(false);
   lastUiKey = '';
-  if (activeOnlineClient) {
-    if (notifyServer) {
-      try { await activeOnlineClient.leaveMatch(); } catch (_) {}
-    }
-  } else {
+  if (!activeOnlineClient) {
     let result = opts.result;
     if (!result && (notifyServer || liveTransport?.mode === 'wasm')) {
       try { result = await liveTransport.stopMatch(); } catch (_) {}
@@ -9209,15 +9208,16 @@ async function enterLiveSession(res, opts = {}) {
   camState.zoomTarget = 1.0;
   buildArena(R.map);
   await buildUnits(R.players);
+  if (opts.generation != null && opts.generation !== onlineGeneration) return;
   buildRosterUI();
-  curTau = 0;
-  resetStageAudio(0);
+  curTau = res.resumed ? R.n : 0;
+  resetStageAudio(curTau);
   playing = false;
   liveState.active = true;
   liveState.over = false;
   liveState.humanSlot = res.humanSlot;
   liveState.evCount = 0;
-  liveState.serverTick = 0;
+  liveState.serverTick = R.n;
   liveState.lastTickWall = performance.now();
   liveState.keys.clear();
   liveState.mouseX = -1;
@@ -9252,7 +9252,7 @@ async function enterLiveSession(res, opts = {}) {
   mobileCtrl?.resetAll();
   mobileCtrl?.updateHud(isSpec ? null : R.players[res.humanSlot], isSpec ? null : R.states[0]?.units[res.humanSlot], isSpec);
   mobileCtrl?.updateOrientationBanner();
-  renderAt(0, null, 0.016);
+  renderAt(curTau, null, 0.016);
   if (!isSpec && !liveState.touchMode) {
     updateAimFromCameraCenter();
     if (!comfortOn) requestLivePointerLock();
@@ -9924,6 +9924,22 @@ initGameUI({
     await cli.connect();
     return cli;
   },
+  onOnlineInterrupted: () => {
+    onlineGeneration++;
+    if (activeOnlineClient && liveState.active) stopLiveMatch(false, { deferStats: true });
+    hideMatchEndOverlay();
+    closeStatsModal({ keepScreen: true });
+  },
+  onControlStatus: states => {
+    if (!activeOnlineClient || !R?.players) return;
+    states.forEach((state, slot) => {
+      const pl = R.players[slot];
+      if (!pl) return;
+      pl.controlTag = state === 'ai' ? '[AI接管] ' : state === 'offline' ? '[掉线] ' : '';
+      const tag = cards[Math.floor(slot / 3)]?.[slot % 3]?.div.querySelector('.control-tag');
+      if (tag) tag.textContent = pl.controlTag;
+    });
+  },
   onOnlineMatchStarted: async (cli, startInfo) => {
     cancelLocalSeries();
     activeOnlineClient = cli;
@@ -9931,6 +9947,7 @@ initGameUI({
       onFrame: (payload) => ingestLivePayload(payload, performance.now()),
     });
     await enterLiveSession(startInfo, {
+      generation: ++onlineGeneration,
       steps: startInfo.steps || 3000,
       charIds: startInfo.charIds,
     });
@@ -9976,6 +9993,7 @@ initGameUI({
     }
   },
   onSessionReplaced: () => {
+    onlineGeneration++;
     cancelLocalSeries();
     activeOnlineClient = null;
     if (liveState.active) {
@@ -10001,6 +10019,7 @@ initGameUI({
     setScreen('home');
   },
   onOnlineMatchOver: (payload) => {
+    onlineGeneration++;
     if (payload?.replayText) {
       lastReplayExport = { name: payload.replayName || 'online-live.txt', text: payload.replayText };
     } else {
@@ -10072,6 +10091,11 @@ initGameUI({
           ? ` · ${rTag} ${Number(d.matchRating).toFixed(2)} (${Number(d.multiplier).toFixed(2)}×)`
           : '';
         parts.push(`${d.mode === 'pve' ? '人机' : '真人'} ELO ${d.after} (${d.delta >= 0 ? '+' : ''}${d.delta})${rSuffix}`);
+      }
+      if (payload.attendance?.abandoned) {
+        const { offlineTicks, playedTicks } = payload.attendance;
+        parts.push(`整场掉线 ${(100 * offlineTicks / playedTicks).toFixed(1)}%，计为逃跑`);
+        if (payload.ratingDelta?.baseFactor === 0.5) parts.push('胜利基础 ELO 加分 ×0.5');
       }
       if (isBo3Gap) {
         const sec = Math.ceil((payload.series.nextGameInMs || 10000) / 1000);

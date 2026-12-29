@@ -585,6 +585,9 @@ input[type="checkbox"] { accent-color: #38bdf8; cursor: pointer; }
   background: #0b1324; border: 1px solid rgba(56, 189, 248, 0.45); color: #fde68a;
   font-weight: 800; font-size: 12px; cursor: pointer;
 }
+.kb-row.conflict { border-color: #f87171; color: #fca5a5; }
+.kb-row.conflict .kb-btn { background: #551e2b; border-color: #fb7185; color: #fecaca; }
+.kb-row.conflict .kb-btn.listening { outline: 2px solid #facc15; }
 .kb-btn.listening {
   border-color: #facc15; background: rgba(234, 179, 8, 0.25); color: #fff;
 }
@@ -813,6 +816,8 @@ input[type="checkbox"] { accent-color: #38bdf8; cursor: pointer; }
   transition: border-color 0.14s, background 0.14s;
 }
 .bp-card:hover { border-color: rgba(56, 189, 248, 0.6); }
+.bp-card.bp-locked { cursor: default; pointer-events: none; }
+#btnBpKeep.bp-pass { color: #fde68a; border-color: var(--gold); }
 .bp-card.selected { border-color: var(--gold); background: rgba(234, 179, 8, 0.16); }
 .bp-card.readonly { cursor: default; opacity: 0.82; }
 .bp-bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,0.1); overflow: hidden; margin: 8px 0 12px; }
@@ -2417,8 +2422,14 @@ select.hx-native-hidden {
   .unified-fill-pill { min-height: 40px; padding: 4px 4px; font-size: 10px; }
 }
 </style>
+<style>
+  body.online-match :is(#btnInGameStop,#btnMobStop,#btnStopLive,#btnEndHome,#btnOlLeave,#btnOnlineClose,#btnOlConnect,#btnOlResetUrl) { display:none !important }
+  #netRecovery { position:fixed; z-index:99999; left:50%; top:15%; transform:translateX(-50%); padding:12px 20px; background:#101b30f5; color:#ffe29e; border:1px solid #b99249; border-radius:10px; font-weight:700; text-align:center; pointer-events:none }
+  .deserter-badge { color:#ffb1a1; background:#632927; border-radius:4px; padding:2px 5px; font-weight:700 }
+</style>
 </head>
 <body data-screen="home">
+<div id="netRecovery" role="status" hidden></div>
 <canvas id="gl"></canvas>
 
 <!-- 回放模式返回主界面条 -->
@@ -4160,6 +4171,6 @@ select.hx-native-hidden {
     </table></div>
   </section>
 </dialog>
-<script type="module" src="./stage/stage.js?v=20261228.9"></script>
+<script type="module" src="./stage/stage.js?v=20261228.12"></script>
 </body>
 </html>

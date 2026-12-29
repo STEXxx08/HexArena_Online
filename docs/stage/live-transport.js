@@ -189,18 +189,22 @@ export class OnlineRoomClient {
       }, timeoutMs) : null;
 
       ws.onopen = () => {
+        if (settled) return ws.close();
+        this.lastReceived = Date.now();
         opened = true;
         done(resolve, this);
       };
       ws.onerror = () => {
         if (!opened) done(reject, new Error('无法连接到联机服务器，请检查地址与网络配置'));
-        else this.handlers.onError?.('WebSocket 通信异常');
+        // Established connections recover through onclose.
       };
-      ws.onclose = () => {
+      ws.onclose = ev => {
         if (!opened) done(reject, new Error('连接在握手阶段已断开'));
-        else this.handlers.onClose?.();
+        else if (this.ws === ws) this.handlers.onClose?.(ev.code);
       };
       ws.onmessage = (ev) => {
+        if (this.ws !== ws) return;
+        this.lastReceived = Date.now();
         if (ev.data instanceof ArrayBuffer) {
           const payload = decodeBinaryFrame(ev.data, this.humanSlot, this.evCount);
           if (payload) {
@@ -223,6 +227,7 @@ export class OnlineRoomClient {
         else if (msg.type === 'lobby') this.handlers.onLobby?.(msg);
         else if (msg.type === 'lobby_scores') this.handlers.onLobbyScores?.(msg.games);
         else if (msg.type === 'online_count') this.handlers.onOnlineCount?.(msg.onlineUsers);
+        else if (msg.type === 'control_status') this.handlers.onControlStatus?.(msg.states);
         else if (msg.type === 'room') this.handlers.onRoom?.(msg);
         else if (msg.type === 'room_left') this.handlers.onRoomLeft?.();
         else if (msg.type === 'room_idle_warning') this.handlers.onIdleWarning?.(msg);
@@ -246,7 +251,7 @@ export class OnlineRoomClient {
           const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(4, 14);
           this.lastReplayName = `online-${stamp}.txt`;
           const gameMode = msg.mode || msg.map?.mode || 'classic';
-          this._replayHeader = this.recordReplay ? [
+          this._replayHeader = this.recordReplay && !msg.resumed ? [
             gameMode === 'classic' ? 'HEXARENA-REPLAY 1' : `HEXARENA-REPLAY 2 ${gameMode}`,
             `CFG ${msg.cfgLine || '50 180 120 30 300 4000 100 10 30 60 15 100 10000 300 150 200 1600 1000'}`,
             `SEED ${msg.seed || 1}`,

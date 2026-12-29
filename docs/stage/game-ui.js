@@ -414,6 +414,13 @@ function renderKeybindList() {
     btn.type = 'button';
     btn.className = `kb-btn${listeningAction === act ? ' listening' : ''}`;
     btn.textContent = listeningAction === act ? '请按键...' : formatKeyCode(keybinds[act]);
+    const conflicts = KEYBIND_LABELS.filter(([other]) => other !== act && isKeyFor(other, keybinds[act]));
+    if (conflicts.length) {
+      row.classList.add('conflict');
+      btn.title = '键位冲突，与' + conflicts.map(([, name]) => '「' + name + '」').join('、') + '重复';
+      btn.setAttribute('aria-invalid', 'true');
+      btn.setAttribute('aria-label', label + ' ' + btn.textContent + '，' + btn.title);
+    }
     btn.addEventListener('click', () => {
       listeningAction = (listeningAction === act) ? null : act;
       renderKeybindList();
@@ -611,7 +618,22 @@ function formatLoadoutShort(lo) {
   return `${BODY_NAMES[lo.body] || ''} · ${WEP_NAMES[lo.main] || ''}/${WEP_NAMES[lo.sub] || ''} · ${MOVE_NAMES[lo.move] || ''}/${DEF_NAMES[lo.def] || ''}/${ULT_NAMES[lo.ult] || ''}`;
 }
 
-export function updateBpVoteCounts(votes) {
+export function updateBpVoteCounts(votes, lockedTeams) {
+  const { mySlot, myTeam, local } = sharedBpHandlers;
+  if (!local && myTeam >= 0 && lockedTeams) {
+    const locked = !!lockedTeams[myTeam];
+    sharedBpHandlers.locked = locked;
+    const pick = votes?.[mySlot];
+    for (const card of document.querySelectorAll('#bpVoteView .bp-card:not(.readonly)')) {
+      card.classList.toggle('selected', Number(card.dataset.slot) === pick);
+      card.classList.toggle('bp-locked', locked);
+    }
+    $('btnBpKeep').disabled = locked;
+    $('btnBpKeep').classList.toggle('bp-pass', pick === -1);
+    $('bpHintText').textContent = locked ? '己方投票已锁定，等待其他队伍完成。'
+      : (pick === -1 ? '你已弃票，仍可改投队友或自己。' : '锁定前可改票。') +
+        '弃票不计入票数，倒计时结束后最高票平局随机选一人。';
+  }
   const counts = new Map();
   for (const tg of Object.values(votes || {})) {
     counts.set(Number(tg), (counts.get(Number(tg)) || 0) + 1);
@@ -625,7 +647,7 @@ export function updateBpVoteCounts(votes) {
 export function openBpVote(msg, { mySlot = -1, onVote = null, isLocal = false } = {}) {
   const bpModal = $('bpModal');
   if (!bpModal) return;
-  sharedBpHandlers = { onVote, onSwap: null };
+  sharedBpHandlers = { onVote, onSwap: null, mySlot, local: isLocal, locked: false };
   bpModal.classList.add('on');
   $('bpVoteView').style.display = '';
   $('bpSwapView').style.display = 'none';
@@ -648,17 +670,20 @@ export function openBpVote(msg, { mySlot = -1, onVote = null, isLocal = false } 
       : `⚔ 开局 BP${halfTag}${seriesPrefix} · 第1阶段：投票选出换装席位`;
     $('bpHintText').textContent = isLocal
       ? '查看双方初始配装，点击己方席位选择换装位（选自己进入 10 秒换装；选 AI 队友由 AI 换装；或点下方“不换装”）。'
-      : '查看双方初始配装，点击己方席位投票让该队友换装（或点下方“不换装”）。';
+      : '点击自己或队友投票，弃票不计票。锁定前可改票，最高票平局时到点随机选择。';
   }
   if ($('btnBpKeep')) {
     const hideKeep = isSpectator && !isLocal && msg.payloadHalf != null;
     $('btnBpKeep').style.display = hideKeep ? 'none' : '';
-    $('btnBpKeep').textContent = isSpectator ? '▶ 开始对战' : '✋ 本局不换装';
+    $('btnBpKeep').disabled = false;
+    $('btnBpKeep').classList.remove('bp-pass');
+    $('btnBpKeep').textContent = isSpectator ? '▶ 开始对战' : isLocal ? '✋ 本局不换装' : '✋ 弃票（不指定换装）';
   }
   startBpCountdown(msg.timeoutMs || 10000);
 
   const mode = normalizeMode(msg.mode || 'classic');
   const myTeam = mySlot >= 0 ? slotTeam(mode, mySlot) : -1;
+  sharedBpHandlers.myTeam = myTeam;
   const isCrown = mode === 'crown';
   const isPayload = mode === 'payload';
   $('bpTeamGrid')?.classList.toggle('three-teams', isCrown);
@@ -700,6 +725,7 @@ export function openBpVote(msg, { mySlot = -1, onVote = null, isLocal = false } 
       card.append(top, sub);
       if (isAlly) {
         card.addEventListener('click', () => {
+          if (sharedBpHandlers.locked) return;
           hostEl.querySelectorAll('.bp-card').forEach((c) => c.classList.remove('selected'));
           card.classList.add('selected');
           sharedBpHandlers.onVote?.(s);
@@ -1043,6 +1069,7 @@ function initOnlineLobbyUI(hooks) {
   let myConnId = null;
   let idleTimer = null;
   let kickCountdownTimer = null;
+  const badgeTimers = [];
   const seatBotDrafts = new Array(6).fill('');
   let onlineOwnedTurretBots = [];
   let onlineStandaloneTurret = null;
@@ -1646,6 +1673,15 @@ function initOnlineLobbyUI(hooks) {
         const hostTag = seat.connId === room.hostConnId ? ' (房主)' : '';
         const eloTag = room.roomMode === 'pve' ? '人机' : '真人';
         infoSpan.append(` · ${seat.name} [${eloTag} ${seat.elo || 1500}]${hostTag}`);
+        if (seat.aiControlled || seat.offline) infoSpan.append(seat.aiControlled ? ' [AI 接管]' : ' [掉线]');
+        if (seat.deserterUntil > Date.now()) {
+          const badge = document.createElement('span');
+          badge.className = 'deserter-badge';
+          badge.textContent = '逃兵';
+          badge.title = '5 小时内至少 3 场比赛掉线占比达到 40%（BO3 整场合计），标记至 ' + new Date(seat.deserterUntil).toLocaleString();
+          infoSpan.append(' ', badge);
+          badgeTimers.push(setTimeout(() => badge.remove(), seat.deserterUntil - Date.now()));
+        }
         if (seat.loadout) {
           const loDiv = document.createElement('div');
           loDiv.className = 'seat-loadout';
@@ -1737,8 +1773,10 @@ function initOnlineLobbyUI(hooks) {
   }
 
   function renderRoom(room) {
+    for (const timer of badgeTimers.splice(0)) clearTimeout(timer);
     const roomChanged = currentRoom?.id !== room?.id;
     currentRoom = room;
+    document.body.classList.toggle('online-match', !!room?.inGame);
     $('olLobbyView').style.display = room ? 'none' : '';
     $('olRoomView').style.display = room ? '' : 'none';
     if (roomChanged) {
@@ -1885,7 +1923,7 @@ function initOnlineLobbyUI(hooks) {
         : (isPayload ? '已互换先攻并轮换守方席位' : '已自动换边');
       $('olSeriesText').textContent = isQueued
         ? `BO3 系列赛第 ${room.series.gameIndex}/3 局排队中 (${scoreStr})`
-        : `BO3 系列赛第 ${room.series.gameIndex}/3 局 · 胜场 ${scoreStr}（${rotHint}，请全员重新准备）`;
+        : `BO3 系列赛第 ${room.series.gameIndex}/3 局 · 胜场 ${scoreStr}（${rotHint}，${room.inGame ? '比赛自动继续' : '请全员重新准备'}）`;
       $('btnOlNextGame').style.display = isHost && inLobby ? '' : 'none';
       $('btnOlNextGame').textContent = `🚀 开始第 ${room.series.gameIndex}/3 局`;
       $('btnOlAbortSeries').style.display = isHost && !room.inGame ? '' : 'none';
@@ -1933,6 +1971,33 @@ function initOnlineLobbyUI(hooks) {
   // ------------------------------------------------------------ 连接服务器逻辑
   let sessionReplaced = false;
   let connectSeq = 0;
+  let recovering = false;
+  let retryTimer = null;
+  let retries = 0;
+  let matchUrl = '';
+  const recovery = $('netRecovery');
+  function retryMatch() {
+    if (sessionReplaced || retryTimer) return;
+    if (!recovering) {
+      closeBpModal();
+      hooks.onOnlineInterrupted?.();
+    }
+    recovering = true;
+    recovery.hidden = false;
+    recovery.textContent = '连接中断，正在重连 · 第 ' + (++retries) + ' 次';
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      connectToServer(matchUrl);
+    }, Math.min(5000, (retries - 1) * 1000));
+  }
+  setInterval(() => {
+    if (!client || (!currentRoom?.inGame && !recovering) || sessionReplaced) return;
+    if (Date.now() - client.lastReceived > 4500) {
+      client.close();
+      client = null;
+      retryMatch();
+    }
+  }, 500);
 
   async function warmApiConnection(apiUrl) {
     if (!apiUrl) return;
@@ -1953,10 +2018,10 @@ function initOnlineLobbyUI(hooks) {
       client.close();
       client = null;
     }
-    renderRoom(null);
+    if (!recovering) renderRoom(null);
     sessionReplaced = false;
     populateRoomBotSelectors();
-    const cfg = await loadSiteConfig();
+    const cfg = recovering ? {} : await loadSiteConfig();
     if (seq !== connectSeq) return;
     const urls = overrideUrl ? deriveServerUrls(cfg, overrideUrl) : await getResolvedUrls();
     if (seq !== connectSeq) return;
@@ -1979,6 +2044,20 @@ function initOnlineLobbyUI(hooks) {
         renderChatHistory($('olLobbyChatList'), d.lobbyChat || []);
       },
       onProfileSync: (d) => {
+        if (seq !== connectSeq) return;
+        const wasRecovering = recovering;
+        recovering = false;
+        retries = 0;
+        recovery.hidden = true;
+        if (wasRecovering && !d.resumed) {
+          hooks.onSessionReplaced?.();
+          renderRoom(null);
+          modal.classList.add('on');
+          setMsg('原对局已结束或不再可用，已返回大厅。');
+        } else if (d.resumed) {
+          modal.classList.add('on');
+          setMsg('已重新连接，正在同步比赛。');
+        }
         if (Array.isArray(d.ownedTurretBots)) onlineOwnedTurretBots = d.ownedTurretBots;
         if (d.player) {
           onlineStandaloneTurret = d.player.standaloneTurret || null;
@@ -2040,7 +2119,12 @@ function initOnlineLobbyUI(hooks) {
         showPopupAlert(msg, '⚠ 移出房间提醒');
       },
       onSessionReplaced: (d) => {
+        if (seq !== connectSeq || sessionReplaced) return;
         sessionReplaced = true;
+        clearTimeout(retryTimer);
+        retryTimer = null;
+        recovering = false;
+        recovery.hidden = true;
         closeBpModal();
         modal.classList.remove('on');
         renderRoom(null);
@@ -2052,7 +2136,7 @@ function initOnlineLobbyUI(hooks) {
         const mySlot = (msg.seats || []).findIndex((s) => s?.connId === myConnId);
         openBpVote(msg, { mySlot, onVote: (s) => client?.sendBpVote(s), isLocal: false });
       },
-      onBpVoteUpdate: (msg) => updateBpVoteCounts(msg.votes),
+      onBpVoteUpdate: (msg) => updateBpVoteCounts(msg.votes, msg.lockedTeams),
       onBpSwapStart: (msg) => {
         const seatList = Array.isArray(msg.seats) && msg.seats.length ? msg.seats : (currentRoom?.seats || []);
         const mySlot = seatList.findIndex((s) => s?.connId === myConnId);
@@ -2071,6 +2155,7 @@ function initOnlineLobbyUI(hooks) {
       onSeriesNextStatus: (msg) => {
         updateBo3IntermissionStatus(msg);
       },
+      onControlStatus: states => hooks.onControlStatus?.(states),
       onMatchStart: (startInfo) => {
         closeBpModal();
         hideMatchEndOverlay();
@@ -2094,8 +2179,10 @@ function initOnlineLobbyUI(hooks) {
         setMsg(msg, true);
         showPopupAlert(msg, '⚠ 操作失败');
       },
-      onClose: () => {
-        if (seq !== connectSeq) return;
+      onClose: code => {
+        if (seq !== connectSeq || sessionReplaced) return;
+        if (code === 4001) return lobbyHandlers.onSessionReplaced();
+        if (currentRoom?.inGame || recovering) return retryMatch();
         closeBpModal();
         $('btnOlRefresh').disabled = true;
         $('btnOlCreate').disabled = true;
@@ -2108,7 +2195,7 @@ function initOnlineLobbyUI(hooks) {
     if (urls.fallbackWsUrl && urls.fallbackWsUrl !== urls.wsUrl) {
       candidates.push(urls.fallbackWsUrl);
     }
-    const attempts = [candidates[0], candidates[1] || candidates[0], candidates[0]];
+    const attempts = recovering ? [matchUrl] : [candidates[0], candidates[1] || candidates[0], candidates[0]];
     let lastErr = null;
     for (let i = 0; i < attempts.length; i++) {
       if (seq !== connectSeq) return;
@@ -2122,6 +2209,7 @@ function initOnlineLobbyUI(hooks) {
           connected?.close?.();
           return;
         }
+        matchUrl = targetWs;
         client = connected;
         return;
       } catch (err) {
@@ -2132,6 +2220,7 @@ function initOnlineLobbyUI(hooks) {
       }
     }
     if (seq === connectSeq) {
+      if (recovering) return retryMatch();
       setMsg('连接失败：' + (lastErr?.message || lastErr) + '（如暂未启动联机服，可先玩离线模式）', true);
     }
   }
@@ -2163,6 +2252,7 @@ function initOnlineLobbyUI(hooks) {
   $('btnEmptyOnline')?.addEventListener('click', openOnlineRoomView);
 
   function closeOnlineModal() {
+    if (currentRoom?.inGame || recovering) return;
     if (sharedPreview3D?.isMountedIn?.($('olLoadoutPreviewHost'))) sharedPreview3D.unmount();
     if (client && currentRoom && !currentRoom.inGame) {
       client.leaveRoom();
@@ -2328,6 +2418,7 @@ function initOnlineLobbyUI(hooks) {
     });
   });
   $('btnOlLeave')?.addEventListener('click', () => {
+    if (currentRoom?.inGame || recovering) return;
     client?.leaveRoom();
     renderRoom(null);
   });
@@ -3872,7 +3963,7 @@ export function initGameUI(hooks) {
   $('btnBpKeep')?.addEventListener('click', () => {
     document.querySelectorAll('#bpVoteView .bp-card').forEach((c) => c.classList.remove('selected'));
     sharedBpHandlers.onVote?.(-1);
-    if ($('bpHintText')) $('bpHintText').textContent = '正在确认最终阵容…';
+    if (sharedBpHandlers.local && $('bpHintText')) $('bpHintText').textContent = '正在确认最终阵容…';
   });
   $('btnBpConfirmSwap')?.addEventListener('click', () => {
     sharedBpHandlers.onSwap?.({

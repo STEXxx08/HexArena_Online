@@ -39,6 +39,8 @@ import { encodeBinaryFrame } from './server/protocol.mjs';
 import {
   DEFAULT_ELO, DEFAULT_RD, DEFAULT_VOL, crownPairwiseResults, scaleEloDeltaByRating, updateGlicko2,
 } from './server/rating.mjs';
+import { GRACE_MS, isAbandoned, recordAbandonment, startBaseline, abandonmentFactor } from './server/takeover.mjs';
+import { createBallot } from './server/bp.mjs';
 import { SandboxBot } from './server/sandbox_bot.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -489,6 +491,9 @@ function serializeRoomDetail(r, viewerSlot = -1) {
       name: s.name,
       elo: s.elo ?? DEFAULT_ELO,
       ready: Boolean(s.ready),
+      offline: !!s.offlineAt,
+      aiControlled: !!s.aiControlled,
+      deserterUntil: db.players.get(s.playerId)?.abandonmentBadgeUntil || 0,
       unreadyKickAt: s.unreadyDeadline || 0,
       charId: s.charId || 'auto',
       teamTag: s.teamTag || 'X',
@@ -742,6 +747,7 @@ function startRoomMatchNow(room) {
     room.inGame = false;
     room.phase = 'lobby';
     room.series = null;
+    releaseOfflineSeats(room);
     syncAutoKickTimers(room);
     broadcastToRoom(room, { type: 'error', message: `对局异常：${err?.message || err}` });
     broadcastRoom(room);
@@ -793,6 +799,76 @@ function processMatchQueue() {
   if (load.activePlayers === 0 && load.activeBots === 0) {
     compilerQueue.notifyIdle();
   }
+}
+
+function controlStatus(room) {
+  return { type: 'control_status', states: (room.activeHalfSeats || room.seats).map(s =>
+    s?.aiControlled ? 'ai' : s?.offlineAt ? 'offline' : '') };
+}
+
+function clearInput(room, cid) {
+  const input = room.humanInputs?.[engineSlotForConn(room, cid)];
+  if (input) {
+    input.moving = input.aimValid = false;
+    input.pending.length = 0;
+  }
+}
+
+function disconnectPlayer(conn) {
+  const room = rooms.get(conn.roomId);
+  const seat = room?.seats.find(s => s?.connId === conn.id);
+  if (!room?.inGame || !isRealPlayerSeat(seat)) return removePlayerFromRoom(conn, 'disconnect');
+  clearInput(room, conn.id);
+  conn.roomId = null;
+  seat.offlineAt = conn.timeoutSince || Date.now();
+  // For a silent timeout include combat ticks since the last confirmed pong.
+  if (conn.timeoutSince && conn.confirmedAttendance === seat.attendance) {
+    seat.attendance.offlineTicks += seat.attendance.playedTicks - conn.confirmedTicks;
+  }
+  room.bpState?.onHumanLeft?.();
+  broadcastToRoom(room, controlStatus(room));
+  broadcastRoom(room);
+}
+
+function releaseOfflineSeats(room) {
+  for (const seat of room.seats.slice()) {
+    if (seat?.offlineAt) removePlayerFromRoom({ id: seat.connId, playerId: seat.playerId, roomId: room.id }, 'match_finished');
+    if (seat) seat.aiControlled = false;
+  }
+}
+
+function resumePlayer(conn) {
+  for (const room of rooms.values()) {
+    if (!room.inGame) continue;
+    const seat = room.seats.find(s => isRealPlayerSeat(s) && s.playerId === conn.playerId &&
+      (!DEBUG_ALLOW_MULTI || s.offlineAt));
+    if (!seat) continue;
+    const oldId = seat.connId;
+    const old = players.get(oldId);
+    if (old) old.roomId = null;
+    clearInput(room, oldId);
+    if (room.hostConnId === oldId) room.hostConnId = conn.id;
+    if (room.seriesNextReady?.delete(oldId)) room.seriesNextReady.add(conn.id);
+    seat.connId = conn.id;
+    seat.offlineAt = 0;
+    seat.aiControlled = false;
+    conn.roomId = room.id;
+    conn.lastPong = Date.now();
+    return room;
+  }
+  return null;
+}
+
+function syncResumedPlayer(conn, room) {
+  broadcastRoom(room);
+  const slot = engineSlotForConn(room, conn.id);
+  if (room.bpState?.resume) room.bpState.resume(conn.ws);
+  if (room.phase === 'playing' && room.startPacket) {
+    sendJson(conn.ws, { ...room.startPacket, humanSlot: slot, resumed: true });
+    for (const frame of room.recentFrames) conn.ws.send(frame);
+  }
+  broadcastToRoom(room, controlStatus(room));
+  logEvent('match_resumed', { playerId: conn.playerId, slot }, room);
 }
 
 function removePlayerFromRoom(conn, reason) {
@@ -953,39 +1029,12 @@ async function runBpPhase(room, engine, bots, initLoadouts, opts = {}) {
   for (const s of activeSlots) {
     if (isRealPlayerSeat(halfSeats[s])) humanSlots.push(s);
   }
-  if (!room.enableBp || humanSlots.length === 0) {
-    // 非 BP 模式或无真人：Bot 正常走完原生 BP 流程，真人保持初始配装
-    for (const s of activeSlots) {
-      if (bots[s]) {
-        const dl = await engine.request({ cmd: 'draft_loadouts', slot: s });
-        bots[s].pushInput(dl.text);
-      }
-    }
-    await Promise.all(activeSlots.map(async (s) => {
-      const b = bots[s];
-      if (!b) return;
-      const ln = await b.readOutputLine(1500, '0');
-      await engine.request({ cmd: 'set_draft_msg', slot: s, line: ln || '0' });
-    }));
-    for (const s of activeSlots) {
-      if (bots[s]) {
-        const dm = await engine.request({ cmd: 'draft_msgs', slot: s });
-        bots[s].pushInput(dm.text);
-      }
-    }
-    await Promise.all(activeSlots.map(async (s) => {
-      const b = bots[s];
-      if (!b) return;
-      const ln = await b.readOutputLine(1500, '');
-      if (ln) await engine.request({ cmd: 'set_req_loadout', slot: s, line: ln });
-    }));
-    return await engine.request({ cmd: 'finalize_draft' });
+  const interactive = room.enableBp && humanSlots.length > 0;
+  if (interactive) {
+    room.phase = 'bp_vote';
+    broadcastRoom(room);
+    broadcastLobby();
   }
-
-  // --- 开启真人团队 BP：阶段 1 投票（10s）
-  room.phase = 'bp_vote';
-  broadcastRoom(room);
-  broadcastLobby();
 
   // Bot 先走完 stage2 draft_msg
   for (const s of activeSlots) {
@@ -1007,81 +1056,26 @@ async function runBpPhase(room, engine, bots, initLoadouts, opts = {}) {
     }
   }
 
-  const votes = new Map(); // slot -> targetSlot (-1 = 不换, or teammate slot)
-  let voteDoneResolve = null;
-  const voteDonePromise = new Promise((r) => { voteDoneResolve = r; });
-  const bpTimers = new Set();
-
-  const clearBpTimers = () => {
-    for (const t of bpTimers) clearTimeout(t);
-    bpTimers.clear();
-  };
-
-  const teamSlots = (tm) => activeSlots.filter((i) => slotTeam(gm, i) === tm);
-
-  const getAllyPlayerBotSlots = (tm) => teamSlots(tm).filter((i) => Boolean(halfSeats[i]?.playerBot));
-
-  const getTeamRealPreference = (tm) => {
-    const counts = new Map();
-    for (const i of teamSlots(tm)) {
-      if (!isRealPlayerSeat(halfSeats[i]) || !votes.has(i)) continue;
-      const tg = votes.get(i);
-      counts.set(tg, (counts.get(tg) || 0) + 1);
-    }
-    let best = -1;
-    let bestCnt = 0;
-    let tied = false;
-    for (const [tg, cnt] of counts.entries()) {
-      if (cnt > bestCnt) {
-        bestCnt = cnt;
-        best = tg;
-        tied = false;
-      } else if (cnt === bestCnt) {
-        tied = true;
+  // Collect every response now. A player bot only volunteers if it actually
+  // proposes a different kit. No proposal is sent to the engine before lock.
+  const proposals = [];
+  await Promise.all(activeSlots.map(async s => {
+    if (bots[s]) proposals[s] = await bots[s].readOutputLine(1500, '');
+  }));
+  const ballot = createBallot(gm, halfSeats, initLoadouts, proposals, BP_VOTE_MS);
+  async function applyProposals() {
+    for (const s of activeSlots) {
+      if (!proposals[s] || (!room.enableBp && halfSeats[s]?.playerBot)) continue;
+      if (!room.enableBp || ballot.accepted(s)) {
+        await engine.request({ cmd: 'set_req_loadout', slot: s, line: proposals[s] });
       }
     }
-    return bestCnt > 0 && !tied ? best : -1;
-  };
-
-  const allVoteSlotsDone = () => {
-    const curHumans = activeSlots.filter((i) => isRealPlayerSeat(halfSeats[i]));
-    if (curHumans.length === 0) return true;
-    if (!curHumans.every((i) => votes.has(i))) return false;
-    for (let tm = 0; tm < nTeams; tm++) {
-      const hasReal = curHumans.some((i) => slotTeam(gm, i) === tm);
-      if (!hasReal) continue;
-      for (const bs of getAllyPlayerBotSlots(tm)) {
-        if (!votes.has(bs)) return false;
-      }
-    }
-    return true;
-  };
-
-  const castVote = (voterSlot, targetSlot) => {
-    const tm = slotTeam(gm, voterSlot);
-    const validTarget = targetSlot === -1 || (slotActive(gm, targetSlot) && slotTeam(gm, targetSlot) === tm);
-    if (!validTarget) return;
-    votes.set(voterSlot, targetSlot);
-    broadcastToRoom(room, {
-      type: 'bp_vote_update',
-      votes: Object.fromEntries(votes),
-    });
-    if (allVoteSlotsDone()) voteDoneResolve?.();
-  };
-
-  const scheduleTeamBotVotes = (tm, delayMin, delayMax) => {
-    const botSlots = getAllyPlayerBotSlots(tm);
-    for (const bs of botSlots) {
-      const delay = delayMin + Math.floor(Math.random() * Math.max(1, delayMax - delayMin + 1));
-      const t = setTimeout(() => {
-        bpTimers.delete(t);
-        if (room.stopping || room.bpState?.stage !== 'vote') return;
-        const pref = getTeamRealPreference(tm);
-        castVote(bs, pref);
-      }, delay);
-      bpTimers.add(t);
-    }
-  };
+  }
+  if (!interactive) {
+    ballot.update(BP_VOTE_MS, true);
+    await applyProposals();
+    return engine.request({ cmd: 'finalize_draft' });
+  }
 
   const bpSeats = halfSeats.map((s) => (s ? {
     type: s.type,
@@ -1095,81 +1089,45 @@ async function runBpPhase(room, engine, bots, initLoadouts, opts = {}) {
     teamTag: s.teamTag || 'X',
   } : null));
 
+  const voteStart = Date.now();
+  const elapsed = () => Date.now() - voteStart;
+  const votePacket = {
+    type: 'bp_vote_start', mode: gm, payloadHalf, timeoutMs: BP_VOTE_MS,
+    initLoadouts, seats: bpSeats, series: room.series || null,
+  };
+  const currentSeats = () => bpSeats.map((s, i) => s && ({ ...s, connId: halfSeats[i].connId }));
+  let finish;
+  const done = new Promise(resolve => { finish = resolve; });
+  let voteTimer;
+  const refresh = () => {
+    clearTimeout(voteTimer);
+    const locked = ballot.update(elapsed());
+    broadcastToRoom(room, ballot.packet());
+    if (locked) return finish();
+    const next = Math.min(...ballot.teams.map(t => t.nextAt));
+    if (next < BP_VOTE_MS) voteTimer = setTimeout(refresh, Math.max(0, next - elapsed()));
+  };
   room.bpState = {
     stage: 'vote',
-    onVote: (voterSlot, targetSlot) => {
-      castVote(voterSlot, targetSlot);
-      if (isRealPlayerSeat(halfSeats[voterSlot])) {
-        scheduleTeamBotVotes(slotTeam(gm, voterSlot), 400, 1100);
-      }
-    },
-    onHumanLeft: () => {
-      if (allVoteSlotsDone()) voteDoneResolve?.();
+    onVote: (s, target) => { if (ballot.vote(s, target, elapsed())) refresh(); },
+    onHumanLeft: refresh,
+    resume(ws) {
+      sendJson(ws, { ...votePacket, seats: currentSeats(), timeoutMs: Math.max(1, BP_VOTE_MS - elapsed()) });
+      sendJson(ws, ballot.packet());
     },
   };
-
-  broadcastToRoom(room, {
-    type: 'bp_vote_start',
-    mode: gm,
-    payloadHalf,
-    timeoutMs: BP_VOTE_MS,
-    initLoadouts,
-    seats: bpSeats,
-    series: room.series || null,
-  });
-
-  // 若真人较久未表态，同队玩家 Bot 在倒计时中段自然先投出“不换装”票（真人后续表态会触发跟投）
-  for (let tm = 0; tm < nTeams; tm++) {
-    if (humanSlots.some((s) => slotTeam(gm, s) === tm)) {
-      const idleMin = Math.min(3500, Math.max(1000, Math.floor(BP_VOTE_MS * 0.35)));
-      const idleMax = Math.min(5500, Math.max(idleMin, Math.floor(BP_VOTE_MS * 0.55)));
-      scheduleTeamBotVotes(tm, idleMin, idleMax);
-    }
+  broadcastToRoom(room, votePacket);
+  refresh();
+  try {
+    await Promise.race([done, delayAbortable(Math.max(0, BP_VOTE_MS - elapsed()), room)]);
+  } finally {
+    clearTimeout(voteTimer);
+    room.bpState = null;
   }
-
-  await Promise.race([voteDonePromise, delayAbortable(BP_VOTE_MS, room)]);
-  clearBpTimers();
   if (room.stopping) return null;
-
-  // 统计各队投票结果（真人与同队玩家 Bot 共同计票）
-  const teamSwapTarget = Array.from({ length: nTeams }, () => -1);
-  for (let tm = 0; tm < nTeams; tm++) {
-    const teamHumans = humanSlots.filter((s) => slotTeam(gm, s) === tm);
-    if (teamHumans.length === 0) continue; // 纯 Bot 队交由 Bot 自己决定
-    const voters = [...teamHumans, ...getAllyPlayerBotSlots(tm).filter((bs) => votes.has(bs))];
-    const counts = new Map();
-    for (const vs of voters) {
-      const v = votes.has(vs) ? votes.get(vs) : -1;
-      counts.set(v, (counts.get(v) || 0) + 1);
-    }
-    let bestTarget = -1;
-    let bestCnt = 0;
-    let tied = false;
-    for (const [tg, cnt] of counts.entries()) {
-      if (cnt > bestCnt) {
-        bestCnt = cnt;
-        bestTarget = tg;
-        tied = false;
-      } else if (cnt === bestCnt) {
-        tied = true;
-      }
-    }
-    teamSwapTarget[tm] = tied ? -1 : bestTarget;
-  }
-
-  // Bot 提交换装请求（若该队由真人投票且选中了某个特定席位，则只接受被选中席位的换装请求）
-  await Promise.all(activeSlots.map(async (s) => {
-    const b = bots[s];
-    if (!b) return;
-    const ln = await b.readOutputLine(1500, '');
-    const tm = slotTeam(gm, s);
-    const hasHumans = humanSlots.some((hs) => slotTeam(gm, hs) === tm);
-    if (!hasHumans) {
-      if (ln) await engine.request({ cmd: 'set_req_loadout', slot: s, line: ln });
-    } else if (teamSwapTarget[tm] === s && ln) {
-      await engine.request({ cmd: 'set_req_loadout', slot: s, line: ln });
-    }
-  }));
+  ballot.update(BP_VOTE_MS, true);
+  const teamSwapTarget = ballot.teams.map(t => t.winner);
+  await applyProposals();
 
   // --- 阶段 2：被选中的真人执行换装（最多 10s）
   const humanSwappers = [];
@@ -1203,12 +1161,14 @@ async function runBpPhase(room, engine, bots, initLoadouts, opts = {}) {
         if (pending.length === 0) swapDoneResolve?.();
       },
       onHumanLeft: () => {
+        // No request means the engine retains the initial loadout.
+        for (const s of humanSwappers) if (halfSeats[s]?.offlineAt) swappedDone.add(s);
         const pending = humanSwappers.filter((hs) => halfSeats[hs]?.type === 'human' && !swappedDone.has(hs));
         if (pending.length === 0) swapDoneResolve?.();
       },
     };
 
-    broadcastToRoom(room, {
+    const swapPacket = {
       type: 'bp_swap_start',
       mode: gm,
       payloadHalf,
@@ -1216,8 +1176,15 @@ async function runBpPhase(room, engine, bots, initLoadouts, opts = {}) {
       swapSlots: humanSwappers,
       teamSwapTarget,
       initLoadouts,
-      seats: bpSeats,
+      seats: currentSeats(),
+    };
+    const swapEnd = Date.now() + BP_SWAP_MS;
+    room.bpState.resume = ws => sendJson(ws, {
+      ...swapPacket, seats: currentSeats(), timeoutMs: Math.max(1, swapEnd - Date.now()),
+      swapSlots: humanSwappers.filter(s => !swappedDone.has(s)),
     });
+    broadcastToRoom(room, swapPacket);
+    room.bpState.onHumanLeft();
 
     await Promise.race([swapDonePromise, delayAbortable(BP_SWAP_MS, room)]);
   }
@@ -1243,6 +1210,13 @@ async function runSingleMatch(room) {
   room.inGame = true;
   room.stopping = false;
   room.phase = 'starting';
+  for (const seat of room.seats) {
+    const conn = players.get(seat?.connId);
+    if (conn) {
+      conn.lastPong = Date.now();
+      conn.confirmedAttendance = null;
+    }
+  }
   room.live = null;
   broadcastLobby();
   broadcastRoom(room);
@@ -1271,6 +1245,8 @@ async function runSingleMatch(room) {
     for (const rp of activeRoomSlots) {
       const seat = room.seats[rp];
       if (seat) {
+        // The same seat object follows its owner across side changes and reconnects.
+        if (isRealPlayerSeat(seat)) seat.attendance = { playedTicks: 0, offlineTicks: 0 };
         seat.seriesMemberId = seat.playerId || `slot_${rp}_${seat.botId || seat.name || 'bot'}`;
         if (!seat.teamTag) seat.teamTag = roomTeamTagForSlot(gm, rp);
       }
@@ -1282,6 +1258,7 @@ async function runSingleMatch(room) {
   let priorTicks = 0;
   const runOneHalf = async ({ halfIdx = null, halfSeats, halfTeamNames, seed, half0Meta = null }) => {
     room.activeHalfSeats = halfSeats;
+    for (const seat of room.seats) if (seat) seat.aiControlled = false;
     const engine = new EngineProc(ENGINE_BIN);
     room.engine = engine;
     room.bots = new Array(6).fill(null);
@@ -1396,30 +1373,56 @@ async function runSingleMatch(room) {
       broadcastLobby();
       const baseStart = draftRes.start;
       const charIds = halfSeats.map((s) => s?.charId || 'auto');
+      room.startPacket = {
+        type: 'match_start', ...baseStart, mode: gm, payloadHalf: halfIdx, half0Meta,
+        teamNames: halfTeamNames, mapId: room.mapId, steps, charIds, series: room.series || null,
+      };
+      room.recentFrames = [];
       for (const rs of activeRoomSlots) {
         const seat = room.seats[rs];
         if (seat?.type === 'human') {
           const conn = players.get(seat.connId);
           if (conn) {
             const engSlot = halfSeats.findIndex((hs) => hs?.connId === seat.connId);
-            sendJson(conn.ws, {
-              type: 'match_start',
-              ...baseStart,
-              mode: gm,
-              payloadHalf: halfIdx,
-              half0Meta,
-              teamNames: halfTeamNames,
-              mapId: room.mapId,
-              humanSlot: engSlot,
-              steps,
-              charIds,
-              series: room.series || null,
-            });
+            sendJson(conn.ws, { ...room.startPacket, humanSlot: engSlot });
           }
         }
       }
 
-      const botSlots = engineActiveSlots.filter((s) => Boolean(room.bots[s]));
+      broadcastToRoom(room, controlStatus(room));
+      const pending = new Set();
+      const retryAt = new Map();
+      function updateTakeover(s) {
+        const seat = halfSeats[s];
+        if (!isRealPlayerSeat(seat)) return;
+        if (!seat.offlineAt || Date.now() - seat.offlineAt < GRACE_MS) {
+          room.bots[s]?.close();
+          room.bots[s] = null;
+          return;
+        }
+        if (room.bots[s]?.exited) {
+          room.bots[s] = null;
+          seat.aiControlled = false;
+          broadcastToRoom(room, controlStatus(room));
+        }
+        if (room.bots[s] || pending.has(s) || retryAt.get(s) > Date.now()) return;
+        const id = seat.connId;
+        const valid = () => room.engine === engine && seat.connId === id && !!seat.offlineAt;
+        pending.add(s);
+        const spec = db.resolveBotSpec(defaultBotForMode(gm));
+        startBaseline(engine, s, spec, valid).then(bot => {
+          if (!bot || !valid()) return bot?.close();
+          room.bots[s] = bot;
+          seat.aiControlled = true;
+          broadcastToRoom(room, controlStatus(room));
+          broadcastRoom(room);
+          logEvent('baseline_takeover', { playerId: seat.playerId, slot: s, mode: gm }, room);
+        }).catch(err => {
+          if (!valid()) return;
+          retryAt.set(s, Date.now() + 3000);
+          logEvent('takeover_failed', { slot: s, error: err.message }, room);
+        }).finally(() => pending.delete(s));
+      }
 
       // 20 TPS 权威主循环
       let nextT = performance.now();
@@ -1433,6 +1436,8 @@ async function runSingleMatch(room) {
         nextT += 50;
         if (performance.now() - nextT > 250) nextT = performance.now() + 50;
 
+        for (const s of engineActiveSlots) updateTakeover(s);
+        const botSlots = engineActiveSlots.filter(s => room.bots[s]);
         const botActions = {};
         let turretOrders = null;
         if (botSlots.length > 0 || turretMgr) {
@@ -1453,6 +1458,11 @@ async function runSingleMatch(room) {
         for (const s of engineActiveSlots) {
           const seat = halfSeats[s];
           if (!isRealPlayerSeat(seat)) continue;
+          // Only ticks where this player has an active engine slot count.
+          seat.attendance.playedTicks++;
+          if (seat.offlineAt) seat.attendance.offlineTicks++;
+          if (seat.aiControlled && seat.offlineAt && botActions[s] != null) continue;
+          delete botActions[s];
           const hi = room.humanInputs[s];
           let k = 0, a0 = 0, a1 = 0, a2 = 0;
           if (hi.pending.length > 0) {
@@ -1492,6 +1502,8 @@ async function runSingleMatch(room) {
 
         if (hadRealPlayers) {
           const bin = encodeBinaryFrame(fr);
+          room.recentFrames.push(bin);
+          if (room.recentFrames.length > 6) room.recentFrames.shift();
           for (const seat of room.seats) {
             if (isRealPlayerSeat(seat)) {
               const conn = players.get(seat.connId);
@@ -1524,6 +1536,7 @@ async function runSingleMatch(room) {
       }
       return { completed, scoreA, scoreB, scoreC, cartProgress, cartBest, cartFinished, crownHold, halfLoadouts, statLines, digest, ticks: halfTicks || steps };
     } finally {
+      room.startPacket = room.recentFrames = null;
       turretMgr?.closeAll();
       for (const bot of room.bots) {
         try { bot?.close(); } catch (_) {}
@@ -1581,6 +1594,7 @@ async function runSingleMatch(room) {
       const nextHalfInMs = HAS_CUSTOM_MATCH_STEPS ? 400 : 3500;
       priorTicks = h0.ticks;
       room.phase = 'halftime';
+      for (const seat of room.seats) if (seat) seat.aiControlled = false;
       room.live = { seconds: Math.floor(priorTicks / 20), attack: null, best: [half0.best, null] };
       broadcastLobby();
       broadcastToRoom(room, {
@@ -1718,6 +1732,8 @@ async function runSingleMatch(room) {
     }));
 
     // 计算单局玩家 Rating、更新 BO3 局次与累计评分，并在 BO1 结束或 BO3 终局时统一结算真人 ELO
+    const gameId = crypto.randomUUID();
+    const finishedAt = Date.now();
     const ratingDeltas = {};
     let currentGameSnapshot = null;
     let winnerTeam = 'draw';
@@ -1737,10 +1753,9 @@ async function runSingleMatch(room) {
         return { slots, size: slots.length, humans, bots };
       });
       const isPurePvP = sideStats.every((st) => st.humans === st.size);
-      const isPurePvE = gm === 'crown'
-        ? (sideStats[0].humans >= 1 && sideStats[0].humans + sideStats[0].bots === 2 && sideStats[1].bots === 2 && sideStats[2].bots === 2)
-        : ((sideStats[0].humans >= 1 && sideStats[0].humans + sideStats[0].bots === sideStats[0].size && sideStats[1].bots === sideStats[1].size) ||
-           (sideStats[1].humans >= 1 && sideStats[1].humans + sideStats[1].bots === sideStats[1].size && sideStats[0].bots === sideStats[0].size));
+      // BO3 rotates the human side, including all three positions in Crown.
+      const isPurePvE = sideStats.filter(st => st.humans > 0).length === 1 &&
+        sideStats.every(st => st.humans + st.bots === st.size);
       eloMode = isPurePvP ? 'pvp' : (isPurePvE ? 'pve' : null);
 
       winnerTeam = gm === 'payload'
@@ -1884,6 +1899,16 @@ async function runSingleMatch(room) {
       (gm === 'crown'
         ? ((room.series.winsX || 0) >= 2 || (room.series.winsY || 0) >= 2 || (room.series.winsZ || 0) >= 2 || room.series.gameIndex >= 3)
         : (room.series.winsX >= 2 || room.series.winsY >= 2 || room.series.gameIndex >= 3));
+    // One decision per BO1 or full series, based on the sum of actual ticks.
+    if (matchCompletedNormally && seriesEnded) {
+      for (const seat of room.seats) {
+        if (!isRealPlayerSeat(seat)) continue;
+        seat.attendance.abandoned = isAbandoned(seat.attendance);
+        if (!seat.attendance.abandoned) continue;
+        const player = db.players.get(seat.playerId);
+        if (player) recordAbandonment(player, room.series?.statsId || gameId, finishedAt);
+      }
+    }
     if (room.series?.active && seriesEnded) {
       if (gm === 'crown') {
         const entries = [
@@ -1984,7 +2009,8 @@ async function runSingleMatch(room) {
           const oldRawElo = pl.pvpElo ?? DEFAULT_ELO;
           const oldElo = Math.round(oldRawElo);
           const upd = updateGlicko2({ elo: oldRawElo, rd: pl.pvpRd, vol: pl.pvpVol }, matchResults);
-          const scaled = scaleEloDeltaByRating(upd.elo - oldRawElo, matchRating);
+          const baseFactor = abandonmentFactor(seat.attendance?.abandoned, outcome, upd.elo - oldRawElo);
+          const scaled = scaleEloDeltaByRating((upd.elo - oldRawElo) * baseFactor, matchRating);
           pl.pvpElo = Math.round((oldRawElo + scaled.delta) * 10) / 10;
           pl.pvpRd = upd.rd;
           pl.pvpVol = upd.vol;
@@ -2000,6 +2026,7 @@ async function runSingleMatch(room) {
             after: Math.round(pl.pvpElo),
             delta: Math.round(pl.pvpElo) - oldElo,
             matchRating: Math.round(matchRating * 100) / 100,
+            baseFactor,
             multiplier: Math.round(scaled.multiplier * 100) / 100,
             isSeries: isBo3Final,
             gamesCount,
@@ -2008,7 +2035,8 @@ async function runSingleMatch(room) {
           const oldRawElo = pl.pveElo ?? DEFAULT_ELO;
           const oldElo = Math.round(oldRawElo);
           const upd = updateGlicko2({ elo: oldRawElo, rd: pl.pveRd, vol: pl.pveVol }, matchResults);
-          const scaled = scaleEloDeltaByRating(upd.elo - oldRawElo, matchRating);
+          const baseFactor = abandonmentFactor(seat.attendance?.abandoned, outcome, upd.elo - oldRawElo);
+          const scaled = scaleEloDeltaByRating((upd.elo - oldRawElo) * baseFactor, matchRating);
           pl.pveElo = Math.round((oldRawElo + scaled.delta) * 10) / 10;
           pl.pveRd = upd.rd;
           pl.pveVol = upd.vol;
@@ -2020,6 +2048,7 @@ async function runSingleMatch(room) {
             after: Math.round(pl.pveElo),
             delta: Math.round(pl.pveElo) - oldElo,
             matchRating: Math.round(matchRating * 100) / 100,
+            baseFactor,
             multiplier: Math.round(scaled.multiplier * 100) / 100,
             isSeries: isBo3Final,
             gamesCount,
@@ -2031,8 +2060,8 @@ async function runSingleMatch(room) {
     }
 
     if (matchCompletedNormally && (hadRealPlayers || eloMode)) {
-      const id = crypto.randomUUID();
-      const time = Date.now();
+      const id = gameId;
+      const time = finishedAt;
       const ladder = eloMode || (room.roomMode === 'pvp' ? 'pvp' : 'pve');
       if (room.series?.active) room.series.statsId ??= id;
       const lineup = room.seats.map(s => !s ? null : s.type === 'bot'
@@ -2048,6 +2077,7 @@ async function runSingleMatch(room) {
           eligible: !!eloMode, elo: ratingDeltas[seat] || null, result, winnerTeam,
           scores: [finalScoreA, finalScoreB, finalScoreC], payloadSummary,
           ratingVersion: 1, rating: seatRatingMap.get(pid), halves,
+          attendance: seriesEnded && room.seats[seat].attendance ? { ...room.seats[seat].attendance } : undefined,
           character: room.seats[seat].charId, teamTag: room.seats[seat].teamTag,
           bp: !!room.enableBp, unifiedFill: !!room.unifiedFillAi,
         };
@@ -2110,6 +2140,7 @@ async function runSingleMatch(room) {
             digest: finalDigest,
             statLines: finalStatLines,
             ratingDelta: ratingDeltas[s] || null,
+            attendance: seriesEnded ? seat.attendance : undefined,
             player: plObj,
             series: seriesPublic,
           });
@@ -2133,6 +2164,7 @@ async function runSingleMatch(room) {
       room.seriesGapDeadline = 0;
       restorePostSeriesSeats(room);
       refreshRoomHumanElos(room);
+      releaseOfflineSeats(room);
       syncAutoKickTimers(room);
       broadcastRoom(room);
       broadcastLobby();
@@ -2176,6 +2208,7 @@ function scheduleNextSeriesGame(room) {
   room.series.gameIndex += 1;
   room.inGame = true;
   room.phase = 'series_gap';
+  for (const seat of room.seats) if (seat) seat.aiControlled = false;
   room.seriesNextReady = new Set();
   room.seriesGapDeadline = Date.now() + SERIES_GAP_MS;
   broadcastRoom(room);
@@ -2681,6 +2714,20 @@ const server = http.createServer(async (req, res) => {
 // ------------------------------------------------------------ WebSocket 大厅与房间信令
 const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
 
+// Use protocol pings so background tabs can respond without a JS timer.
+setInterval(() => {
+  for (const conn of players.values()) {
+    if (conn.ws?.readyState !== 1 || !rooms.get(conn.roomId)?.inGame) continue;
+    if (Date.now() - conn.lastPong >= 4000) {
+      conn.timeoutSince = conn.lastPong;
+      conn.ws.terminate();
+    } else {
+      conn.ws.ping();
+      sendJson(conn.ws, { type: 'heartbeat' });
+    }
+  }
+}, 1000).unref();
+
 const heartbeatTimer = setInterval(() => {
   for (const conn of players.values()) {
     if (!conn.ws) continue;
@@ -2718,7 +2765,13 @@ function attachPlayerConnection(ws, playerBot) {
   };
   players.set(cid, conn);
   logEvent('connection_opened', { connId: cid, ...(playerBot && { playerId: player.id, playerBotId: playerBot.id }) });
-  ws?.on('pong', () => { conn.alive = true; });
+  ws?.on('pong', () => {
+    conn.alive = true;
+    conn.lastPong = Date.now();
+    const seat = rooms.get(conn.roomId)?.seats.find(s => s?.connId === cid);
+    conn.confirmedAttendance = seat?.attendance;
+    conn.confirmedTicks = seat?.attendance?.playedTicks || 0;
+  });
 
   sendJson(ws, {
     type: 'welcome',
@@ -2731,7 +2784,12 @@ function attachPlayerConnection(ws, playerBot) {
   broadcastRoomOnlineCount();
 
   function handleMessage(msg) {
+    if (conn.replaced || conn.timeoutSince) return;
+    if (rooms.get(conn.roomId)?.inGame && ['leave_match', 'leave_room', 'create_room', 'join_room', 'abort_series'].includes(msg.type)) {
+      return sendJson(ws, { type: 'error', message: '比赛进行中，无法离开或切换房间。' });
+    }
     if (msg.type === 'hello') {
+      if (conn.roomId || (conn.playerId && db.findPlayerByToken(msg.token)?.id !== conn.playerId)) return;
       const previousPlayerId = conn.playerId;
       let player = msg.token ? db.findPlayerByToken(msg.token) : null;
       let issuedToken = msg.token || null;
@@ -2761,9 +2819,11 @@ function attachPlayerConnection(ws, playerBot) {
       if (conn.playerId !== previousPlayerId) {
         logEvent('player_connected', { connId: cid, playerId: conn.playerId, playerName: conn.name });
       }
+      const resumed = !playerBot && resumePlayer(conn);
       if (!DEBUG_ALLOW_MULTI && conn.playerId) {
         for (const other of Array.from(players.values())) {
           if (other.id !== cid && other.playerId === conn.playerId) {
+            other.replaced = true;
             removePlayerFromRoom(other, 'session_replaced');
             sendJson(other.ws, {
               type: 'session_replaced',
@@ -2775,12 +2835,15 @@ function attachPlayerConnection(ws, playerBot) {
       }
       sendJson(ws, {
         type: 'profile_sync',
+        resumed: !!resumed,
         token: issuedToken,
         player: db.publicPlayer(player),
         ownedTurretBots: db.getOwnedTurretBots(player.id),
       });
+      if (resumed) syncResumedPlayer(conn, resumed);
       return;
     }
+    if (!conn.playerId && !playerBot) return;
 
     if (msg.type === 'chat') {
       const now = Date.now();
@@ -3417,7 +3480,7 @@ function attachPlayerConnection(ws, playerBot) {
       processMatchQueue();
     } else if (msg.type === 'bp_vote' && room.inGame && room.bpState?.stage === 'vote') {
       const engSlot = engineSlotForConn(room, cid);
-      if (engSlot >= 0) room.bpState.onVote(engSlot, Number(msg.targetSlot));
+      if (engSlot >= 0) room.bpState.onVote(engSlot, msg.targetSlot);
     } else if (msg.type === 'bp_swap' && room.inGame && room.bpState?.stage === 'swap') {
       const engSlot = engineSlotForConn(room, cid);
       if (engSlot >= 0) room.bpState.onSwap(engSlot, msg.loadout || {});
@@ -3448,7 +3511,7 @@ function attachPlayerConnection(ws, playerBot) {
   });
   ws?.on('close', (code) => {
     logEvent('connection_closed', { connId: cid, playerId: conn.playerId, playerName: conn.name, code });
-    removePlayerFromRoom(conn, 'disconnect');
+    disconnectPlayer(conn);
     players.delete(cid);
     broadcastLobby();
     broadcastRoomOnlineCount();

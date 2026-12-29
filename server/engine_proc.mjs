@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { defaultMapForMode, modeDefaultSteps, normalizeMode, slotActive, validMap } from '../docs/stage/roster.mjs';
 import { SandboxBot } from './sandbox_bot.mjs';
+import { createBallot } from './bp.mjs';
 
 export class TurretAIManager {
   constructor(resolveSlotSpec, { nice = 5, maxTimeouts = 35 } = {}) {
@@ -153,6 +154,7 @@ export async function runHeadlessBotMatch({
   mode = 'classic',
   botAPath,
   botPaths = null,
+  playerBotIds = null,
   botArgs = null,
   mapId = '',
   botBPath,
@@ -215,10 +217,20 @@ export async function runHeadlessBotMatch({
       const dm = await engine.request({ cmd: 'draft_msgs', slot: s });
       bots[s].pushInput(dm.text);
     }
-    await Promise.all(activeSlots.map(async (s) => {
-      const ln = await bots[s].readOutputLine(1500, '');
-      if (ln) await engine.request({ cmd: 'set_req_loadout', slot: s, line: ln });
-    }));
+    const requests = [];
+    await Promise.all(activeSlots.map(async s => { requests[s] = await bots[s].readOutputLine(1500, ''); }));
+    let ballot;
+    if (playerBotIds) {
+      const seats = playerBotIds.map(id => id ? { type: 'human', playerBot: { id } } : { type: 'bot' });
+      const initial = await engine.request({ cmd: 'get_init_loadouts' });
+      ballot = createBallot(gm, seats, initial.loadouts, requests, 0, n => Number(seed) % n);
+      ballot.update(0, true);
+    }
+    for (const s of activeSlots) {
+      if (requests[s] && (!ballot || ballot.accepted(s))) {
+        await engine.request({ cmd: 'set_req_loadout', slot: s, line: requests[s] });
+      }
+    }
 
     const draftRes = await engine.request({ cmd: 'finalize_draft' });
     for (const s of activeSlots) {
@@ -295,6 +307,7 @@ export async function runHeadlessBotMatch({
       crownHold,
       ranks,
       winner,
+      swappedSlot: draftRes.swappedSlot,
       finalLoadouts: Array.isArray(draftRes?.finalLoadouts) ? draftRes.finalLoadouts : null,
       statLines,
       ticks: finalTicks,

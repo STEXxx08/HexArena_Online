@@ -92,15 +92,36 @@ def adapt(main, directory, staging):
             src = patch(src, 'my_q[my_q_head] = act;',
                         f'act = player_input::apply(online::CAT,cfg,u,{slot},los[{slot}].body,t,act);\n'
                         '            my_q[my_q_head] = act;')
-            # Player seats keep their seeded loadout and leave BP changes to humans.
-            src = patch(src, 'Loadout bp_lo = pick_bp_loadout();',
-                        f'Loadout bp_lo = init_los[{slot}];')
+            # Keep Neon's original payload counter-picks. Crown remains fixed.
+            if mode == 'crown':
+                src = patch(src, 'Loadout bp_lo = pick_bp_loadout();',
+                            f'Loadout bp_lo = init_los[{slot}];')
             src += 'int play(){' + mode.capitalize() + 'Bot bot; return bot.run();}\n'
         parts.append('namespace pb_' + name + ' {\n' + src + '\n}\n')
     (staging / 'individual.inc').write_text('\n'.join(parts), encoding='utf-8')
     main = patch(main, '#include "s2_modes.inc"', '#include "s2_modes.inc"\n#include "individual.inc"')
     main = patch(main, 'if(magic=="HEXARENA_TURRET") return online_s2::run_turret(profile);', TURRET)
     return patch(main, 'return online_s2::run_v3(profile, modeStr);', DISPATCH)
+
+
+def add_player_bp(main):
+    """Offer one proposal per player. The room decides which one is accepted."""
+    policy = Path(__file__).with_name('dev').joinpath('player_bp.inc').read_text('utf-8')
+    src = main.read_text('utf-8')
+    src = patch(src, '#include "cat_core.inc"', policy + '\n#include "cat_core.inc"')
+    i = src.index(' // Server role router chooses our preset.')
+    j = src.index(' for(auto& l:actual)', i)
+    src = src[:i] + ' putKit(std::cout,classicProposal(profile,seeded.data(),round,m,e));\n' + src[j:]
+    src = patch(src, 'Seat controller{cfg,actual,profile,slot,p};',
+                'Seat controller{cfg,actual,profile,slot,classicRole(profile,actual[0],p)};')
+    main.write_text(src, encoding='utf-8')
+    cat = main.with_name('cat_core.inc')
+    src = cat.read_text('utf-8')
+    src = patch(src, 'const Loadout req_lo = init_los[0];',
+                'const Loadout req_lo = online::classicProposal(online::CAT,init_los,round_idx,prev_my_score,prev_opp_score);')
+    src = patch(src, 'slot_in_team,preset_id,false};',
+                'slot_in_team,online::classicRole(online::CAT,my_lo,preset_id),false};')
+    cat.write_text(src, encoding='utf-8')
 
 
 def package():
@@ -119,6 +140,7 @@ def package():
         main = builder['prepare_sources'](staging)
         if not (staging / 'individual.inc').exists():
             main.write_text(adapt(main.read_text('utf-8'), private / 'second_half', staging), encoding='utf-8')
+        add_player_bp(main)
         hashes = {}
         with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as z:
             for item in sorted(staging.iterdir()):

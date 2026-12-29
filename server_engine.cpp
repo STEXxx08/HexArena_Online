@@ -499,7 +499,8 @@ std::string handle_cmd(const JVal& req) {
         if (const JVal* ba = req.get("botActions"); ba && ba->type == JVal::J_OBJ) {
             for (int p = 0; p < 6; ++p) {
                 if (!hexarena_proto::slot_active(mode, p)) continue;
-                if ((g_sess->human_mask >> p) & 1) continue;
+                // The server may temporarily drive a disconnected human with a
+                // native baseline. Explicit human input below always wins.
                 auto it = ba->obj.find(std::to_string(p));
                 if (it != ba->obj.end() && it->second.type == JVal::J_STR) {
                     acts[p] = parse_bot_action(mode, it->second.str);
